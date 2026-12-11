@@ -11,8 +11,18 @@ import { ServerActionModal } from "./components/ServerActionModal";
 import { ServerSettingsModal } from "./components/ServerSettingsModal";
 import { ServerSidebar } from "./components/ServerSidebar";
 import { usePushToTalk } from "./hooks/usePushToTalk";
+import {
+  emitTauri,
+  isTauriRuntime,
+  listenTauri,
+  TAURI_EVENTS,
+  type OverlayActionType,
+  type OverlaySyncPayload,
+} from "./lib/tauriBridge";
+import { applyThemeToDocument } from "./lib/theme";
 import { useAuthStore } from "./stores/authStore";
 import { useChatStore } from "./stores/chatStore";
+import { useSettingsStore } from "./stores/settingsStore";
 import { useVoiceStore } from "./stores/voiceStore";
 import type { Channel, ChannelKind } from "./types/api";
 
@@ -37,10 +47,25 @@ export function App() {
   const consumePendingVoiceModeration = useChatStore(
     (s) => s.consumePendingVoiceModeration,
   );
+  const pruneInactiveChannelCaches = useChatStore(
+    (s) => s.pruneInactiveChannelCaches,
+  );
+  const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const themePreset = useSettingsStore((s) => s.themePreset);
+  const accentColor = useSettingsStore((s) => s.accentColor);
+  const customBackgroundUrl = useSettingsStore((s) => s.customBackgroundUrl);
+  const backgroundDimming = useSettingsStore((s) => s.backgroundDimming);
 
   const voiceActiveServerId = useVoiceStore((s) => s.activeServerId);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
+  const voiceActiveChannelName = useVoiceStore((s) => s.activeChannelName);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
+  const voiceIsMuted = useVoiceStore((s) => s.isMuted);
+  const voiceIsDeafened = useVoiceStore((s) => s.isDeafened);
+  const voiceServerMuted = useVoiceStore((s) => s.serverMuted);
+  const voiceServerDeafened = useVoiceStore((s) => s.serverDeafened);
+  const voicePingMs = useVoiceStore((s) => s.voicePingMs);
+  const voiceParticipants = useVoiceStore((s) => s.participants);
   const syncVoicePresenceToWs = useVoiceStore((s) => s.syncVoicePresenceToWs);
   const applyServerVoiceModeration = useVoiceStore(
     (s) => s.applyServerVoiceModeration,
@@ -87,15 +112,116 @@ export function App() {
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
         markActiveChannelRead();
+        if (!useSettingsStore.getState().gamingMode) {
+          document.body.classList.remove("gaming-mode");
+        }
       }
     };
-    window.addEventListener("focus", markActiveChannelRead);
+    const handleFocus = () => {
+      markActiveChannelRead();
+      if (!useSettingsStore.getState().gamingMode) {
+        document.body.classList.remove("gaming-mode");
+      }
+    };
+    window.addEventListener("focus", handleFocus);
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
-      window.removeEventListener("focus", markActiveChannelRead);
+      window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [markActiveChannelRead]);
+
+  useEffect(() => {
+    document.body.classList.toggle("gaming-mode", gamingMode);
+    if (gamingMode) {
+      pruneInactiveChannelCaches();
+    }
+  }, [gamingMode, pruneInactiveChannelCaches]);
+
+  useEffect(() => {
+    applyThemeToDocument({
+      themePreset,
+      accentColor,
+      customBackgroundUrl,
+      backgroundDimming,
+      gamingMode,
+    });
+  }, [
+    themePreset,
+    accentColor,
+    customBackgroundUrl,
+    backgroundDimming,
+    gamingMode,
+  ]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const payload: OverlaySyncPayload = {
+      connectionState: voiceConnectionState,
+      channelName: voiceActiveChannelName,
+      isMuted: voiceIsMuted,
+      isDeafened: voiceIsDeafened,
+      serverMuted: voiceServerMuted,
+      serverDeafened: voiceServerDeafened,
+      voicePingMs,
+      participants: voiceParticipants,
+    };
+    void emitTauri(TAURI_EVENTS.OVERLAY_SYNC_STATE, payload);
+  }, [
+    voiceConnectionState,
+    voiceActiveChannelName,
+    voiceIsMuted,
+    voiceIsDeafened,
+    voiceServerMuted,
+    voiceServerDeafened,
+    voicePingMs,
+    voiceParticipants,
+  ]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    const setup = async () => {
+      const fns = await Promise.all([
+        listenTauri(TAURI_EVENTS.OVERLAY_REQUEST_STATE, () => {
+          const vs = useVoiceStore.getState();
+          const payload: OverlaySyncPayload = {
+            connectionState: vs.connectionState,
+            channelName: vs.activeChannelName,
+            isMuted: vs.isMuted,
+            isDeafened: vs.isDeafened,
+            serverMuted: vs.serverMuted,
+            serverDeafened: vs.serverDeafened,
+            voicePingMs: vs.voicePingMs,
+            participants: vs.participants,
+          };
+          void emitTauri(TAURI_EVENTS.OVERLAY_SYNC_STATE, payload);
+        }),
+        listenTauri<OverlayActionType>(
+          TAURI_EVENTS.OVERLAY_ACTION,
+          (action) => {
+            const vs = useVoiceStore.getState();
+            if (action === "toggle_mute") void vs.toggleMute();
+            else if (action === "toggle_deafen") void vs.toggleDeafen();
+            else if (action === "disconnect") void vs.disconnect();
+          },
+        ),
+      ]);
+      if (!active) {
+        for (const fn of fns) fn();
+        return;
+      }
+      unlisteners.push(...fns);
+    };
+
+    void setup();
+    return () => {
+      active = false;
+      for (const fn of unlisteners) fn();
+    };
+  }, []);
 
   useEffect(() => {
     if (wsStatus === "connected") {
@@ -171,9 +297,20 @@ export function App() {
   }
 
   const activeServer = servers.find((s) => s.id === activeServerId) ?? null;
+  const showCustomWallpaper =
+    Boolean(customBackgroundUrl.trim()) && !gamingMode;
 
   return (
-    <div className="relative flex h-full w-full overflow-hidden bg-[#313338] text-[#dbdee1]">
+    <div className="relative flex h-full w-full overflow-hidden bg-[#1e1f22] text-[#dbdee1]">
+      {showCustomWallpaper && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center"
+          style={{ backgroundImage: `url("${customBackgroundUrl.trim()}")` }}
+        />
+      )}
+
+      <div className="relative z-10 flex h-full w-full overflow-hidden">
       {moderationNotice && (
         <div className="fixed top-3 left-1/2 z-50 flex max-w-lg -translate-x-1/2 items-center gap-3 rounded-lg border border-rose-500/40 bg-[#232428] px-4 py-2.5 text-xs font-medium text-rose-200 shadow-2xl">
           <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
@@ -242,6 +379,7 @@ export function App() {
           onClose={() => setInviteModalOpen(false)}
         />
       )}
+      </div>
     </div>
   );
 }

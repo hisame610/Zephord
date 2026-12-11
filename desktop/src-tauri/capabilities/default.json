@@ -1,9 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
-  "windows": ["main"],
+  "description": "Capability for main window and voice overlay",
+  "windows": ["main", "voice-overlay"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "global-shortcut:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "core:window:allow-set-always-on-top",
+    "core:webview:allow-create-webview-window"
   ]
 }

@@ -1,4 +1,5 @@
 import {
+  LocalAudioTrack,
   Participant,
   RemoteParticipant,
   RemoteTrack,
@@ -6,81 +7,165 @@ import {
   Room,
   RoomEvent,
   Track,
+  VideoTrack,
 } from "livekit-client";
 import { create } from "zustand";
 import { api } from "../lib/api";
+import { RemoteAudioController, ZephordMicProcessor } from "../lib/audioPipeline";
 import { hasPermission, PERM } from "../lib/permissions";
+import { playPttBeep } from "../lib/sound";
 import { wsClient } from "../lib/ws";
 import type {
   Channel,
   MicMode,
+  ScreenShareQuality,
   ServerWithChannels,
   VoiceParticipantState,
+  VoiceVideoSource,
 } from "../types/api";
+import { useSettingsStore } from "./settingsStore";
 
-const MIC_MODE_KEY = "zephord_mic_mode";
-const PTT_KEY_STORAGE = "zephord_ptt_key";
-const VOLUMES_KEY = "zephord_participant_volumes";
-
-function loadSavedMicMode(): MicMode {
-  const saved = localStorage.getItem(MIC_MODE_KEY);
-  return saved === "push_to_talk" ? "push_to_talk" : "voice_activity";
+export interface VoiceVideoTrackItem {
+  key: string;
+  participantId: string;
+  participantName: string;
+  isLocal: boolean;
+  source: VoiceVideoSource;
+  track: VideoTrack;
+  hasAudio: boolean;
 }
 
-function loadSavedPttKey(): string {
-  return localStorage.getItem(PTT_KEY_STORAGE) || "Space";
-}
-
-function loadSavedVolumes(): Record<string, number> {
-  try {
-    const raw = localStorage.getItem(VOLUMES_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, number>;
-  } catch {
-    return {};
-  }
-}
+const SCREEN_SHARE_PRESETS: Record<
+  ScreenShareQuality,
+  { width: number; height: number; frameRate: number; maxBitrate: number }
+> = {
+  "720p30": { width: 1280, height: 720, frameRate: 30, maxBitrate: 2_500_000 },
+  "1080p30": {
+    width: 1920,
+    height: 1080,
+    frameRate: 30,
+    maxBitrate: 3_500_000,
+  },
+  "1080p60": {
+    width: 1920,
+    height: 1080,
+    frameRate: 60,
+    maxBitrate: 5_000_000,
+  },
+};
 
 let activeRoom: Room | null = null;
-const remoteAudioElements = new Map<string, Set<HTMLAudioElement>>();
+let activeMicProcessor: ZephordMicProcessor | null = null;
+let pttReleaseTimer: number | null = null;
+let pingPollTimer: number | null = null;
+let screenTrackEndedCleanup: (() => void) | null = null;
 
-function cleanupAllAudioElements(): void {
-  for (const elements of remoteAudioElements.values()) {
-    for (const el of elements) {
-      el.pause();
-      el.srcObject = null;
-      el.remove();
-    }
-  }
-  remoteAudioElements.clear();
-}
+const remoteAudioController = new RemoteAudioController();
 
-function applyAudioSettings(
-  identity: string,
-  volumePercent: number,
-  isDeafened: boolean,
-): void {
-  const elements = remoteAudioElements.get(identity);
-  if (!elements) return;
-  const clamped = Math.max(0, Math.min(100, volumePercent));
-  for (const el of elements) {
-    el.muted = isDeafened;
-    el.volume = clamped / 100;
+function clearPttReleaseTimer(): void {
+  if (pttReleaseTimer !== null) {
+    window.clearTimeout(pttReleaseTimer);
+    pttReleaseTimer = null;
   }
 }
 
-function applyDeafenToAllAudio(isDeafened: boolean): void {
-  for (const elements of remoteAudioElements.values()) {
-    for (const el of elements) {
-      el.muted = isDeafened;
-    }
+function stopPingPolling(): void {
+  if (pingPollTimer !== null) {
+    window.clearInterval(pingPollTimer);
+    pingPollTimer = null;
   }
+}
+
+function clearScreenEndedListener(): void {
+  if (screenTrackEndedCleanup) {
+    screenTrackEndedCleanup();
+    screenTrackEndedCleanup = null;
+  }
+}
+
+function isUserCancelledCaptureError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const name = err.name.toLowerCase();
+  const msg = err.message.toLowerCase();
+  return (
+    name === "aborterror" ||
+    name === "notallowederror" ||
+    msg.includes("permission denied") ||
+    msg.includes("cancelled") ||
+    msg.includes("canceled") ||
+    msg.includes("user denied")
+  );
+}
+
+function getVolumeForStreamKey(streamKey: string): number {
+  const settings = useSettingsStore.getState();
+  if (streamKey.endsWith(":screen_audio")) {
+    const pid = streamKey.slice(0, -":screen_audio".length);
+    return settings.streamVolumes[pid] ?? 100;
+  }
+  if (streamKey.endsWith(":mic")) {
+    const pid = streamKey.slice(0, -":mic".length);
+    return settings.userVolumes[pid] ?? 100;
+  }
+  return 100;
+}
+
+async function readRoomPingMs(room: Room): Promise<number | null> {
+  try {
+    const engine = (
+      room as unknown as {
+        engine?: {
+          client?: { rtt?: number };
+          pcManager?: {
+            subscriber?: { getStats: () => Promise<RTCStatsReport> };
+            publisher?: { getStats: () => Promise<RTCStatsReport> };
+          };
+        };
+      }
+    ).engine;
+
+    const transport =
+      engine?.pcManager?.subscriber ?? engine?.pcManager?.publisher;
+    if (transport && typeof transport.getStats === "function") {
+      const stats = await transport.getStats();
+      for (const report of stats.values()) {
+        if (
+          report.type === "candidate-pair" &&
+          (report as RTCIceCandidatePairStats).state === "succeeded"
+        ) {
+          const rttSec = (report as RTCIceCandidatePairStats)
+            .currentRoundTripTime;
+          if (typeof rttSec === "number" && rttSec >= 0) {
+            return Math.round(rttSec * 1000);
+          }
+        }
+      }
+    }
+
+    const sigRtt = engine?.client?.rtt;
+    if (typeof sigRtt === "number" && sigRtt > 0) {
+      return Math.round(sigRtt);
+    }
+  } catch {
+    // Ignore stats errors during disconnect/reconnect
+  }
+  return null;
 }
 
 function isParticipantMuted(participant: Participant): boolean {
   const audioPub = participant.getTrackPublication(Track.Source.Microphone);
   if (!audioPub) return true;
   return audioPub.isMuted;
+}
+
+function isParticipantScreenSharing(participant: Participant): boolean {
+  const pub = participant.getTrackPublication(Track.Source.ScreenShare);
+  return Boolean(pub?.track && !pub.isMuted);
+}
+
+function isParticipantCameraOn(participant: Participant): boolean {
+  const pub = participant.getTrackPublication(Track.Source.Camera);
+  return Boolean(pub?.track && !pub.isMuted);
 }
 
 function buildParticipantList(
@@ -98,6 +183,8 @@ function buildParticipantList(
       isLocal: true,
       isSpeaking: local.isSpeaking,
       isMuted: localMutedOverride ?? isParticipantMuted(local),
+      isScreenSharing: isParticipantScreenSharing(local),
+      isCameraOn: isParticipantCameraOn(local),
       volume: 100,
     });
   }
@@ -109,11 +196,91 @@ function buildParticipantList(
       isLocal: false,
       isSpeaking: remote.isSpeaking,
       isMuted: isParticipantMuted(remote),
+      isScreenSharing: isParticipantScreenSharing(remote),
+      isCameraOn: isParticipantCameraOn(remote),
       volume: volumes[remote.identity] ?? 100,
     });
   }
 
   return list;
+}
+
+function buildVideoTrackList(room: Room): VoiceVideoTrackItem[] {
+  const tracks: VoiceVideoTrackItem[] = [];
+
+  const collectForParticipant = (participant: Participant, isLocal: boolean) => {
+    const pid = participant.identity;
+    if (!pid) return;
+    const pname = participant.name || pid;
+
+    const screenPub = participant.getTrackPublication(Track.Source.ScreenShare);
+    const screenAudioPub = participant.getTrackPublication(
+      Track.Source.ScreenShareAudio,
+    );
+    if (screenPub?.track && !screenPub.isMuted) {
+      tracks.push({
+        key: `${pid}:screen_share`,
+        participantId: pid,
+        participantName: pname,
+        isLocal,
+        source: "screen_share",
+        track: screenPub.track as VideoTrack,
+        hasAudio: Boolean(screenAudioPub?.track && !screenAudioPub.isMuted),
+      });
+    }
+
+    const camPub = participant.getTrackPublication(Track.Source.Camera);
+    if (camPub?.track && !camPub.isMuted) {
+      tracks.push({
+        key: `${pid}:camera`,
+        participantId: pid,
+        participantName: pname,
+        isLocal,
+        source: "camera",
+        track: camPub.track as VideoTrack,
+        hasAudio: false,
+      });
+    }
+  };
+
+  if (room.localParticipant) {
+    collectForParticipant(room.localParticipant, true);
+  }
+  for (const remote of room.remoteParticipants.values()) {
+    collectForParticipant(remote, false);
+  }
+
+  return tracks;
+}
+
+function ensureMicProcessorConfig(): ZephordMicProcessor {
+  const settings = useSettingsStore.getState();
+  const cfg = {
+    highPassFilter: settings.highPassFilter,
+    noiseGateEnabled: settings.inputMode === "voice_activity",
+    voiceThresholdDb: settings.voiceThresholdDb,
+  };
+  if (!activeMicProcessor) {
+    activeMicProcessor = new ZephordMicProcessor(cfg);
+  } else {
+    activeMicProcessor.updateConfig(cfg);
+  }
+  return activeMicProcessor;
+}
+
+async function attachMicProcessorIfPresent(room: Room): Promise<void> {
+  const pub = room.localParticipant.getTrackPublication(
+    Track.Source.Microphone,
+  );
+  const track = pub?.track;
+  if (!(track instanceof LocalAudioTrack)) return;
+  const processor = ensureMicProcessorConfig();
+  if (track.getProcessor() === processor) return;
+  try {
+    await track.setProcessor(processor);
+  } catch (err) {
+    console.warn("Could not attach Web Audio DSP mic processor:", err);
+  }
 }
 
 interface VoiceState {
@@ -128,10 +295,16 @@ interface VoiceState {
   serverDeafened: boolean;
   canSpeak: boolean;
   wasMutedBeforeDeafen: boolean;
-  micMode: MicMode;
-  pttKey: string;
   isPttActive: boolean;
-  participantVolumes: Record<string, number>;
+  voicePingMs: number | null;
+  isScreenSharing: boolean;
+  isCameraOn: boolean;
+  screenShareQuality: ScreenShareQuality;
+  screenShareAudio: boolean;
+  videoTracks: VoiceVideoTrackItem[];
+  spotlightTrackKey: string | null;
+  showVoiceStage: boolean;
+  streamVolumes: Record<string, number>;
   error: string | null;
 
   joinVoiceChannel: (
@@ -161,9 +334,22 @@ interface VoiceState {
   toggleMute: () => Promise<void>;
   toggleDeafen: () => Promise<void>;
   setParticipantVolume: (identity: string, volume: number) => void;
+  setStreamVolume: (participantId: string, volume: number) => void;
   setMicMode: (mode: MicMode) => Promise<void>;
-  setPttKey: (keyCode: string) => void;
   setPttActive: (active: boolean) => Promise<void>;
+  startScreenShare: (options?: {
+    quality?: ScreenShareQuality;
+    audio?: boolean;
+  }) => Promise<void>;
+  stopScreenShare: () => Promise<void>;
+  toggleCamera: () => Promise<void>;
+  setScreenShareQuality: (quality: ScreenShareQuality) => void;
+  setScreenShareAudio: (enabled: boolean) => void;
+  setSpotlightTrackKey: (key: string | null) => void;
+  setShowVoiceStage: (show: boolean) => void;
+  applyAudioDeviceChanges: () => Promise<void>;
+  applyVideoDeviceChange: () => Promise<void>;
+  applyMicProcessingSettings: () => Promise<void>;
   syncVoicePresenceToWs: () => void;
   clearError: () => void;
 }
@@ -171,27 +357,59 @@ interface VoiceState {
 export const useVoiceStore = create<VoiceState>((set, get) => {
   const syncParticipants = () => {
     if (!activeRoom) {
-      set({ participants: [] });
+      set({
+        participants: [],
+        videoTracks: [],
+        isScreenSharing: false,
+        isCameraOn: false,
+        spotlightTrackKey: null,
+      });
       return;
     }
     const state = get();
+    const volumes = useSettingsStore.getState().userVolumes;
+    const nextParticipants = buildParticipantList(
+      activeRoom,
+      volumes,
+      state.isMuted,
+    );
+    const nextVideoTracks = buildVideoTrackList(activeRoom);
+    const nextScreenSharing = isParticipantScreenSharing(
+      activeRoom.localParticipant,
+    );
+    const nextCameraOn = isParticipantCameraOn(activeRoom.localParticipant);
+
+    const spotlightStillExists = state.spotlightTrackKey
+      ? nextVideoTracks.some((t) => t.key === state.spotlightTrackKey)
+      : false;
+
+    const shouldAutoOpenStage =
+      state.videoTracks.length === 0 && nextVideoTracks.length > 0;
+
     set({
-      participants: buildParticipantList(
-        activeRoom,
-        state.participantVolumes,
-        state.isMuted,
-      ),
+      participants: nextParticipants,
+      videoTracks: nextVideoTracks,
+      isScreenSharing: nextScreenSharing,
+      isCameraOn: nextCameraOn,
+      spotlightTrackKey: spotlightStillExists ? state.spotlightTrackKey : null,
+      ...(shouldAutoOpenStage ? { showVoiceStage: true } : {}),
     });
   };
 
   const detachCurrentRoom = async () => {
+    clearPttReleaseTimer();
+    stopPingPolling();
+    clearScreenEndedListener();
     if (activeRoom) {
       const roomToClose = activeRoom;
       activeRoom = null;
       roomToClose.removeAllListeners();
       await roomToClose.disconnect();
     }
-    cleanupAllAudioElements();
+    if (activeMicProcessor) {
+      await activeMicProcessor.destroy().catch(() => {});
+    }
+    remoteAudioController.cleanupAll();
   };
 
   const notifyWsVoiceStateChange = (muted: boolean, deafened: boolean) => {
@@ -216,10 +434,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     serverDeafened: false,
     canSpeak: true,
     wasMutedBeforeDeafen: false,
-    micMode: loadSavedMicMode(),
-    pttKey: loadSavedPttKey(),
     isPttActive: false,
-    participantVolumes: loadSavedVolumes(),
+    voicePingMs: null,
+    isScreenSharing: false,
+    isCameraOn: false,
+    screenShareQuality: "1080p60",
+    screenShareAudio: true,
+    videoTracks: [],
+    spotlightTrackKey: null,
+    showVoiceStage: false,
+    streamVolumes: useSettingsStore.getState().streamVolumes,
     error: null,
 
     joinVoiceChannel: async (token, serverId, channel, options) => {
@@ -241,7 +465,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         activeChannelId: channel.id,
         activeChannelName: channel.name,
         participants: [],
+        videoTracks: [],
+        isScreenSharing: false,
+        isCameraOn: false,
+        spotlightTrackKey: null,
+        showVoiceStage: false,
         isPttActive: false,
+        voicePingMs: null,
         error: null,
       });
 
@@ -254,59 +484,76 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         );
         livekitUrl = url.trim();
 
+        const settings = useSettingsStore.getState();
+        if (settings.audioOutputId) {
+          await remoteAudioController.setOutputDevice(settings.audioOutputId);
+        }
+
         const room = new Room({
           adaptiveStream: true,
           dynacast: true,
+          audioCaptureDefaults: {
+            ...(settings.audioInputId ? { deviceId: settings.audioInputId } : {}),
+            noiseSuppression: settings.noiseSuppression,
+            echoCancellation: settings.echoCancellation,
+            autoGainControl: settings.autoGainControl,
+          },
+          videoCaptureDefaults: {
+            ...(settings.videoInputId ? { deviceId: settings.videoInputId } : {}),
+            resolution:
+              settings.cameraQuality === "1080p30"
+                ? { width: 1920, height: 1080, frameRate: 30 }
+                : { width: 1280, height: 720, frameRate: 30 },
+          },
+          ...(settings.audioOutputId
+            ? { audioOutput: { deviceId: settings.audioOutputId } }
+            : {}),
         });
         activeRoom = room;
 
         room.on(RoomEvent.ParticipantConnected, () => syncParticipants());
-        room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
-          const els = remoteAudioElements.get(participant.identity);
-          if (els) {
-            for (const el of els) {
-              el.pause();
-              el.srcObject = null;
-              el.remove();
-            }
-            remoteAudioElements.delete(participant.identity);
-          }
-          syncParticipants();
-        });
+        room.on(
+          RoomEvent.ParticipantDisconnected,
+          (participant: RemoteParticipant) => {
+            remoteAudioController.detachPrefix(`${participant.identity}:`);
+            syncParticipants();
+          },
+        );
         room.on(RoomEvent.ActiveSpeakersChanged, () => syncParticipants());
         room.on(RoomEvent.TrackMuted, () => syncParticipants());
         room.on(RoomEvent.TrackUnmuted, () => syncParticipants());
-        room.on(RoomEvent.LocalTrackPublished, () => syncParticipants());
-        room.on(RoomEvent.LocalTrackUnpublished, () => syncParticipants());
+        room.on(RoomEvent.LocalTrackPublished, () => {
+          void attachMicProcessorIfPresent(room);
+          syncParticipants();
+        });
+        room.on(RoomEvent.LocalTrackUnpublished, (pub) => {
+          if (pub.source === Track.Source.ScreenShare) {
+            clearScreenEndedListener();
+          }
+          syncParticipants();
+        });
 
         room.on(
           RoomEvent.TrackSubscribed,
           (
             track: RemoteTrack,
-            _pub: RemoteTrackPublication,
+            pub: RemoteTrackPublication,
             participant: RemoteParticipant,
           ) => {
-            if (track.kind !== Track.Kind.Audio) return;
-            const el = track.attach() as HTMLAudioElement;
-            el.autoplay = true;
-            el.style.display = "none";
-            document.body.appendChild(el);
-
-            let setForParticipant = remoteAudioElements.get(
-              participant.identity,
-            );
-            if (!setForParticipant) {
-              setForParticipant = new Set();
-              remoteAudioElements.set(participant.identity, setForParticipant);
+            if (track.kind === Track.Kind.Audio) {
+              const isScreenAudio =
+                pub.source === Track.Source.ScreenShareAudio;
+              const streamKey = isScreenAudio
+                ? `${participant.identity}:screen_audio`
+                : `${participant.identity}:mic`;
+              const volume = getVolumeForStreamKey(streamKey);
+              remoteAudioController.attach(
+                streamKey,
+                track,
+                volume,
+                get().isDeafened,
+              );
             }
-            setForParticipant.add(el);
-
-            const { participantVolumes, isDeafened } = get();
-            applyAudioSettings(
-              participant.identity,
-              participantVolumes[participant.identity] ?? 100,
-              isDeafened,
-            );
             syncParticipants();
           },
         );
@@ -315,21 +562,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           RoomEvent.TrackUnsubscribed,
           (
             track: RemoteTrack,
-            _pub: RemoteTrackPublication,
+            pub: RemoteTrackPublication,
             participant: RemoteParticipant,
           ) => {
-            if (track.kind !== Track.Kind.Audio) return;
-            const detached = track.detach();
-            const setForParticipant = remoteAudioElements.get(
-              participant.identity,
-            );
-            for (const el of detached) {
-              if (el instanceof HTMLAudioElement) {
-                el.pause();
-                el.srcObject = null;
-                setForParticipant?.delete(el);
-              }
-              el.remove();
+            if (track.kind === Track.Kind.Audio) {
+              const isScreenAudio =
+                pub.source === Track.Source.ScreenShareAudio;
+              const streamKey = isScreenAudio
+                ? `${participant.identity}:screen_audio`
+                : `${participant.identity}:mic`;
+              remoteAudioController.detach(streamKey);
             }
             syncParticipants();
           },
@@ -337,8 +579,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
         room.on(RoomEvent.Disconnected, () => {
           if (activeRoom !== room) return;
+          clearPttReleaseTimer();
+          stopPingPolling();
+          clearScreenEndedListener();
           activeRoom = null;
-          cleanupAllAudioElements();
+          remoteAudioController.cleanupAll();
           wsClient.send({ type: "voice_leave" });
           set({
             connectionState: "disconnected",
@@ -346,20 +591,29 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             activeChannelId: null,
             activeChannelName: null,
             participants: [],
+            videoTracks: [],
+            isScreenSharing: false,
+            isCameraOn: false,
+            spotlightTrackKey: null,
+            showVoiceStage: false,
+            serverMuted: false,
+            serverDeafened: false,
+            canSpeak: true,
             isPttActive: false,
+            voicePingMs: null,
           });
         });
 
         await room.connect(livekitUrl, lkToken);
 
-        // If user cancelled or switched room while connecting
         if (activeRoom !== room) {
           room.removeAllListeners();
           await room.disconnect();
           return;
         }
 
-        const { micMode, isDeafened } = get();
+        const { isDeafened } = get();
+        const micMode = useSettingsStore.getState().inputMode;
         const serverMuted = Boolean(options?.serverMuted);
         const serverDeafened = Boolean(options?.serverDeafened);
         const canSpeak = options?.canSpeak !== false;
@@ -371,11 +625,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           canSpeak;
 
         if (effectiveDeafened) {
-          applyDeafenToAllAudio(true);
+          remoteAudioController.setDeafenedAll(true, getVolumeForStreamKey);
         }
 
         try {
           await room.localParticipant.setMicrophoneEnabled(shouldEnableMic);
+          await attachMicProcessorIfPresent(room);
         } catch (micErr) {
           console.warn("Could not initialize microphone:", micErr);
         }
@@ -397,6 +652,21 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           muted: finalMuted,
           deafened: effectiveDeafened,
         });
+
+        stopPingPolling();
+        void readRoomPingMs(room).then((ms) => {
+          if (activeRoom === room && ms !== null) {
+            set({ voicePingMs: ms });
+          }
+        });
+        pingPollTimer = window.setInterval(() => {
+          if (activeRoom !== room) return;
+          void readRoomPingMs(room).then((ms) => {
+            if (activeRoom === room && ms !== null) {
+              set({ voicePingMs: ms });
+            }
+          });
+        }, 2500);
       } catch (err) {
         console.error("[Voice] LiveKit connection failed:", {
           channelId: channel.id,
@@ -439,10 +709,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           activeChannelId: null,
           activeChannelName: null,
           participants: [],
+          videoTracks: [],
+          isScreenSharing: false,
+          isCameraOn: false,
+          spotlightTrackKey: null,
+          showVoiceStage: false,
           serverMuted: false,
           serverDeafened: false,
           canSpeak: true,
           isPttActive: false,
+          voicePingMs: null,
           error: errorMessage,
         });
       }
@@ -460,10 +736,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         activeChannelId: null,
         activeChannelName: null,
         participants: [],
+        videoTracks: [],
+        isScreenSharing: false,
+        isCameraOn: false,
+        spotlightTrackKey: null,
+        showVoiceStage: false,
         serverMuted: false,
         serverDeafened: false,
         canSpeak: true,
         isPttActive: false,
+        voicePingMs: null,
       });
     },
 
@@ -491,6 +773,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const nextCanSpeak =
         isOwner || hasPermission(channel!.my_permissions, PERM.SPEAK_VOICE);
       if (!nextCanSpeak && (state.canSpeak || !state.isMuted)) {
+        clearPttReleaseTimer();
         if (activeRoom) {
           try {
             await activeRoom.localParticipant.setMicrophoneEnabled(false);
@@ -517,7 +800,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         return;
       }
 
-      if (payload.move_to_channel_id && server && server.id === state.activeServerId) {
+      if (
+        payload.move_to_channel_id &&
+        server &&
+        server.id === state.activeServerId
+      ) {
         const targetChannel = server.channels.find(
           (c) => c.id === payload.move_to_channel_id && c.kind === "voice",
         );
@@ -537,11 +824,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         : state.serverDeafened
           ? false
           : state.isDeafened;
-      const nextMuted =
-        nextServerMuted || nextDeafened ? true : state.isMuted;
+      const nextMuted = nextServerMuted || nextDeafened ? true : state.isMuted;
 
-      applyDeafenToAllAudio(nextDeafened);
+      remoteAudioController.setDeafenedAll(nextDeafened, getVolumeForStreamKey);
       if (activeRoom && (nextServerMuted || nextDeafened)) {
+        clearPttReleaseTimer();
         try {
           await activeRoom.localParticipant.setMicrophoneEnabled(false);
         } catch (err) {
@@ -569,6 +856,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     toggleMute: async () => {
       const state = get();
+      const micMode = useSettingsStore.getState().inputMode;
       if (state.serverMuted || state.serverDeafened || !state.canSpeak) {
         set({
           error: state.serverDeafened
@@ -579,13 +867,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         });
         return;
       }
+
       if (state.isDeafened) {
-        // Clicking unmute while deafened also un-deafens
-        applyDeafenToAllAudio(false);
-        const canOpenMic = state.micMode === "voice_activity";
+        remoteAudioController.setDeafenedAll(false, getVolumeForStreamKey);
+        const canOpenMic = micMode === "voice_activity";
         if (activeRoom) {
           try {
             await activeRoom.localParticipant.setMicrophoneEnabled(canOpenMic);
+            if (canOpenMic) {
+              await attachMicProcessorIfPresent(activeRoom);
+            }
           } catch (err) {
             console.warn("Failed to toggle mic:", err);
           }
@@ -600,8 +891,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         return;
       }
 
-      if (state.micMode === "push_to_talk") {
-        // In PTT mode, clicking mute switches to Voice Activity unmuted or stays muted
+      if (micMode === "push_to_talk") {
         return;
       }
 
@@ -609,6 +899,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (activeRoom) {
         try {
           await activeRoom.localParticipant.setMicrophoneEnabled(!nextMuted);
+          if (!nextMuted) {
+            await attachMicProcessorIfPresent(activeRoom);
+          }
         } catch (err) {
           set({
             error:
@@ -624,6 +917,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     toggleDeafen: async () => {
       const state = get();
+      const settings = useSettingsStore.getState();
       if (state.serverDeafened) {
         set({
           error: "Bạn đang bị Server Deafen bởi quản trị viên.",
@@ -631,9 +925,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         return;
       }
       const nextDeafened = !state.isDeafened;
-      applyDeafenToAllAudio(nextDeafened);
+      remoteAudioController.setDeafenedAll(nextDeafened, getVolumeForStreamKey);
 
       if (nextDeafened) {
+        clearPttReleaseTimer();
         const prevMuted = state.isMuted;
         if (activeRoom) {
           try {
@@ -653,11 +948,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         const shouldOpenMic =
           !state.serverMuted &&
           state.canSpeak &&
-          state.micMode === "voice_activity" &&
+          settings.inputMode === "voice_activity" &&
           !state.wasMutedBeforeDeafen;
         if (activeRoom) {
           try {
-            await activeRoom.localParticipant.setMicrophoneEnabled(shouldOpenMic);
+            await activeRoom.localParticipant.setMicrophoneEnabled(
+              shouldOpenMic,
+            );
+            if (shouldOpenMic) {
+              await attachMicProcessorIfPresent(activeRoom);
+            }
           } catch (err) {
             console.warn("Failed to restore mic on undeafen:", err);
           }
@@ -672,21 +972,33 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     },
 
     setParticipantVolume: (identity, volume) => {
-      const clamped = Math.max(0, Math.min(100, Math.round(volume)));
-      const nextVolumes = {
-        ...get().participantVolumes,
-        [identity]: clamped,
-      };
-      localStorage.setItem(VOLUMES_KEY, JSON.stringify(nextVolumes));
-      applyAudioSettings(identity, clamped, get().isDeafened);
-      set({ participantVolumes: nextVolumes });
+      const clamped = Math.max(0, Math.min(200, Math.round(volume)));
+      useSettingsStore.getState().setUserVolume(identity, clamped);
+      remoteAudioController.setVolume(
+        `${identity}:mic`,
+        clamped,
+        get().isDeafened,
+      );
       syncParticipants();
     },
 
-    setMicMode: async (mode) => {
-      localStorage.setItem(MIC_MODE_KEY, mode);
-      const state = get();
+    setStreamVolume: (participantId, volume) => {
+      const clamped = Math.max(0, Math.min(200, Math.round(volume)));
+      useSettingsStore.getState().setStreamVolume(participantId, clamped);
+      remoteAudioController.setVolume(
+        `${participantId}:screen_audio`,
+        clamped,
+        get().isDeafened,
+      );
+      set({ streamVolumes: useSettingsStore.getState().streamVolumes });
+    },
 
+    setMicMode: async (mode) => {
+      useSettingsStore.getState().updateSettings({ inputMode: mode });
+      clearPttReleaseTimer();
+      ensureMicProcessorConfig();
+
+      const state = get();
       if (mode === "push_to_talk") {
         if (activeRoom) {
           try {
@@ -695,20 +1007,24 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             console.warn("Failed to mute mic for PTT:", err);
           }
         }
-        set({ micMode: mode, isMuted: true, isPttActive: false });
+        set({ isMuted: true, isPttActive: false });
         notifyWsVoiceStateChange(true, state.isDeafened);
       } else {
         const shouldOpenMic =
           !state.isDeafened && !state.serverMuted && state.canSpeak;
         if (activeRoom) {
           try {
-            await activeRoom.localParticipant.setMicrophoneEnabled(shouldOpenMic);
+            await activeRoom.localParticipant.setMicrophoneEnabled(
+              shouldOpenMic,
+            );
+            if (shouldOpenMic) {
+              await attachMicProcessorIfPresent(activeRoom);
+            }
           } catch (err) {
             console.warn("Failed to enable mic for Voice Activity:", err);
           }
         }
         set({
-          micMode: mode,
           isMuted: !shouldOpenMic,
           isPttActive: false,
         });
@@ -717,15 +1033,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       syncParticipants();
     },
 
-    setPttKey: (keyCode) => {
-      localStorage.setItem(PTT_KEY_STORAGE, keyCode);
-      set({ pttKey: keyCode });
-    },
-
     setPttActive: async (active) => {
       const state = get();
+      const settings = useSettingsStore.getState();
+
       if (
-        state.micMode !== "push_to_talk" ||
+        settings.inputMode !== "push_to_talk" ||
         state.connectionState !== "connected" ||
         state.isDeafened ||
         state.serverMuted ||
@@ -733,21 +1046,251 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         !state.canSpeak ||
         !activeRoom
       ) {
+        clearPttReleaseTimer();
         if (state.isPttActive) {
           set({ isPttActive: false });
         }
         return;
       }
 
-      if (state.isPttActive === active) return;
+      if (active) {
+        clearPttReleaseTimer();
+        if (state.isPttActive) return;
+
+        if (settings.pttSoundEnabled) {
+          playPttBeep(true);
+        }
+        try {
+          await activeRoom.localParticipant.setMicrophoneEnabled(true);
+          await attachMicProcessorIfPresent(activeRoom);
+          set({ isPttActive: true, isMuted: false });
+          syncParticipants();
+          notifyWsVoiceStateChange(false, state.isDeafened);
+        } catch (err) {
+          console.warn("Failed to enable PTT microphone:", err);
+        }
+      } else {
+        if (!state.isPttActive && pttReleaseTimer === null) return;
+        clearPttReleaseTimer();
+        pttReleaseTimer = window.setTimeout(() => {
+          pttReleaseTimer = null;
+          const latestState = get();
+          const latestSettings = useSettingsStore.getState();
+          if (
+            !activeRoom ||
+            latestState.connectionState !== "connected" ||
+            latestSettings.inputMode !== "push_to_talk"
+          ) {
+            return;
+          }
+          if (latestSettings.pttSoundEnabled) {
+            playPttBeep(false);
+          }
+          void activeRoom.localParticipant
+            .setMicrophoneEnabled(false)
+            .then(() => {
+              set({ isPttActive: false, isMuted: true });
+              syncParticipants();
+              notifyWsVoiceStateChange(true, get().isDeafened);
+            })
+            .catch((err) => {
+              console.warn("Failed to release PTT microphone:", err);
+            });
+        }, 180);
+      }
+    },
+
+    startScreenShare: async (options) => {
+      if (!activeRoom || get().connectionState !== "connected") return;
+      const state = get();
+      if (!state.canSpeak || state.serverMuted) {
+        set({
+          error: "Bạn không có quyền phát hình / âm thanh trong kênh Voice này.",
+        });
+        return;
+      }
+
+      const quality = options?.quality ?? state.screenShareQuality;
+      const shareAudio = options?.audio ?? state.screenShareAudio;
+      const preset = SCREEN_SHARE_PRESETS[quality];
+
+      set({
+        screenShareQuality: quality,
+        screenShareAudio: shareAudio,
+      });
 
       try {
-        await activeRoom.localParticipant.setMicrophoneEnabled(active);
-        set({ isPttActive: active, isMuted: !active });
+        clearScreenEndedListener();
+        const pub = await activeRoom.localParticipant.setScreenShareEnabled(
+          true,
+          {
+            audio: shareAudio,
+            systemAudio: shareAudio ? "include" : "exclude",
+            resolution: {
+              width: preset.width,
+              height: preset.height,
+              frameRate: preset.frameRate,
+            },
+            contentHint: "motion",
+          },
+          {
+            screenShareEncoding: {
+              maxBitrate: preset.maxBitrate,
+              maxFramerate: preset.frameRate,
+            },
+            simulcast: false,
+          },
+        );
+
+        const mediaTrack = pub?.track?.mediaStreamTrack;
+        if (mediaTrack) {
+          const onEnded = () => {
+            void get().stopScreenShare();
+          };
+          mediaTrack.addEventListener("ended", onEnded, { once: true });
+          screenTrackEndedCleanup = () => {
+            mediaTrack.removeEventListener("ended", onEnded);
+          };
+        }
+
+        set({ showVoiceStage: true });
         syncParticipants();
-        notifyWsVoiceStateChange(!active, state.isDeafened);
       } catch (err) {
-        console.warn("Failed to update PTT microphone state:", err);
+        if (isUserCancelledCaptureError(err)) {
+          // User closed or cancelled screen picker — ignore quietly
+          return;
+        }
+        set({
+          error:
+            err instanceof Error
+              ? err.message
+              : "Không thể bắt đầu chia sẻ màn hình.",
+        });
+      }
+    },
+
+    stopScreenShare: async () => {
+      clearScreenEndedListener();
+      if (!activeRoom) {
+        set({ isScreenSharing: false });
+        return;
+      }
+      try {
+        await activeRoom.localParticipant.setScreenShareEnabled(false);
+      } catch (err) {
+        console.warn("Error stopping screen share:", err);
+      }
+      syncParticipants();
+    },
+
+    toggleCamera: async () => {
+      if (!activeRoom || get().connectionState !== "connected") return;
+      const state = get();
+      const nextEnabled = !state.isCameraOn;
+
+      if (nextEnabled && (!state.canSpeak || state.serverMuted)) {
+        set({
+          error: "Bạn không có quyền phát camera trong kênh Voice này.",
+        });
+        return;
+      }
+
+      const settings = useSettingsStore.getState();
+      try {
+        await activeRoom.localParticipant.setCameraEnabled(
+          nextEnabled,
+          nextEnabled
+            ? {
+                ...(settings.videoInputId
+                  ? { deviceId: settings.videoInputId }
+                  : {}),
+                resolution:
+                  settings.cameraQuality === "1080p30"
+                    ? { width: 1920, height: 1080, frameRate: 30 }
+                    : { width: 1280, height: 720, frameRate: 30 },
+              }
+            : undefined,
+        );
+        if (nextEnabled) {
+          set({ showVoiceStage: true });
+        }
+        syncParticipants();
+      } catch (err) {
+        if (isUserCancelledCaptureError(err)) {
+          return;
+        }
+        set({
+          error:
+            err instanceof Error ? err.message : "Không thể bật/tắt Camera.",
+        });
+      }
+    },
+
+    setScreenShareQuality: (quality) => set({ screenShareQuality: quality }),
+    setScreenShareAudio: (enabled) => set({ screenShareAudio: enabled }),
+    setSpotlightTrackKey: (key) => set({ spotlightTrackKey: key }),
+    setShowVoiceStage: (show) => set({ showVoiceStage: show }),
+
+    applyAudioDeviceChanges: async () => {
+      const settings = useSettingsStore.getState();
+      await remoteAudioController.setOutputDevice(settings.audioOutputId);
+      if (!activeRoom) return;
+
+      try {
+        if (settings.audioInputId) {
+          await activeRoom.switchActiveDevice(
+            "audioinput",
+            settings.audioInputId,
+          );
+        }
+        if (settings.audioOutputId) {
+          await activeRoom.switchActiveDevice(
+            "audiooutput",
+            settings.audioOutputId,
+          );
+        }
+        await attachMicProcessorIfPresent(activeRoom);
+      } catch (err) {
+        console.warn("Failed to switch active audio device:", err);
+      }
+    },
+
+    applyVideoDeviceChange: async () => {
+      if (!activeRoom) return;
+      const settings = useSettingsStore.getState();
+      try {
+        if (settings.videoInputId) {
+          await activeRoom.switchActiveDevice(
+            "videoinput",
+            settings.videoInputId,
+          );
+        }
+      } catch (err) {
+        console.warn("Failed to switch active video device:", err);
+      }
+    },
+
+    applyMicProcessingSettings: async () => {
+      ensureMicProcessorConfig();
+      if (!activeRoom) return;
+
+      const settings = useSettingsStore.getState();
+      const pub = activeRoom.localParticipant.getTrackPublication(
+        Track.Source.Microphone,
+      );
+      const track = pub?.track;
+      if (track instanceof LocalAudioTrack) {
+        try {
+          await track.restartTrack({
+            ...(settings.audioInputId ? { deviceId: settings.audioInputId } : {}),
+            noiseSuppression: settings.noiseSuppression,
+            echoCancellation: settings.echoCancellation,
+            autoGainControl: settings.autoGainControl,
+          });
+          await attachMicProcessorIfPresent(activeRoom);
+        } catch (err) {
+          console.warn("Failed to apply mic processing constraints:", err);
+        }
       }
     },
 

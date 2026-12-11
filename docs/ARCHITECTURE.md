@@ -793,4 +793,57 @@ Kết nối tới `ws://<host>/ws?token=<jwt>`. Server kiểm tra JWT hợp lệ
   - `PATCH /api/v1/servers/{id}/members/{user_id}/timeout` (cần `TIMEOUT_MEMBERS` + hierarchy) -> body `{ duration_seconds: number | null }` (`null` để gỡ timeout), broadcast `member_updated`.
   - `PATCH /api/v1/servers/{id}/members/{user_id}/voice-moderation` (cần `MUTE_MEMBERS` / `MOVE_MEMBERS` + hierarchy) -> body `{ server_muted?, server_deafened?, move_to_channel_id? }`, cập nhật DB + Voice Presence và broadcast `voice_moderation_action` + `member_updated`.
 
+---
+
+## 12. Soundboard phòng Voice (Đợt 3B)
+
+### 12.1. Bảng `server_sounds` (`005_soundboard.sql`)
+- `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+- `server_id UUID NOT NULL REFERENCES servers(id) ON DELETE CASCADE`
+- `name VARCHAR(40) NOT NULL`
+- `emoji VARCHAR(16) NOT NULL DEFAULT '🔊'`
+- `audio_url TEXT NOT NULL`
+- `uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL`
+- `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`
+- Index: `idx_server_sounds_server_id ON server_sounds (server_id, created_at ASC)`
+
+### 12.2. REST API Soundboard
+- `GET /api/v1/servers/{id}/sounds`: trả danh sách `ServerSound[]` của server (yêu cầu thành viên server).
+- `POST /api/v1/servers/{id}/sounds`: nhận `multipart/form-data` gồm `name` (1–40 ký tự), `emoji` (tùy chọn, mặc định `"🔊"`), và `file` (`.mp3` / `.ogg` / `.wav`, tối đa `1MB`, giới hạn `24` âm thanh/server), tải lên Supabase Storage thư mục `sounds/{server_id}/...`, lưu DB và broadcast `soundboard_updated` qua WebSocket.
+- `DELETE /api/v1/servers/{id}/sounds/{sound_id}`: cho phép người tải lên (`uploaded_by`) hoặc Chủ server / `ADMINISTRATOR` / `MANAGE_SERVER` xóa, sau đó broadcast `soundboard_updated`.
+
+### 12.3. Sự kiện WebSocket Soundboard
+- **Client -> Server (`play_sound`):**
+  ```json
+  {
+    "type": "play_sound",
+    "server_id": "uuid",
+    "channel_id": "uuid",
+    "sound_id": "uuid"
+  }
+  ```
+  *(Kiểm tra user đang ở trong phòng Voice `channel_id`, không bị timeout/server_muted và có quyền `SPEAK_VOICE`; áp dụng cooldown `1.5s/người`.)*
+- **Server -> Client (`soundboard_updated`):** *(broadcast tới thành viên server)*
+  ```json
+  {
+    "type": "soundboard_updated",
+    "server_id": "uuid"
+  }
+  ```
+- **Server -> Client (`sound_played`):** *(broadcast tới toàn bộ người đang ở trong phòng Voice `channel_id`)*
+  ```json
+  {
+    "type": "sound_played",
+    "server_id": "uuid",
+    "channel_id": "uuid",
+    "sound_id": "uuid",
+    "name": "Airhorn",
+    "emoji": "📯",
+    "audio_url": "https://...",
+    "triggered_by_user_id": "uuid",
+    "triggered_by_name": "Admin"
+  }
+  ```
+
+
 

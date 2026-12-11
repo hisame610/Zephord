@@ -91,6 +91,16 @@ export interface ServerBan {
   created_at: string;
 }
 
+export interface ServerSound {
+  id: string;
+  server_id: string;
+  name: string;
+  emoji: string;
+  audio_url: string;
+  uploaded_by: string | null;
+  created_at: string;
+}
+
 export interface Invite {
   code: string;
   server_id: string;
@@ -206,6 +216,12 @@ export type ClientWsEvent =
       type: "voice_state_change";
       muted: boolean;
       deafened: boolean;
+    }
+  | {
+      type: "play_sound";
+      server_id: string;
+      channel_id: string;
+      sound_id: string;
     };
 
 export type ServerWsEvent =
@@ -324,11 +340,30 @@ export type ServerWsEvent =
       status: string;
     }
   | {
+      type: "soundboard_updated";
+      server_id: string;
+    }
+  | {
+      type: "sound_played";
+      server_id: string;
+      channel_id: string;
+      sound_id: string;
+      name: string;
+      emoji: string;
+      audio_url: string;
+      triggered_by_user_id: string;
+      triggered_by_name: string;
+    }
+  | {
       type: "error";
       message: string;
     };
 
 export type MicMode = "voice_activity" | "push_to_talk";
+
+export type ScreenShareQuality = "720p30" | "1080p30" | "1080p60";
+export type CameraQuality = "720p30" | "1080p30";
+export type VoiceVideoSource = "camera" | "screen_share";
 
 export interface VoiceParticipantState {
   identity: string;
@@ -336,5 +371,7 @@ export interface VoiceParticipantState {
   isLocal: boolean;
   isSpeaking: boolean;
   isMuted: boolean;
+  isScreenSharing: boolean;
+  isCameraOn: boolean;
   volume: number;
 }

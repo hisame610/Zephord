@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
 import { hasMentionForUser } from "../lib/mentions";
-import { playNotificationBeep } from "../lib/sound";
+import { playNotificationBeep, playSoundboardAudio } from "../lib/sound";
 import { wsClient, type WsConnectionStatus } from "../lib/ws";
 import type {
   Attachment,
@@ -11,10 +11,13 @@ import type {
   Message,
   Role,
   ServerMember,
+  ServerSound,
   ServerWithChannels,
   ServerWsEvent,
   VoicePresenceState,
 } from "../types/api";
+import { useSettingsStore } from "./settingsStore";
+import { useVoiceStore } from "./voiceStore";
 
 export interface TypingUser {
   userId: string;
@@ -35,6 +38,13 @@ interface ChatState {
   servers: ServerWithChannels[];
   membersByServer: Record<string, ServerMember[]>;
   rolesByServer: Record<string, Role[]>;
+  soundsByServer: Record<string, ServerSound[]>;
+  activeSoundToast: {
+    id: string;
+    emoji: string;
+    name: string;
+    triggeredByName: string;
+  } | null;
   inspectedMemberUserId: string | null;
   moderationNotice: string | null;
   pendingVoiceModeration: {
@@ -73,8 +83,10 @@ interface ChatState {
 
   loadServers: (token: string) => Promise<void>;
   syncServersAndPermissions: (token: string) => Promise<void>;
+  pruneInactiveChannelCaches: () => void;
   loadServerMembers: (token: string, serverId: string) => Promise<void>;
   loadServerRoles: (token: string, serverId: string) => Promise<void>;
+  loadServerSounds: (token: string, serverId: string) => Promise<void>;
   setRolesForServer: (serverId: string, roles: Role[]) => void;
   selectServer: (token: string, serverId: string) => Promise<void>;
   selectChannel: (token: string, channelId: string) => Promise<void>;
@@ -120,11 +132,13 @@ interface ChatState {
     emoji: string,
   ) => boolean;
   sendTyping: (channelId: string) => void;
+  playSound: (serverId: string, channelId: string, soundId: string) => boolean;
   handleWsEvent: (event: ServerWsEvent) => void;
 }
 
 const typingTimers = new Map<string, number>();
 let serversSyncTimer: number | null = null;
+let soundToastTimer: number | null = null;
 
 function patchMessagesInChannels(
   byChannel: Record<string, Message[]>,
@@ -183,6 +197,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   servers: [],
   membersByServer: {},
   rolesByServer: {},
+  soundsByServer: {},
+  activeSoundToast: null,
   inspectedMemberUserId: null,
   moderationNotice: null,
   pendingVoiceModeration: null,
@@ -226,12 +242,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
       window.clearTimeout(serversSyncTimer);
       serversSyncTimer = null;
     }
+    if (soundToastTimer !== null) {
+      window.clearTimeout(soundToastTimer);
+      soundToastTimer = null;
+    }
     set({
       currentToken: null,
       currentUser: null,
       servers: [],
       membersByServer: {},
       rolesByServer: {},
+      soundsByServer: {},
+      activeSoundToast: null,
       inspectedMemberUserId: null,
       moderationNotice: null,
       pendingVoiceModeration: null,
@@ -257,6 +279,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
   closeMemberMenu: () => set({ inspectedMemberUserId: null }),
   clearModerationNotice: () => set({ moderationNotice: null }),
   consumePendingVoiceModeration: () => set({ pendingVoiceModeration: null }),
+  pruneInactiveChannelCaches: () =>
+    set((state) => {
+      const keepId = state.activeChannelId;
+      if (!keepId) {
+        return {
+          messagesByChannel: {},
+          pinsByChannel: {},
+          hasMoreByChannel: {},
+          typingByChannel: {},
+        };
+      }
+      return {
+        messagesByChannel: state.messagesByChannel[keepId]
+          ? { [keepId]: state.messagesByChannel[keepId] }
+          : {},
+        pinsByChannel: state.pinsByChannel[keepId]
+          ? { [keepId]: state.pinsByChannel[keepId] }
+          : {},
+        hasMoreByChannel:
+          keepId in state.hasMoreByChannel
+            ? { [keepId]: state.hasMoreByChannel[keepId] }
+            : {},
+        typingByChannel: state.typingByChannel[keepId]
+          ? { [keepId]: state.typingByChannel[keepId] }
+          : {},
+      };
+    }),
 
   loadServers: async (token) => {
     set({ loadingServers: true });
@@ -421,6 +470,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }));
     } catch (err) {
       console.warn("Failed to load server roles:", err);
+    }
+  },
+
+  loadServerSounds: async (token, serverId) => {
+    try {
+      const sounds = await api.listSounds(token, serverId);
+      set((state) => ({
+        soundsByServer: {
+          ...state.soundsByServer,
+          [serverId]: sounds,
+        },
+      }));
+    } catch (err) {
+      console.warn("Failed to load server sounds:", err);
     }
   },
 
@@ -774,6 +837,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (wsClient.send({ type: "typing", channel_id: channelId })) {
       set({ lastTypingSentAt: now });
     }
+  },
+
+  playSound: (serverId, channelId, soundId) => {
+    return wsClient.send({
+      type: "play_sound",
+      server_id: serverId,
+      channel_id: channelId,
+      sound_id: soundId,
+    });
   },
 
   handleWsEvent: (event) => {
@@ -1511,6 +1583,63 @@ export const useChatStore = create<ChatState>((set, get) => ({
             ...(pinPatch.changed ? { pinsByChannel: pinPatch.next } : {}),
           };
         });
+        break;
+      }
+
+      case "soundboard_updated": {
+        const { currentToken, soundsByServer, activeServerId } = get();
+        if (
+          currentToken &&
+          (Boolean(soundsByServer[event.server_id]) ||
+            activeServerId === event.server_id)
+        ) {
+          void get().loadServerSounds(currentToken, event.server_id);
+        }
+        break;
+      }
+
+      case "sound_played": {
+        const voiceState = useVoiceStore.getState();
+        if (
+          voiceState.connectionState !== "connected" ||
+          voiceState.activeChannelId !== event.channel_id
+        ) {
+          break;
+        }
+
+        const settings = useSettingsStore.getState();
+        if (
+          !voiceState.isDeafened &&
+          !settings.soundboardMuted &&
+          settings.soundboardVolume > 0
+        ) {
+          playSoundboardAudio(
+            event.audio_url,
+            settings.soundboardVolume,
+            settings.audioOutputId,
+          );
+        }
+
+        if (soundToastTimer !== null) {
+          window.clearTimeout(soundToastTimer);
+        }
+        const toastId = `${event.sound_id}-${Date.now()}`;
+        set({
+          activeSoundToast: {
+            id: toastId,
+            emoji: event.emoji,
+            name: event.name,
+            triggeredByName: event.triggered_by_name,
+          },
+        });
+        soundToastTimer = window.setTimeout(() => {
+          soundToastTimer = null;
+          set((state) =>
+            state.activeSoundToast?.id === toastId
+              ? { activeSoundToast: null }
+              : state,
+          );
+        }, 2000);
         break;
       }
 

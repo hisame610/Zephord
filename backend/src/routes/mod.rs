@@ -6,12 +6,13 @@ pub mod moderation;
 pub mod permissions;
 pub mod roles;
 pub mod servers;
+pub mod sounds;
 pub mod uploads;
 pub mod users;
 
 use axum::{
     extract::DefaultBodyLimit,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 
@@ -21,6 +22,10 @@ pub fn router() -> Router<AppState> {
     let upload_route = Router::new()
         .route("/api/v1/uploads", post(uploads::upload_file))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
+
+    let sound_upload_route = Router::new()
+        .route("/api/v1/servers/{id}/sounds", post(sounds::create_sound))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024));
 
     Router::new()
         .route("/health", get(health::health_check))
@@ -101,5 +106,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/channels/{id}/voice-token",
             post(channels::create_voice_token),
         )
+        .route("/api/v1/servers/{id}/sounds", get(sounds::list_sounds))
+        .route(
+            "/api/v1/servers/{id}/sounds/{sound_id}",
+            delete(sounds::delete_sound),
+        )
+        .merge(sound_upload_route)
         .merge(upload_route)
 }

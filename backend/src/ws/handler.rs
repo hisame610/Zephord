@@ -7,11 +7,13 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
+use std::time::Duration;
 use uuid::Uuid;
 
 use crate::{
     auth::jwt,
     error::{AppError, AppResult},
+    models::sound::ServerSound,
     permissions::{
         has_permission, load_channel_perm_context, load_member_perm_context, perm,
     },
@@ -664,6 +666,78 @@ async fn handle_client_event(
                     }
                 }
             }
+        }
+        ClientWsEvent::PlaySound {
+            server_id,
+            channel_id,
+            sound_id,
+        } => {
+            let voice_state = state
+                .ws_hub
+                .get_user_voice_state(user_id)
+                .ok_or_else(|| {
+                    AppError::Forbidden(
+                        "You must be in the voice channel to play a sound".to_string(),
+                    )
+                })?;
+
+            if voice_state.server_id != server_id || voice_state.channel_id != channel_id {
+                return Err(AppError::Forbidden(
+                    "You can only play soundboard clips in your active voice channel".to_string(),
+                ));
+            }
+
+            let (_channel, ctx, ch_perms) =
+                load_channel_perm_context(&state.pool, channel_id, user_id).await?;
+            ctx.ensure_not_timed_out()?;
+
+            if ctx.server_muted || !has_permission(ch_perms, perm::SPEAK_VOICE) {
+                return Err(AppError::Forbidden(
+                    "You do not have permission to play sounds in this voice channel".to_string(),
+                ));
+            }
+
+            if !state
+                .ws_hub
+                .check_and_record_sound_cooldown(user_id, Duration::from_millis(1500))
+            {
+                return Err(AppError::BadRequest(
+                    "Soundboard đang hồi, vui lòng chờ 1.5 giây giữa các lần bấm.".to_string(),
+                ));
+            }
+
+            let sound = sqlx::query_as::<_, ServerSound>(
+                r#"
+                SELECT id, server_id, name, emoji, audio_url, uploaded_by, created_at
+                FROM server_sounds
+                WHERE id = $1 AND server_id = $2
+                "#,
+            )
+            .bind(sound_id)
+            .bind(server_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Sound not found in this server".to_string()))?;
+
+            let triggered_by_name = voice_state
+                .display_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(voice_state.username);
+
+            let recipients = state.ws_hub.get_voice_channel_members(server_id, channel_id);
+            state.ws_hub.broadcast_to_users(
+                &recipients,
+                &ServerWsEvent::SoundPlayed {
+                    server_id,
+                    channel_id,
+                    sound_id: sound.id,
+                    name: sound.name,
+                    emoji: sound.emoji,
+                    audio_url: sound.audio_url,
+                    triggered_by_user_id: user_id,
+                    triggered_by_name,
+                },
+            );
         }
     }
 

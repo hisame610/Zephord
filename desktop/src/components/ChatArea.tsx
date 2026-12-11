@@ -1,13 +1,16 @@
 import { DragEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Hash, Loader2, Pin, Upload, Users } from "lucide-react";
+import { Hash, Loader2, Pin, Tv, Upload, Users } from "lucide-react";
 import { hasPermission, PERM } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
+import { useSettingsStore } from "../stores/settingsStore";
+import { useVoiceStore } from "../stores/voiceStore";
 import type { Message, ServerMember } from "../types/api";
 import { MembersSidebar } from "./MembersSidebar";
 import { MessageInput, type MessageInputHandle } from "./MessageInput";
 import { MessageItem } from "./MessageItem";
 import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
+import { VoiceStage } from "./VoiceStage";
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
@@ -50,6 +53,13 @@ export function ChatArea() {
   const loadOlderMessages = useChatStore((s) => s.loadOlderMessages);
   const loadServerMembers = useChatStore((s) => s.loadServerMembers);
   const clearWsError = useChatStore((s) => s.clearWsError);
+  const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const voiceConnectionState = useVoiceStore((s) => s.connectionState);
+  const showVoiceStage = useVoiceStore((s) => s.showVoiceStage);
+  const voiceVideoCount = useVoiceStore((s) => s.videoTracks.length);
+  const setShowVoiceStage = useVoiceStore((s) => s.setShowVoiceStage);
+
+  const [stageLayout, setStageLayout] = useState<"split" | "full">("split");
   const activeMembers = useChatStore((s) =>
     s.activeServerId
       ? (s.membersByServer[s.activeServerId] ?? EMPTY_MEMBERS)
@@ -206,6 +216,27 @@ export function ChatArea() {
         </div>
 
         <div className="flex items-center gap-2 text-xs">
+          {voiceConnectionState === "connected" && (
+            <button
+              type="button"
+              title={showVoiceStage ? "Ẩn Voice Stage" : "Xem Voice Stage"}
+              onClick={() => setShowVoiceStage(!showVoiceStage)}
+              className={`inline-flex items-center gap-1.5 rounded px-2 py-1 font-semibold transition ${
+                showVoiceStage
+                  ? "bg-[#5865f2] text-white"
+                  : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#383a40]"
+              }`}
+            >
+              <Tv className="h-3.5 w-3.5" />
+              <span>Stage</span>
+              {voiceVideoCount > 0 && (
+                <span className="rounded bg-rose-600 px-1 py-0.2 text-[9px] font-bold text-white">
+                  LIVE {voiceVideoCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {activeChannel && (
             <>
               <button
@@ -221,7 +252,12 @@ export function ChatArea() {
 
               <button
                 type="button"
-                title="Danh sách thành viên"
+                title={
+                  gamingMode
+                    ? "Đang ẩn cột thành viên trong Gaming Mode"
+                    : "Danh sách thành viên"
+                }
+                disabled={gamingMode}
                 onClick={() => {
                   const next = !showMembers;
                   setShowMembers(next);
@@ -229,8 +265,10 @@ export function ChatArea() {
                     void loadServerMembers(token, activeServerId);
                   }
                 }}
-                className={`rounded p-1.5 transition hover:bg-[#383a40] ${
-                  showMembers ? "bg-[#383a40] text-white" : "text-[#b5bac1]"
+                className={`rounded p-1.5 transition hover:bg-[#383a40] disabled:cursor-not-allowed disabled:opacity-40 ${
+                  showMembers && !gamingMode
+                    ? "bg-[#383a40] text-white"
+                    : "text-[#b5bac1]"
                 }`}
               >
                 <Users className="h-4 w-4" />
@@ -283,11 +321,25 @@ export function ChatArea() {
         </div>
       )}
 
+      {voiceConnectionState === "connected" && showVoiceStage && (
+        <VoiceStage
+          layoutMode={activeChannel ? stageLayout : "full"}
+          onToggleLayout={() =>
+            setStageLayout((prev) => (prev === "split" ? "full" : "split"))
+          }
+          onHideStage={() => setShowVoiceStage(false)}
+        />
+      )}
+
       {!activeChannel ? (
-        <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-[#949ba4]">
-          Hãy chọn hoặc tạo một Server và kênh văn bản để bắt đầu trò chuyện.
-        </div>
-      ) : (
+        voiceConnectionState !== "connected" || !showVoiceStage ? (
+          <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-[#949ba4]">
+            Hãy chọn hoặc tạo một Server và kênh văn bản để bắt đầu trò chuyện.
+          </div>
+        ) : null
+      ) : stageLayout === "full" &&
+        voiceConnectionState === "connected" &&
+        showVoiceStage ? null : (
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
             {/* Message List */}
@@ -362,7 +414,7 @@ export function ChatArea() {
             />
           </div>
 
-          {showMembers && activeServerId && activeServer && (
+          {showMembers && !gamingMode && activeServerId && activeServer && (
             <MembersSidebar
               serverId={activeServerId}
               ownerId={activeServer.owner_id}

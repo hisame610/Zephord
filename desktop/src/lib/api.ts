@@ -10,23 +10,29 @@ import type {
   Role,
   ServerBan,
   ServerMember,
+  ServerSound,
   ServerWithChannels,
   User,
   UserStatus,
   VoiceTokenResponse,
 } from "../types/api";
 
-export const API_BASE_URL = (
-  import.meta.env.VITE_API_URL || "http://127.0.0.1:3000"
-)
-  .trim()
-  .replace(/\/+$/, "");
+const rawApiUrl = (import.meta.env.VITE_API_URL ?? "").trim();
+const rawWsUrl = (import.meta.env.VITE_WS_URL ?? "").trim();
+
+export const API_BASE_URL = (rawApiUrl || "http://127.0.0.1:3000").replace(
+  /\/+$/,
+  "",
+);
 
 export const WS_BASE_URL = (
-  import.meta.env.VITE_WS_URL || "ws://127.0.0.1:3000/ws"
-)
-  .trim()
-  .replace(/\/+$/, "");
+  rawWsUrl ||
+  (rawApiUrl
+    ? `${API_BASE_URL.replace(/^http/i, "ws")}/ws`
+    : "ws://127.0.0.1:3000/ws")
+).replace(/\/+$/, "");
+
+console.info("[Zephord] API:", API_BASE_URL, "| WS:", WS_BASE_URL);
 
 export class ApiError extends Error {
   status: number;
@@ -466,6 +472,47 @@ export const api = {
         method: "PATCH",
         body: JSON.stringify(payload),
       },
+      token,
+    );
+  },
+
+  listSounds(token: string, serverId: string): Promise<ServerSound[]> {
+    return request<ServerSound[]>(
+      `/api/v1/servers/${serverId}/sounds`,
+      {},
+      token,
+    );
+  },
+
+  uploadSound(
+    token: string,
+    serverId: string,
+    payload: { name: string; emoji?: string; file: File },
+  ): Promise<ServerSound> {
+    const formData = new FormData();
+    formData.append("name", payload.name);
+    if (payload.emoji?.trim()) {
+      formData.append("emoji", payload.emoji.trim());
+    }
+    formData.append("file", payload.file);
+    return request<ServerSound>(
+      `/api/v1/servers/${serverId}/sounds`,
+      {
+        method: "POST",
+        body: formData,
+      },
+      token,
+    );
+  },
+
+  deleteSound(
+    token: string,
+    serverId: string,
+    soundId: string,
+  ): Promise<{ deleted: boolean; id: string }> {
+    return request<{ deleted: boolean; id: string }>(
+      `/api/v1/servers/${serverId}/sounds/${soundId}`,
+      { method: "DELETE" },
       token,
     );
   },

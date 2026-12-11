@@ -61,6 +61,11 @@ pub enum ClientWsEvent {
         muted: bool,
         deafened: bool,
     },
+    PlaySound {
+        server_id: Uuid,
+        channel_id: Uuid,
+        sound_id: Uuid,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -161,6 +166,19 @@ pub enum ServerWsEvent {
         display_name: Option<String>,
         avatar_url: Option<String>,
         status: String,
+    },
+    SoundboardUpdated {
+        server_id: Uuid,
+    },
+    SoundPlayed {
+        server_id: Uuid,
+        channel_id: Uuid,
+        sound_id: Uuid,
+        name: String,
+        emoji: String,
+        audio_url: String,
+        triggered_by_user_id: Uuid,
+        triggered_by_name: String,
     },
     Error {
         message: String,

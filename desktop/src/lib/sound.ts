@@ -30,7 +30,7 @@ function playTone(
   osc.frequency.setValueAtTime(freq, startTime);
 
   gain.gain.setValueAtTime(0.0001, startTime);
-  gain.gain.exponentialRampToValueAtTime(peakGain, startTime + 0.015);
+  gain.gain.exponentialRampToValueAtTime(peakGain, startTime + 0.012);
   gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
 
   osc.connect(gain);
@@ -53,5 +53,68 @@ export function playNotificationBeep(isMention: boolean): void {
     }
   } catch {
     // Ignore audio context errors when autoplay policy restricts sound
+  }
+}
+
+export function playPttBeep(active: boolean): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (active) {
+      playTone(ctx, now, 720, 0.045, 0.032);
+    } else {
+      playTone(ctx, now, 520, 0.045, 0.025);
+    }
+  } catch {
+    // Ignore audio context errors
+  }
+}
+
+const activeSoundboardPlayers = new Set<HTMLAudioElement>();
+
+export function playSoundboardAudio(
+  audioUrl: string,
+  volumePercent: number,
+  outputDeviceId?: string,
+): void {
+  try {
+    if (typeof Audio === "undefined") return;
+    const clamped = Math.max(0, Math.min(100, volumePercent));
+    if (clamped <= 0) return;
+
+    if (activeSoundboardPlayers.size >= 3) {
+      const oldest = activeSoundboardPlayers.values().next().value;
+      if (oldest) {
+        oldest.pause();
+        oldest.src = "";
+        activeSoundboardPlayers.delete(oldest);
+      }
+    }
+
+    const audio = new Audio(audioUrl);
+    audio.volume = clamped / 100;
+
+    const sinkAudio = audio as HTMLAudioElement & {
+      setSinkId?: (id: string) => Promise<void>;
+    };
+    if (outputDeviceId && typeof sinkAudio.setSinkId === "function") {
+      void sinkAudio.setSinkId(outputDeviceId).catch(() => {});
+    }
+
+    const cleanup = () => {
+      activeSoundboardPlayers.delete(audio);
+      audio.onended = null;
+      audio.onerror = null;
+    };
+    audio.onended = cleanup;
+    audio.onerror = cleanup;
+
+    activeSoundboardPlayers.add(audio);
+    void audio.play().catch(() => {
+      cleanup();
+    });
+  } catch {
+    // Ignore soundboard playback errors
   }
 }

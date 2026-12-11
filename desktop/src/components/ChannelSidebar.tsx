@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   Bell,
   BellOff,
@@ -6,6 +7,7 @@ import {
   Lock,
   MicOff,
   Plus,
+  RotateCcw,
   Settings,
   UserPlus,
   Volume2,
@@ -13,6 +15,7 @@ import {
 import { hasPermission, isTimedOut, PERM } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
+import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
   Channel,
@@ -39,6 +42,7 @@ interface MergedVoiceMember {
   isSpeaking: boolean;
   isMuted: boolean;
   isDeafened: boolean;
+  isScreenSharing: boolean;
   volume: number;
   inLiveKitRoom: boolean;
 }
@@ -68,6 +72,27 @@ export function ChannelSidebar({
   const voiceParticipants = useVoiceStore((s) => s.participants);
   const joinVoiceChannel = useVoiceStore((s) => s.joinVoiceChannel);
   const setParticipantVolume = useVoiceStore((s) => s.setParticipantVolume);
+  const setShowVoiceStage = useVoiceStore((s) => s.setShowVoiceStage);
+  const userVolumes = useSettingsStore((s) => s.userVolumes);
+
+  const [voiceContextMenu, setVoiceContextMenu] = useState<{
+    userId: string;
+    name: string;
+    isLocal: boolean;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!voiceContextMenu) return;
+    const close = () => setVoiceContextMenu(null);
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", close);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", close);
+    };
+  }, [voiceContextMenu]);
 
   const activeServer = servers.find((s) => s.id === activeServerId) ?? null;
   const textChannels =
@@ -339,6 +364,7 @@ export function ChannelSidebar({
                       isSpeaking: lk?.isSpeaking ?? false,
                       isMuted: lk ? lk.isMuted : item.muted,
                       isDeafened: item.deafened,
+                      isScreenSharing: lk?.isScreenSharing ?? false,
                       volume: lk?.volume ?? 100,
                       inLiveKitRoom: Boolean(lk),
                     });
@@ -361,6 +387,7 @@ export function ChannelSidebar({
                         isSpeaking: lk.isSpeaking,
                         isMuted: lk.isMuted,
                         isDeafened: false,
+                        isScreenSharing: lk.isScreenSharing,
                         volume: lk.volume,
                         inLiveKitRoom: true,
                       });
@@ -374,6 +401,10 @@ export function ChannelSidebar({
                           type="button"
                           onClick={() => {
                             if (!token) return;
+                            if (isConnectedHere) {
+                              setShowVoiceStage(true);
+                              return;
+                            }
                             if (!canConnectVoice) {
                               useVoiceStore.setState({
                                 error: selfTimedOut
@@ -442,6 +473,17 @@ export function ChannelSidebar({
                           {mergedMembers.map((member) => (
                             <div
                               key={member.userId}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setVoiceContextMenu({
+                                  userId: member.userId,
+                                  name: member.name,
+                                  isLocal: member.isLocal,
+                                  x: e.clientX,
+                                  y: e.clientY,
+                                });
+                              }}
                               className="rounded-md px-1.5 py-1 hover:bg-[#35373c]/60"
                             >
                               <div className="flex items-center justify-between gap-2">
@@ -474,6 +516,11 @@ export function ChannelSidebar({
                                 </button>
 
                                 <div className="flex shrink-0 items-center gap-1">
+                                  {member.isScreenSharing && (
+                                    <span className="rounded bg-rose-600 px-1 py-0.5 text-[9px] font-bold leading-none text-white">
+                                      LIVE
+                                    </span>
+                                  )}
                                   {(member.isMuted || member.isDeafened) && (
                                     <MicOff className="h-3.5 w-3.5 text-rose-400" />
                                   )}
@@ -490,7 +537,7 @@ export function ChannelSidebar({
                                     <input
                                       type="range"
                                       min={0}
-                                      max={100}
+                                      max={200}
                                       value={member.volume}
                                       onChange={(e) =>
                                         setParticipantVolume(
@@ -498,10 +545,16 @@ export function ChannelSidebar({
                                           Number(e.target.value),
                                         )
                                       }
-                                      title={`Âm lượng: ${member.volume}%`}
+                                      title={`Âm lượng: ${member.volume}% (tối đa 200%)`}
                                       className="h-1 flex-1 cursor-pointer accent-[#5865f2]"
                                     />
-                                    <span className="w-7 text-right text-[10px] text-[#949ba4]">
+                                    <span
+                                      className={`w-8 text-right text-[10px] ${
+                                        member.volume > 100
+                                          ? "font-semibold text-amber-300"
+                                          : "text-[#949ba4]"
+                                      }`}
+                                    >
                                       {member.volume}%
                                     </span>
                                   </div>
@@ -520,6 +573,75 @@ export function ChannelSidebar({
       </div>
 
       <UserPanel />
+
+      {voiceContextMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            left: Math.min(voiceContextMenu.x, window.innerWidth - 230),
+            top: Math.min(voiceContextMenu.y, window.innerHeight - 170),
+          }}
+          className="fixed z-50 w-56 rounded-lg border border-[#1e1f22] bg-[#1e1f22] p-3 shadow-2xl"
+        >
+          <div className="mb-2 truncate text-xs font-bold text-white">
+            {voiceContextMenu.name}
+          </div>
+
+          {!voiceContextMenu.isLocal && (
+            <div className="mb-3 space-y-1.5 border-b border-[#2b2d31] pb-2.5">
+              <div className="flex items-center justify-between text-[11px] text-[#b5bac1]">
+                <span>Âm lượng</span>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={
+                      (userVolumes[voiceContextMenu.userId] ?? 100) > 100
+                        ? "font-semibold text-amber-300"
+                        : "text-white"
+                    }
+                  >
+                    {userVolumes[voiceContextMenu.userId] ?? 100}%
+                  </span>
+                  <button
+                    type="button"
+                    title="Đặt lại 100%"
+                    onClick={() =>
+                      setParticipantVolume(voiceContextMenu.userId, 100)
+                    }
+                    className="rounded p-0.5 text-[#949ba4] hover:text-white"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={200}
+                value={userVolumes[voiceContextMenu.userId] ?? 100}
+                onChange={(e) =>
+                  setParticipantVolume(
+                    voiceContextMenu.userId,
+                    Number(e.target.value),
+                  )
+                }
+                className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+              />
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const uid = voiceContextMenu.userId;
+              setVoiceContextMenu(null);
+              openMemberMenu(uid);
+            }}
+            className="w-full rounded bg-[#2b2d31] px-2.5 py-1.5 text-left text-xs font-medium text-[#dbdee1] hover:bg-[#5865f2] hover:text-white"
+          >
+            Hồ sơ & Kiểm duyệt
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

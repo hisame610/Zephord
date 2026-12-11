@@ -21,6 +21,8 @@ import {
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
+import { useSettingsStore } from "../stores/settingsStore";
+import { useVoiceStore } from "../stores/voiceStore";
 import type { Role, ServerMember, ServerWithChannels } from "../types/api";
 import { Avatar } from "./Avatar";
 
@@ -45,6 +47,9 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
   const voicePresenceByChannel = useChatStore((s) => s.voicePresenceByChannel);
   const loadServerMembers = useChatStore((s) => s.loadServerMembers);
   const loadServers = useChatStore((s) => s.loadServers);
+  const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
+  const setParticipantVolume = useVoiceStore((s) => s.setParticipantVolume);
+  const userVolumes = useSettingsStore((s) => s.userVolumes);
 
   const [reason, setReason] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -334,6 +339,39 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
               </div>
             )}
           </div>
+
+          {/* Voice Volume Boost (0% - 200%) */}
+          {!isSelf &&
+            targetVoiceChannelId !== null &&
+            targetVoiceChannelId === voiceActiveChannelId && (
+              <div className="border-t border-[#3f4147]/70 pt-3">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+                  <span className="flex items-center gap-1.5">
+                    <Volume2 className="h-3.5 w-3.5" />
+                    Âm lượng cá nhân
+                  </span>
+                  <span
+                    className={
+                      (userVolumes[target.user_id] ?? 100) > 100
+                        ? "text-amber-300"
+                        : "text-white"
+                    }
+                  >
+                    {userVolumes[target.user_id] ?? 100}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={200}
+                  value={userVolumes[target.user_id] ?? 100}
+                  onChange={(e) =>
+                    setParticipantVolume(target.user_id, Number(e.target.value))
+                  }
+                  className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+                />
+              </div>
+            )}
 
           {/* Timeout Actions */}
           {canTimeout && (

@@ -1,6 +1,7 @@
 use axum::extract::ws::Message;
 use dashmap::DashMap;
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -10,6 +11,7 @@ use crate::ws::protocol::{ServerWsEvent, VoiceParticipantState};
 pub struct WsHub {
     connections: DashMap<Uuid, HashMap<Uuid, mpsc::UnboundedSender<Message>>>,
     voice_states: DashMap<Uuid, VoiceParticipantState>,
+    sound_cooldowns: DashMap<Uuid, Instant>,
 }
 
 impl WsHub {
@@ -17,6 +19,7 @@ impl WsHub {
         Self {
             connections: DashMap::new(),
             voice_states: DashMap::new(),
+            sound_cooldowns: DashMap::new(),
         }
     }
 
@@ -121,6 +124,32 @@ impl WsHub {
             entry.display_name = display_name;
             entry.avatar_url = avatar_url;
         }
+    }
+
+    pub fn get_user_voice_state(&self, user_id: Uuid) -> Option<VoiceParticipantState> {
+        self.voice_states.get(&user_id).map(|e| e.value().clone())
+    }
+
+    pub fn get_voice_channel_members(&self, server_id: Uuid, channel_id: Uuid) -> Vec<Uuid> {
+        self.voice_states
+            .iter()
+            .filter(|entry| {
+                let st = entry.value();
+                st.server_id == server_id && st.channel_id == channel_id
+            })
+            .map(|entry| *entry.key())
+            .collect()
+    }
+
+    pub fn check_and_record_sound_cooldown(&self, user_id: Uuid, cooldown: Duration) -> bool {
+        let now = Instant::now();
+        if let Some(last) = self.sound_cooldowns.get(&user_id) {
+            if now.duration_since(*last.value()) < cooldown {
+                return false;
+            }
+        }
+        self.sound_cooldowns.insert(user_id, now);
+        true
     }
 
     pub fn get_voice_states_for_servers(&self, server_ids: &[Uuid]) -> Vec<VoiceParticipantState> {

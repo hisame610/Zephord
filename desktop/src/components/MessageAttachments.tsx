@@ -4,8 +4,11 @@ import {
   ExternalLink,
   FileAudio,
   FileText,
+  Film,
+  Image as ImageIcon,
   X,
 } from "lucide-react";
+import { useSettingsStore } from "../stores/settingsStore";
 import type { Attachment } from "../types/api";
 
 interface MessageAttachmentsProps {
@@ -19,7 +22,9 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function MessageAttachments({ attachments }: MessageAttachmentsProps) {
+  const gamingMode = useSettingsStore((s) => s.gamingMode);
   const [lightbox, setLightbox] = useState<Attachment | null>(null);
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!lightbox) return;
@@ -41,6 +46,25 @@ export function MessageAttachments({ attachments }: MessageAttachmentsProps) {
           const mime = att.content_type.toLowerCase();
 
           if (mime.startsWith("image/")) {
+            const isAnimatedGif = mime === "image/gif";
+            if (gamingMode && isAnimatedGif && !revealedIds[att.id]) {
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  onClick={() =>
+                    setRevealedIds((prev) => ({ ...prev, [att.id]: true }))
+                  }
+                  className="flex items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#2b2d31] px-3 py-2 text-xs text-[#dbdee1] hover:bg-[#35373c]"
+                >
+                  <ImageIcon className="h-4 w-4 text-[#5865f2]" />
+                  <span>
+                    Gaming Mode: Bấm để phát GIF ({att.filename})
+                  </span>
+                </button>
+              );
+            }
+
             return (
               <button
                 key={att.id}
@@ -61,6 +85,25 @@ export function MessageAttachments({ attachments }: MessageAttachmentsProps) {
           }
 
           if (mime.startsWith("video/")) {
+            if (gamingMode && !revealedIds[att.id]) {
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  onClick={() =>
+                    setRevealedIds((prev) => ({ ...prev, [att.id]: true }))
+                  }
+                  className="flex items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#2b2d31] px-3 py-2 text-xs text-[#dbdee1] hover:bg-[#35373c]"
+                >
+                  <Film className="h-4 w-4 text-[#5865f2]" />
+                  <span>
+                    Gaming Mode: Bấm để tải Video ({att.filename},{" "}
+                    {formatFileSize(att.size_bytes)})
+                  </span>
+                </button>
+              );
+            }
+
             return (
               <div
                 key={att.id}
