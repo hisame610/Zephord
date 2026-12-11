@@ -125,7 +125,7 @@ export function ChannelSidebar({
               : "cursor-default"
           }`}
         >
-          {activeServer ? activeServer.name : "Vortex Chat"}
+          {activeServer ? activeServer.name : "Zephord"}
         </button>
         {activeServer && (
           <div className="flex shrink-0 items-center gap-1">

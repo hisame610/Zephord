@@ -49,8 +49,8 @@ export function AuthScreen() {
           </h1>
           <p className="mt-1 text-sm text-[#b5bac1]">
             {mode === "login"
-              ? "Đăng nhập để trò chuyện và tham gia kênh thoại."
-              : "Tham gia Vortex Chat nhẹ nhàng và nhanh chóng."}
+              ? "Đăng nhập vào Zephord để trò chuyện và tham gia kênh thoại."
+              : "Tham gia Zephord nhẹ nhàng và nhanh chóng."}
           </p>
         </div>
 

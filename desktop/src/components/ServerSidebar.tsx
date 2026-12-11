@@ -21,8 +21,11 @@ export function ServerSidebar({ onOpenServerModal }: ServerSidebarProps) {
 
   return (
     <aside className="flex h-full w-[72px] shrink-0 flex-col items-center gap-2 bg-[#1e1f22] py-3">
-      <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#313338] text-xs font-bold tracking-wider text-[#5865f2] select-none">
-        VC
+      <div
+        title="Zephord"
+        className="mb-1 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#313338] text-xs font-bold tracking-wider text-[#5865f2] select-none"
+      >
+        ZP
       </div>
 
       <div className="h-[2px] w-8 rounded-full bg-[#35363c]" />

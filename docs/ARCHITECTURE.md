@@ -1,12 +1,12 @@
-# Kiến trúc & Quy ước Dự án
+# Kiến trúc & Quy ước Dự án — Zephord
 
-Tài liệu này mô tả kiến trúc tổng thể và các quy ước kỹ thuật bắt buộc cho ứng dụng chat và voice nhẹ hơn Discord, được tổ chức theo mô hình **monorepo**.
+Tài liệu này mô tả kiến trúc tổng thể và các quy ước kỹ thuật bắt buộc cho **Zephord** — ứng dụng chat và voice nhẹ hơn Discord, được tổ chức theo mô hình **monorepo**.
 
 ---
 
 ## 1. Tổng quan & Cấu trúc Monorepo
 
-Mục tiêu của dự án là xây dựng một ứng dụng giao tiếp (text chat và voice) gọn nhẹ, hiệu năng cao và tiết kiệm tài nguyên hơn Discord.
+Mục tiêu của dự án **Zephord** là xây dựng một ứng dụng giao tiếp (text chat và voice) gọn nhẹ, hiệu năng cao và tiết kiệm tài nguyên hơn Discord.
 
 Cấu trúc thư mục dự kiến:
 

@@ -18,9 +18,9 @@ import type {
   VoiceParticipantState,
 } from "../types/api";
 
-const MIC_MODE_KEY = "vortex_mic_mode";
-const PTT_KEY_STORAGE = "vortex_ptt_key";
-const VOLUMES_KEY = "vortex_participant_volumes";
+const MIC_MODE_KEY = "zephord_mic_mode";
+const PTT_KEY_STORAGE = "zephord_ptt_key";
+const VOLUMES_KEY = "zephord_participant_volumes";
 
 function loadSavedMicMode(): MicMode {
   const saved = localStorage.getItem(MIC_MODE_KEY);

@@ -61,7 +61,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("Failed to bind to {}", config.bind_addr))?;
 
-    tracing::info!("Backend server listening on http://{}", config.bind_addr);
+    tracing::info!("Zephord backend server listening on http://{}", config.bind_addr);
 
     axum::serve(listener, app)
         .await
