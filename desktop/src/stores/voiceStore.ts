@@ -89,6 +89,9 @@ const SCREEN_SHARE_PRESETS: Record<
 };
 
 let activeRoom: Room | null = null;
+let prewarmRoom: Room | null = null;
+let prewarmedUrl: string | null = null;
+let activeJoinSeq = 0;
 let activeMicProcessor: ZephordMicProcessor | null = null;
 let pttReleaseTimer: number | null = null;
 let pingPollTimer: number | null = null;
@@ -384,6 +387,7 @@ interface VoiceState {
   applyAudioDeviceChanges: () => Promise<void>;
   applyVideoDeviceChange: () => Promise<void>;
   applyMicProcessingSettings: () => Promise<void>;
+  prewarmLiveKit: (url: string | null | undefined) => void;
   syncVoicePresenceToWs: () => void;
   clearError: () => void;
 }
@@ -494,11 +498,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         return;
       }
 
+      const joinSeq = ++activeJoinSeq;
       const wasConnectedBefore =
         get().connectionState === "connected" && get().activeChannelId !== null;
 
-      await detachCurrentRoom();
-
+      // Optimistic UI at 0ms before detaching previous room or fetching token
       set({
         connectionState: "connecting",
         activeServerId: serverId,
@@ -518,15 +522,21 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       let livekitUrl = "";
 
       try {
-        const { token: lkToken, url } = await api.createVoiceToken(
-          token,
-          channel.id,
-        );
+        const [, tokenResponse] = await Promise.all([
+          detachCurrentRoom(),
+          api.createVoiceToken(token, channel.id),
+        ]);
+
+        if (joinSeq !== activeJoinSeq) {
+          return;
+        }
+
+        const { token: lkToken, url } = tokenResponse;
         livekitUrl = url.trim();
 
         const settings = useSettingsStore.getState();
         if (settings.audioOutputId) {
-          await remoteAudioController.setOutputDevice(settings.audioOutputId);
+          void remoteAudioController.setOutputDevice(settings.audioOutputId);
         }
 
         const room = new Room({
@@ -644,9 +654,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           });
         });
 
-        await room.connect(livekitUrl, lkToken);
+        await room.connect(livekitUrl, lkToken, { autoSubscribe: true });
 
-        if (activeRoom !== room) {
+        if (activeRoom !== room || joinSeq !== activeJoinSeq) {
           room.removeAllListeners();
           await room.disconnect();
           return;
@@ -668,13 +678,6 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           remoteAudioController.setDeafenedAll(true, getVolumeForStreamKey);
         }
 
-        try {
-          await room.localParticipant.setMicrophoneEnabled(shouldEnableMic);
-          await attachMicProcessorIfPresent(room);
-        } catch (micErr) {
-          console.warn("Could not initialize microphone:", micErr);
-        }
-
         const finalMuted = !shouldEnableMic;
         set({
           connectionState: "connected",
@@ -692,6 +695,25 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           muted: finalMuted,
           deafened: effectiveDeafened,
         });
+
+        // Open hardware microphone asynchronously in background so incoming audio plays immediately
+        if (shouldEnableMic) {
+          void (async () => {
+            try {
+              await room.localParticipant.setMicrophoneEnabled(true);
+              if (activeRoom !== room || joinSeq !== activeJoinSeq) return;
+              await attachMicProcessorIfPresent(room);
+              syncParticipants();
+            } catch (micErr) {
+              console.warn("Could not initialize microphone:", micErr);
+              if (activeRoom === room && joinSeq === activeJoinSeq) {
+                set({ isMuted: true });
+                syncParticipants();
+                notifyWsVoiceStateChange(true, get().isDeafened);
+              }
+            }
+          })();
+        }
 
         stopPingPolling();
         void readRoomPingMs(room).then((ms) => {
@@ -767,6 +789,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     },
 
     disconnect: async () => {
+      activeJoinSeq += 1;
       const wasConnected = get().connectionState !== "disconnected";
       await detachCurrentRoom();
       if (wasConnected) {
@@ -1345,6 +1368,20 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           console.warn("Failed to apply mic processing constraints:", err);
         }
       }
+    },
+
+    prewarmLiveKit: (url) => {
+      const trimmed = url?.trim();
+      if (!trimmed || prewarmedUrl === trimmed) return;
+      prewarmedUrl = trimmed;
+      if (!prewarmRoom) {
+        prewarmRoom = new Room({ adaptiveStream: true, dynacast: true });
+      }
+      void prewarmRoom.prepareConnection(trimmed).catch(() => {
+        if (prewarmedUrl === trimmed) {
+          prewarmedUrl = null;
+        }
+      });
     },
 
     syncVoicePresenceToWs: () => {

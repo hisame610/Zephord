@@ -1,5 +1,5 @@
 import { DragEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Hash, Loader2, Pin, Tv, Upload, Users } from "lucide-react";
+import { Hash, Loader2, Pin, Tv, Upload, Users, Volume2 } from "lucide-react";
 import { hasPermission, PERM } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
@@ -52,14 +52,16 @@ export function ChatArea() {
 
   const loadOlderMessages = useChatStore((s) => s.loadOlderMessages);
   const loadServerMembers = useChatStore((s) => s.loadServerMembers);
+  const selectChannel = useChatStore((s) => s.selectChannel);
   const clearWsError = useChatStore((s) => s.clearWsError);
   const gamingMode = useSettingsStore((s) => s.gamingMode);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
+  const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
   const showVoiceStage = useVoiceStore((s) => s.showVoiceStage);
   const voiceVideoCount = useVoiceStore((s) => s.videoTracks.length);
   const setShowVoiceStage = useVoiceStore((s) => s.setShowVoiceStage);
 
-  const [stageLayout, setStageLayout] = useState<"split" | "full">("split");
+  const [stageLayout, setStageLayout] = useState<"side" | "full">("side");
   const activeMembers = useChatStore((s) =>
     s.activeServerId
       ? (s.membersByServer[s.activeServerId] ?? EMPTY_MEMBERS)
@@ -161,6 +163,13 @@ export function ChatArea() {
     }
   };
 
+  const handleOpenVoiceChat = useCallback(() => {
+    if (token && voiceActiveChannelId) {
+      void selectChannel(token, voiceActiveChannelId);
+    }
+    setStageLayout("side");
+  }, [token, voiceActiveChannelId, selectChannel]);
+
   const isServerOwner = Boolean(
     currentUserId && activeServer?.owner_id === currentUserId,
   );
@@ -197,7 +206,10 @@ export function ChatArea() {
           <div className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-[#5865f2] bg-[#2b2d31] px-8 py-6 text-center shadow-2xl">
             <Upload className="h-8 w-8 text-[#5865f2]" />
             <div className="text-sm font-bold text-white">
-              Thả tệp để đính kèm vào #{activeChannel.name}
+              Thả tệp để đính kèm vào{" "}
+              {activeChannel.kind === "voice"
+                ? `phòng thoại ${activeChannel.name}`
+                : `#${activeChannel.name}`}
             </div>
             <div className="text-xs text-[#949ba4]">
               Hỗ trợ ảnh, video, âm thanh và tài liệu (tối đa 15MB/tệp)
@@ -209,10 +221,19 @@ export function ChatArea() {
       {/* Header */}
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#1e1f22] px-4">
         <div className="flex min-w-0 items-center gap-2">
-          <Hash className="h-5 w-5 shrink-0 text-[#80848e]" />
+          {activeChannel?.kind === "voice" ? (
+            <Volume2 className="h-5 w-5 shrink-0 text-[#23a55a]" />
+          ) : (
+            <Hash className="h-5 w-5 shrink-0 text-[#80848e]" />
+          )}
           <h2 className="truncate text-sm font-bold text-white">
             {activeChannel ? activeChannel.name : "Chọn một kênh chat"}
           </h2>
+          {activeChannel?.kind === "voice" && (
+            <span className="shrink-0 rounded bg-[#23a55a]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#23a55a]">
+              Chat phòng thoại
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2 text-xs">
@@ -321,27 +342,26 @@ export function ChatArea() {
         </div>
       )}
 
-      {voiceConnectionState === "connected" && showVoiceStage && (
-        <VoiceStage
-          layoutMode={activeChannel ? stageLayout : "full"}
-          onToggleLayout={() =>
-            setStageLayout((prev) => (prev === "split" ? "full" : "split"))
-          }
-          onHideStage={() => setShowVoiceStage(false)}
-        />
-      )}
-
-      {!activeChannel ? (
-        voiceConnectionState !== "connected" || !showVoiceStage ? (
-          <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-[#949ba4]">
-            Hãy chọn hoặc tạo một Server và kênh văn bản để bắt đầu trò chuyện.
+      {(() => {
+        const chatPane = !activeChannel ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-[#949ba4]">
+            <span>
+              Hãy chọn hoặc tạo một Server và kênh văn bản / phòng thoại để bắt đầu trò chuyện.
+            </span>
+            {voiceConnectionState === "connected" &&
+              voiceActiveChannelId &&
+              token && (
+                <button
+                  type="button"
+                  onClick={handleOpenVoiceChat}
+                  className="rounded-md bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4]"
+                >
+                  Mở Chat phòng thoại
+                </button>
+              )}
           </div>
-        ) : null
-      ) : stageLayout === "full" &&
-        voiceConnectionState === "connected" &&
-        showVoiceStage ? null : (
-        <div className="flex min-h-0 flex-1">
-          <div className="flex min-w-0 flex-1 flex-col">
+        ) : (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {/* Message List */}
             <div className="flex-1 overflow-y-auto px-4 py-4">
               {hasMore && (
@@ -369,7 +389,9 @@ export function ChatArea() {
                 <div className="py-10 text-center text-sm text-[#949ba4]">
                   Chưa có tin nhắn nào trong{" "}
                   <span className="font-semibold text-white">
-                    #{activeChannel.name}
+                    {activeChannel.kind === "voice"
+                      ? `phòng thoại ${activeChannel.name}`
+                      : `#${activeChannel.name}`}
                   </span>
                   . Hãy gửi lời chào đầu tiên!
                 </div>
@@ -402,6 +424,7 @@ export function ChatArea() {
               ref={messageInputRef}
               channelId={activeChannel.id}
               channelName={activeChannel.name}
+              channelKind={activeChannel.kind}
               serverId={activeServerId}
               token={token}
               currentUserId={currentUserId}
@@ -413,15 +436,62 @@ export function ChatArea() {
               onUploadError={setUploadError}
             />
           </div>
+        );
 
-          {showMembers && !gamingMode && activeServerId && activeServer && (
-            <MembersSidebar
-              serverId={activeServerId}
-              ownerId={activeServer.owner_id}
+        const stageActive =
+          voiceConnectionState === "connected" && showVoiceStage;
+
+        if (stageActive && stageLayout === "full") {
+          return (
+            <VoiceStage
+              layoutMode="full"
+              onToggleLayout={() => setStageLayout("side")}
+              onOpenVoiceChat={handleOpenVoiceChat}
+              isVoiceChatActive={
+                Boolean(voiceActiveChannelId) &&
+                activeChannelId === voiceActiveChannelId
+              }
+              onHideStage={() => setShowVoiceStage(false)}
             />
-          )}
-        </div>
-      )}
+          );
+        }
+
+        if (stageActive && stageLayout === "side") {
+          return (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <VoiceStage
+                layoutMode="side"
+                onToggleLayout={() => setStageLayout("full")}
+                onOpenVoiceChat={handleOpenVoiceChat}
+                isVoiceChatActive={
+                  Boolean(voiceActiveChannelId) &&
+                  activeChannelId === voiceActiveChannelId
+                }
+                onHideStage={() => setShowVoiceStage(false)}
+              />
+              <div className="flex min-h-0 w-[360px] shrink-0 flex-col border-l border-[#1e1f22] bg-[#313338] lg:w-[400px]">
+                {chatPane}
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="flex min-h-0 flex-1">
+            {chatPane}
+            {activeChannel &&
+              showMembers &&
+              !gamingMode &&
+              activeServerId &&
+              activeServer && (
+                <MembersSidebar
+                  serverId={activeServerId}
+                  ownerId={activeServer.owner_id}
+                />
+              )}
+          </div>
+        );
+      })()}
     </main>
   );
 }

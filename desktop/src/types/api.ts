@@ -9,11 +9,13 @@ export interface User {
   status: UserStatus;
   created_at: string;
   updated_at: string;
+  livekit_url?: string;
 }
 
 export interface AuthResponse {
   token: string;
   user: User;
+  livekit_url?: string;
 }
 
 export type ChannelKind = "text" | "voice";

@@ -26,6 +26,14 @@ pub struct LoginRequest {
 pub struct AuthResponse {
     pub token: String,
     pub user: UserResponse,
+    pub livekit_url: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MeResponse {
+    #[serde(flatten)]
+    pub user: UserResponse,
+    pub livekit_url: String,
 }
 
 pub async fn register(
@@ -97,6 +105,7 @@ pub async fn register(
         Json(AuthResponse {
             token,
             user: user.into(),
+            livekit_url: state.config.livekit_url.clone(),
         }),
     ))
 }
@@ -141,13 +150,14 @@ pub async fn login(
     Ok(Json(AuthResponse {
         token,
         user: user.into(),
+        livekit_url: state.config.livekit_url.clone(),
     }))
 }
 
 pub async fn me(
     State(state): State<AppState>,
     auth_user: AuthUser,
-) -> AppResult<Json<UserResponse>> {
+) -> AppResult<Json<MeResponse>> {
     let user = sqlx::query_as::<_, User>(
         r#"
         SELECT id, username, email, password_hash, display_name, avatar_url, status, created_at, updated_at
@@ -160,5 +170,8 @@ pub async fn me(
     .await?
     .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
 
-    Ok(Json(user.into()))
+    Ok(Json(MeResponse {
+        user: user.into(),
+        livekit_url: state.config.livekit_url.clone(),
+    }))
 }

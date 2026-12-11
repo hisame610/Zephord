@@ -199,26 +199,35 @@ type AudioContextWithSinkId = AudioContext & {
   setSinkId?: (sinkId: string) => Promise<void>;
 };
 
+let sharedAudioCtx: AudioContext | null = null;
+
+export function getSharedAudioContext(): AudioContext {
+  if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    sharedAudioCtx = new Ctor();
+  }
+  if (sharedAudioCtx.state === "suspended") {
+    void sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+}
+
 export class RemoteAudioController {
   private audioCtx: AudioContext | null = null;
   private entries = new Map<string, RemoteAudioEntry>();
   private outputDeviceId = "";
 
   private ensureContext(): AudioContext {
-    if (!this.audioCtx || this.audioCtx.state === "closed") {
-      const Ctor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext;
-      this.audioCtx = new Ctor();
-      if (this.outputDeviceId) {
-        void this.applySinkId(this.audioCtx, this.outputDeviceId);
-      }
+    const ctx = getSharedAudioContext();
+    const isNewRef = this.audioCtx !== ctx;
+    this.audioCtx = ctx;
+    if (isNewRef && this.outputDeviceId) {
+      void this.applySinkId(ctx, this.outputDeviceId);
     }
-    if (this.audioCtx.state === "suspended") {
-      void this.audioCtx.resume().catch(() => {});
-    }
-    return this.audioCtx;
+    return ctx;
   }
 
   private async applySinkId(ctx: AudioContext, deviceId: string): Promise<void> {
@@ -350,9 +359,5 @@ export class RemoteAudioController {
     for (const identity of Array.from(this.entries.keys())) {
       this.detach(identity);
     }
-    if (this.audioCtx && this.audioCtx.state !== "closed") {
-      void this.audioCtx.close().catch(() => {});
-    }
-    this.audioCtx = null;
   }
 }

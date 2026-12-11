@@ -5,6 +5,7 @@ import {
   Hash,
   HeadphoneOff,
   Lock,
+  MessageSquare,
   MicOff,
   Plus,
   RotateCcw,
@@ -340,6 +341,12 @@ export function ChannelSidebar({
                   const canSpeakVoice =
                     isOwner ||
                     hasPermission(channel.my_permissions, PERM.SPEAK_VOICE);
+                  const isChatActive = channel.id === activeChannelId;
+                  const unreadCount = isChatActive ? 0 : channel.unread_count;
+                  const mentionCount = isChatActive
+                    ? 0
+                    : (mentionCountByChannel[channel.id] ?? 0);
+                  const hasUnread = unreadCount > 0 && !channel.muted;
 
                   const wsPresence = voicePresenceByChannel[channel.id] ?? [];
                   const mergedMembers: MergedVoiceMember[] = [];
@@ -457,19 +464,48 @@ export function ChannelSidebar({
                           )}
                         </button>
 
-                        {canManageChannelPerms && (
+                        <div className="flex shrink-0 items-center gap-0.5 pr-1">
                           <button
                             type="button"
-                            title="Phân quyền kênh thoại"
+                            title={`Mở chat phòng thoại ${channel.name}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              onOpenChannelPermissions(channel);
+                              if (token) void selectChannel(token, channel.id);
                             }}
-                            className="mr-1.5 hidden rounded p-1 text-[#949ba4] transition hover:bg-[#4e5058] hover:text-white group-hover:block"
+                            className={`relative rounded p-1 transition hover:bg-[#4e5058] ${
+                              isChatActive
+                                ? "flex bg-[#5865f2] text-white"
+                                : hasUnread || mentionCount > 0
+                                  ? "flex text-white"
+                                  : "hidden text-[#949ba4] hover:text-white group-hover:flex"
+                            }`}
                           >
-                            <Settings className="h-3.5 w-3.5" />
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            {(mentionCount > 0 || (hasUnread && !isChatActive)) && (
+                              <span
+                                className={`absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ${
+                                  mentionCount > 0
+                                    ? "bg-rose-500"
+                                    : "bg-white"
+                                }`}
+                              />
+                            )}
                           </button>
-                        )}
+
+                          {canManageChannelPerms && (
+                            <button
+                              type="button"
+                              title="Phân quyền kênh thoại"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenChannelPermissions(channel);
+                              }}
+                              className="hidden rounded p-1 text-[#949ba4] transition hover:bg-[#4e5058] hover:text-white group-hover:block"
+                            >
+                              <Settings className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {mergedMembers.length > 0 && (

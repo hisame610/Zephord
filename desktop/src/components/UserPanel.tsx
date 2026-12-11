@@ -4,6 +4,7 @@ import {
   Gamepad2,
   HeadphoneOff,
   Headphones,
+  MessageSquare,
   Mic,
   MicOff,
   Monitor,
@@ -51,6 +52,7 @@ const QUALITY_LABELS: {
 ];
 
 export function UserPanel() {
+  const token = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
 
   const connectionState = useVoiceStore((s) => s.connectionState);
@@ -86,6 +88,8 @@ export function UserPanel() {
   const pttKey = useSettingsStore((s) => s.pttKey);
   const gamingMode = useSettingsStore((s) => s.gamingMode);
   const toggleGamingMode = useSettingsStore((s) => s.toggleGamingMode);
+  const activeChannelId = useChatStore((s) => s.activeChannelId);
+  const selectChannel = useChatStore((s) => s.selectChannel);
   const activeSoundToast = useChatStore((s) => s.activeSoundToast);
 
   const [showSettings, setShowSettings] = useState(false);
@@ -183,6 +187,23 @@ export function UserPanel() {
             </div>
 
             <div className="flex shrink-0 items-center gap-0.5">
+              {voiceChannelId && token && (
+                <button
+                  type="button"
+                  title="Mở Chat phòng thoại"
+                  onClick={() => {
+                    void selectChannel(token, voiceChannelId);
+                  }}
+                  className={`rounded p-1.5 transition hover:bg-[#35373c] ${
+                    activeChannelId === voiceChannelId
+                      ? "bg-[#5865f2]/20 text-[#5865f2]"
+                      : "text-[#b5bac1] hover:text-white"
+                  }`}
+                >
+                  <MessageSquare className="h-4 w-4" />
+                </button>
+              )}
+
               {inTauri && connectionState === "connected" && (
                 <button
                   type="button"

@@ -61,8 +61,22 @@ struct LiveKitClaims {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct UserIdentityRow {
-    username: String,
+struct VoiceTokenAuthRow {
+    channel_id: Uuid,
+    channel_kind: String,
+    owner_id: Uuid,
+    is_member: bool,
+    timeout_until: Option<DateTime<Utc>>,
+    server_muted: bool,
+    #[allow(dead_code)]
+    server_deafened: bool,
+    everyone_perms: Option<i64>,
+    member_roles_perms: i64,
+    everyone_allow: i64,
+    everyone_deny: i64,
+    role_ow_allow: i64,
+    role_ow_deny: i64,
+    username: Option<String>,
     display_name: Option<String>,
 }
 
@@ -335,14 +349,110 @@ pub async fn create_voice_token(
     auth_user: AuthUser,
     Path(channel_id): Path<Uuid>,
 ) -> AppResult<Json<VoiceTokenResponse>> {
-    let (channel, ctx, ch_perms) =
-        load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
+    let row = sqlx::query_as::<_, VoiceTokenAuthRow>(
+        r#"
+        WITH target_channel AS (
+            SELECT c.id, c.server_id, c.kind, s.owner_id
+            FROM channels c
+            INNER JOIN servers s ON s.id = c.server_id
+            WHERE c.id = $1
+        ),
+        membership AS (
+            SELECT sm.user_id, sm.timeout_until, sm.server_muted, sm.server_deafened
+            FROM server_members sm
+            INNER JOIN target_channel tc ON tc.server_id = sm.server_id
+            WHERE sm.user_id = $2
+        ),
+        everyone_role AS (
+            SELECT r.id, r.permissions
+            FROM roles r
+            INNER JOIN target_channel tc ON tc.server_id = r.server_id
+            WHERE r.is_default = TRUE
+            LIMIT 1
+        ),
+        member_assigned_roles AS (
+            SELECT COALESCE(BIT_OR(r.permissions), 0)::bigint AS roles_perms
+            FROM member_roles mr
+            INNER JOIN target_channel tc ON tc.server_id = mr.server_id
+            INNER JOIN roles r ON r.id = mr.role_id
+            WHERE mr.user_id = $2
+        ),
+        everyone_ow AS (
+            SELECT
+                COALESCE(cpo.allow_bits, 0)::bigint AS allow_bits,
+                COALESCE(cpo.deny_bits, 0)::bigint AS deny_bits
+            FROM channel_permission_overwrites cpo
+            INNER JOIN everyone_role er ON er.id = cpo.role_id
+            WHERE cpo.channel_id = $1
+        ),
+        role_ow AS (
+            SELECT
+                COALESCE(BIT_OR(cpo.allow_bits), 0)::bigint AS allow_bits,
+                COALESCE(BIT_OR(cpo.deny_bits), 0)::bigint AS deny_bits
+            FROM channel_permission_overwrites cpo
+            INNER JOIN member_roles mr ON mr.role_id = cpo.role_id
+            INNER JOIN target_channel tc ON tc.server_id = mr.server_id
+            WHERE cpo.channel_id = $1
+              AND mr.user_id = $2
+              AND cpo.role_id <> COALESCE((SELECT id FROM everyone_role), '00000000-0000-0000-0000-000000000000'::uuid)
+        )
+        SELECT
+            tc.id AS channel_id,
+            tc.kind AS channel_kind,
+            tc.owner_id,
+            (m.user_id IS NOT NULL) AS is_member,
+            m.timeout_until,
+            COALESCE(m.server_muted, FALSE) AS server_muted,
+            COALESCE(m.server_deafened, FALSE) AS server_deafened,
+            (SELECT permissions FROM everyone_role) AS everyone_perms,
+            COALESCE((SELECT roles_perms FROM member_assigned_roles), 0)::bigint AS member_roles_perms,
+            COALESCE((SELECT allow_bits FROM everyone_ow), 0)::bigint AS everyone_allow,
+            COALESCE((SELECT deny_bits FROM everyone_ow), 0)::bigint AS everyone_deny,
+            COALESCE((SELECT allow_bits FROM role_ow), 0)::bigint AS role_ow_allow,
+            COALESCE((SELECT deny_bits FROM role_ow), 0)::bigint AS role_ow_deny,
+            u.username,
+            u.display_name
+        FROM target_channel tc
+        LEFT JOIN membership m ON TRUE
+        LEFT JOIN users u ON u.id = $2
+        "#,
+    )
+    .bind(channel_id)
+    .bind(auth_user.user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Channel not found".to_string()))?;
 
-    if channel.kind != "voice" {
+    if !row.is_member {
+        return Err(AppError::Forbidden(
+            "You are not a member of this server".to_string(),
+        ));
+    }
+
+    if row.channel_kind != "voice" {
         return Err(AppError::BadRequest(
             "Voice tokens can only be generated for voice channels".to_string(),
         ));
     }
+
+    let is_owner = row.owner_id == auth_user.user_id;
+    let base_perms = if is_owner {
+        perm::ALL
+    } else {
+        let mut p = row.everyone_perms.unwrap_or(perm::DEFAULT_EVERYONE) | row.member_roles_perms;
+        if (p & perm::ADMINISTRATOR) != 0 {
+            p = perm::ALL;
+        }
+        p
+    };
+
+    let ch_perms = if is_owner || (base_perms & perm::ADMINISTRATOR) != 0 {
+        perm::ALL
+    } else {
+        let mut p = (base_perms & !row.everyone_deny) | row.everyone_allow;
+        p = (p & !row.role_ow_deny) | row.role_ow_allow;
+        p
+    };
 
     if !has_permission(ch_perms, perm::VIEW_CHANNEL)
         || !has_permission(ch_perms, perm::CONNECT_VOICE)
@@ -352,22 +462,21 @@ pub async fn create_voice_token(
         ));
     }
 
-    ctx.ensure_not_timed_out()?;
+    if row.timeout_until.is_some_and(|until| until > Utc::now()) {
+        return Err(AppError::Forbidden(
+            "You are currently timed out in this server".to_string(),
+        ));
+    }
 
-    let can_publish = !ctx.server_muted && has_permission(ch_perms, perm::SPEAK_VOICE);
+    let can_publish = !row.server_muted && has_permission(ch_perms, perm::SPEAK_VOICE);
+    let username = row
+        .username
+        .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
 
-    let user = sqlx::query_as::<_, UserIdentityRow>(
-        "SELECT username, display_name FROM users WHERE id = $1",
-    )
-    .bind(auth_user.user_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
-
-    let display_name = user
+    let display_name = row
         .display_name
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(user.username);
+        .unwrap_or(username);
 
     let now_ts = Utc::now().timestamp();
     let nbf = now_ts - 60;
@@ -381,7 +490,7 @@ pub async fn create_voice_token(
         exp,
         video: LiveKitVideoGrant {
             room_join: true,
-            room: channel.id.to_string(),
+            room: row.channel_id.to_string(),
             can_publish,
             can_subscribe: true,
             can_publish_data: true,
@@ -396,7 +505,7 @@ pub async fn create_voice_token(
     .context("Failed to sign LiveKit access token")?;
 
     tracing::debug!(
-        channel_id = %channel.id,
+        channel_id = %row.channel_id,
         livekit_url = %state.config.livekit_url,
         can_publish,
         "Generated LiveKit voice token"

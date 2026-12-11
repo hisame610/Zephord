@@ -88,6 +88,11 @@ export async function toggleVoiceOverlay(open: boolean): Promise<boolean> {
   return invoke<boolean>("toggle_voice_overlay", { open });
 }
 
+export async function closeVoiceOverlay(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("close_voice_overlay");
+}
+
 export async function isVoiceOverlayOpen(): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   return invoke<boolean>("is_voice_overlay_open");

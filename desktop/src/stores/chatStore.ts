@@ -430,7 +430,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       const currentChannelId = get().activeChannelId;
       const channelBelongsToValidServer = validServer?.channels.some(
-        (c) => c.id === currentChannelId && c.kind === "text",
+        (c) => c.id === currentChannelId,
       );
       const nextChannelId = channelBelongsToValidServer
         ? currentChannelId
@@ -572,9 +572,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const channelStillVisible = Boolean(
         validServer &&
           prevChannelId &&
-          validServer.channels.some(
-            (c) => c.id === prevChannelId && c.kind === "text",
-          ),
+          validServer.channels.some((c) => c.id === prevChannelId),
       );
       const wasActiveChannelRevoked = Boolean(
         prevServer && prevChannelId && !channelStillVisible,

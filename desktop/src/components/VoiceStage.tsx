@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import {
+  Columns2,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Monitor,
   MonitorPlay,
@@ -240,14 +242,18 @@ const VideoTile = memo(function VideoTile({
 });
 
 interface VoiceStageProps {
-  layoutMode: "split" | "full";
+  layoutMode: "side" | "full";
   onToggleLayout: () => void;
+  onOpenVoiceChat: () => void;
+  isVoiceChatActive: boolean;
   onHideStage: () => void;
 }
 
 export function VoiceStage({
   layoutMode,
   onToggleLayout,
+  onOpenVoiceChat,
+  isVoiceChatActive,
   onHideStage,
 }: VoiceStageProps) {
   const activeChannelName = useVoiceStore((s) => s.activeChannelName);
@@ -271,12 +277,12 @@ export function VoiceStage({
 
   return (
     <section
-      className={`flex flex-col border-b border-[#1e1f22] bg-[#1a1b1e] ${
-        layoutMode === "full" ? "min-h-0 flex-1" : "h-[46vh] min-h-[240px] shrink-0"
+      className={`flex min-h-0 flex-1 flex-col bg-[#1a1b1e] ${
+        layoutMode === "side" ? "min-w-0" : ""
       }`}
     >
       {/* Stage Top Bar */}
-      <div className="flex shrink-0 items-center justify-between border-b border-[#26272b] px-4 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#26272b] px-4 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="inline-flex items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
             STAGE
@@ -284,12 +290,12 @@ export function VoiceStage({
           <span className="truncate text-xs font-semibold text-white">
             {activeChannelName ?? "Kênh thoại"}
           </span>
-          <span className="text-[11px] text-[#949ba4]">
+          <span className="hidden text-[11px] text-[#949ba4] sm:inline">
             ({videoTracks.length} luồng video)
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {spotlightTrack && (
             <button
               type="button"
@@ -301,10 +307,31 @@ export function VoiceStage({
           )}
           <button
             type="button"
-            onClick={onToggleLayout}
-            className="rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+            onClick={onOpenVoiceChat}
+            title="Mở chat riêng của phòng Voice này"
+            className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
+              isVoiceChatActive && layoutMode === "side"
+                ? "bg-[#5865f2] text-white"
+                : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+            }`}
           >
-            {layoutMode === "split" ? "Mở rộng Stage" : "Thu nhỏ xem Chat"}
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span>Chat phòng</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleLayout}
+            title={
+              layoutMode === "side"
+                ? "Mở rộng Stage toàn khung"
+                : "Chia đôi xem Stream + Chat phòng"
+            }
+            className="inline-flex items-center gap-1 rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+          >
+            <Columns2 className="h-3.5 w-3.5" />
+            <span>
+              {layoutMode === "side" ? "Toàn khung" : "Chia đôi (Split View)"}
+            </span>
           </button>
           <button
             type="button"
@@ -313,7 +340,7 @@ export function VoiceStage({
             className="inline-flex items-center gap-1 rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
           >
             <PanelTopClose className="h-3.5 w-3.5" />
-            Ẩn Stage
+            <span>Ẩn Stage</span>
           </button>
         </div>
       </div>

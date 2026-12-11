@@ -47,6 +47,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       const user = await api.me(savedToken);
       set({ token: savedToken, user, isInitializing: false });
+      useVoiceStore.getState().prewarmLiveKit(user.livekit_url);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         localStorage.removeItem(TOKEN_STORAGE_KEY);
@@ -71,6 +72,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const res = await api.login({ email, password });
       localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
       set({ token: res.token, user: res.user, isSubmitting: false, error: null });
+      useVoiceStore.getState().prewarmLiveKit(res.livekit_url);
       return true;
     } catch (err) {
       set({
@@ -87,6 +89,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const res = await api.register(payload);
       localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
       set({ token: res.token, user: res.user, isSubmitting: false, error: null });
+      useVoiceStore.getState().prewarmLiveKit(res.livekit_url);
       return true;
     } catch (err) {
       set({

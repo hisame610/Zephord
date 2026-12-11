@@ -23,7 +23,12 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { useChatStore, type TypingUser } from "../stores/chatStore";
-import type { Attachment, Message, ServerMember } from "../types/api";
+import type {
+  Attachment,
+  ChannelKind,
+  Message,
+  ServerMember,
+} from "../types/api";
 import { Avatar } from "./Avatar";
 import { EmojiPicker } from "./EmojiPicker";
 import { formatFileSize } from "./MessageAttachments";
@@ -55,6 +60,7 @@ export interface MessageInputHandle {
 interface MessageInputProps {
   channelId: string;
   channelName: string;
+  channelKind: ChannelKind;
   serverId: string | null;
   token: string | null;
   currentUserId: string | null;
@@ -110,6 +116,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     {
       channelId,
       channelName,
+      channelKind,
       serverId,
       token,
       currentUserId,
@@ -625,7 +632,11 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
               )
             }
             onKeyDown={handleComposerKeyDown}
-            placeholder={`Nhắn tin vào #${channelName} (Markdown, ||spoiler||, @mention, Ctrl+V dán ảnh)`}
+            placeholder={
+              channelKind === "voice"
+                ? `Nhắn tin vào phòng thoại ${channelName}...`
+                : `Nhắn tin vào #${channelName} (Markdown, ||spoiler||, @mention, Ctrl+V dán ảnh)`
+            }
             className="max-h-32 flex-1 resize-none bg-transparent py-1 text-sm text-white placeholder-[#80848e] outline-none"
           />
 

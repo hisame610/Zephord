@@ -2,9 +2,11 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for main window and voice overlay",
-  "windows": ["*"],
+  "windows": ["main", "voice-overlay"],
   "permissions": [
     "core:default",
+    "core:event:default",
+    "core:window:default",
     "global-shortcut:default",
     "core:window:allow-start-dragging",
     "core:window:allow-close",

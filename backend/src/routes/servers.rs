@@ -106,8 +106,7 @@ async fn fetch_channels_with_meta(
             0::bigint AS my_permissions
         FROM target_channels tc
         LEFT JOIN messages m
-            ON tc.kind = 'text'
-           AND m.channel_id = tc.id
+            ON m.channel_id = tc.id
            AND m.author_id <> $2
            AND m.created_at > tc.baseline_at
         GROUP BY

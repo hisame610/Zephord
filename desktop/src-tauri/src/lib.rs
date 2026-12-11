@@ -166,6 +166,12 @@ fn is_voice_overlay_open(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
+fn close_voice_overlay(app: AppHandle) -> Result<(), String> {
+    close_voice_overlay_if_open(&app);
+    Ok(())
+}
+
+#[tauri::command]
 fn toggle_voice_overlay(app: AppHandle, open: bool) -> Result<bool, String> {
     if !open {
         close_voice_overlay_if_open(&app);
@@ -178,9 +184,9 @@ fn toggle_voice_overlay(app: AppHandle, open: bool) -> Result<bool, String> {
         return Ok(true);
     }
 
-    let url = WebviewUrl::App("index.html#overlay=voice".into());
-    let mut builder = WebviewWindowBuilder::new(&app, "voice-overlay", url)
+    let mut builder = WebviewWindowBuilder::new(&app, "voice-overlay", WebviewUrl::default())
         .title("Zephord Voice Overlay")
+        .initialization_script("window.__ZEPHORD_OVERLAY__ = true;")
         .background_color(Color(18, 19, 22, 255))
         .inner_size(270.0, 200.0)
         .min_inner_size(220.0, 140.0)
@@ -283,6 +289,7 @@ pub fn run() {
             set_minimize_to_tray,
             update_global_shortcuts,
             toggle_voice_overlay,
+            close_voice_overlay,
             is_voice_overlay_open
         ])
         .run(tauri::generate_context!())
