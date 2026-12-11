@@ -30,6 +30,7 @@ export interface AppSettingsData {
   themePreset: ThemePreset;
   accentColor: AccentColorKey;
   customBackgroundUrl: string;
+  hasLocalWallpaper: boolean;
   backgroundDimming: number;
   gamingMode: boolean;
   minimizeToTray: boolean;
@@ -57,6 +58,7 @@ const DEFAULT_SETTINGS: AppSettingsData = {
   themePreset: "zephord_dark",
   accentColor: "zephord_purple",
   customBackgroundUrl: "",
+  hasLocalWallpaper: false,
   backgroundDimming: 72,
   gamingMode: false,
   minimizeToTray: true,
@@ -96,12 +98,19 @@ function clampThresholdDb(db: number): number {
   return Math.max(-90, Math.min(0, Math.round(db)));
 }
 
+function sanitizeBackgroundUrl(url: unknown): string {
+  if (typeof url !== "string") return "";
+  if (url.trim().startsWith("data:")) return "";
+  return url;
+}
+
 function loadInitialSettings(): AppSettingsData {
   if (typeof window === "undefined") {
     return { ...DEFAULT_SETTINGS };
   }
 
   let base: AppSettingsData = { ...DEFAULT_SETTINGS };
+  let strippedLegacyDataUrl = false;
 
   try {
     const legacyMode = localStorage.getItem(LEGACY_MIC_MODE_KEY);
@@ -128,6 +137,12 @@ function loadInitialSettings(): AppSettingsData {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AppSettingsData>;
       if (parsed && typeof parsed === "object") {
+        if (
+          typeof parsed.customBackgroundUrl === "string" &&
+          parsed.customBackgroundUrl.trim().startsWith("data:")
+        ) {
+          strippedLegacyDataUrl = true;
+        }
         base = {
           ...base,
           ...parsed,
@@ -170,10 +185,10 @@ function loadInitialSettings(): AppSettingsData {
           accentColor: isValidAccent(parsed.accentColor)
             ? parsed.accentColor
             : base.accentColor,
-          customBackgroundUrl:
-            typeof parsed.customBackgroundUrl === "string"
-              ? parsed.customBackgroundUrl
-              : base.customBackgroundUrl,
+          customBackgroundUrl: sanitizeBackgroundUrl(
+            parsed.customBackgroundUrl,
+          ),
+          hasLocalWallpaper: Boolean(parsed.hasLocalWallpaper),
           backgroundDimming: clampDimming(
             parsed.backgroundDimming ?? base.backgroundDimming,
           ),
@@ -182,6 +197,10 @@ function loadInitialSettings(): AppSettingsData {
     }
   } catch {
     // Fallback to defaults if localStorage is corrupt
+  }
+
+  if (strippedLegacyDataUrl) {
+    persistSettings(base);
   }
 
   return base;
@@ -211,7 +230,8 @@ function persistSettings(state: AppSettingsData): void {
       soundboardMuted: state.soundboardMuted,
       themePreset: state.themePreset,
       accentColor: state.accentColor,
-      customBackgroundUrl: state.customBackgroundUrl,
+      customBackgroundUrl: sanitizeBackgroundUrl(state.customBackgroundUrl),
+      hasLocalWallpaper: state.hasLocalWallpaper,
       backgroundDimming: state.backgroundDimming,
       gamingMode: state.gamingMode,
       minimizeToTray: state.minimizeToTray,
@@ -229,7 +249,9 @@ function persistSettings(state: AppSettingsData): void {
 }
 
 interface SettingsState extends AppSettingsData {
+  wallpaperVersion: number;
   updateSettings: (partial: Partial<AppSettingsData>) => void;
+  bumpWallpaperVersion: () => void;
   setUserVolume: (userId: string, volume: number) => void;
   setStreamVolume: (participantId: string, volume: number) => void;
   setSoundboardVolume: (volume: number) => void;
@@ -243,6 +265,11 @@ const initial = loadInitialSettings();
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   ...initial,
+  wallpaperVersion: 0,
+
+  bumpWallpaperVersion: () => {
+    set((state) => ({ wallpaperVersion: state.wallpaperVersion + 1 }));
+  },
 
   updateSettings: (partial) => {
     const prev = get();
@@ -272,8 +299,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       soundboardMuted: partial.soundboardMuted ?? prev.soundboardMuted,
       themePreset: partial.themePreset ?? prev.themePreset,
       accentColor: partial.accentColor ?? prev.accentColor,
-      customBackgroundUrl:
+      customBackgroundUrl: sanitizeBackgroundUrl(
         partial.customBackgroundUrl ?? prev.customBackgroundUrl,
+      ),
+      hasLocalWallpaper: partial.hasLocalWallpaper ?? prev.hasLocalWallpaper,
       backgroundDimming: clampDimming(
         partial.backgroundDimming ?? prev.backgroundDimming,
       ),

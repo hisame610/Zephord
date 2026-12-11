@@ -38,6 +38,8 @@ export function VoiceOverlayWindow() {
   const [state, setState] = useState<OverlaySyncPayload>(DEFAULT_OVERLAY_STATE);
 
   useEffect(() => {
+    document.documentElement.style.backgroundColor = "#121316";
+    document.body.style.backgroundColor = "#121316";
     applyThemeToDocument({
       themePreset,
       accentColor,
@@ -61,6 +63,7 @@ export function VoiceOverlayWindow() {
           }
         },
       );
+      await emitTauri(TAURI_EVENTS.OVERLAY_READY);
       await emitTauri(TAURI_EVENTS.OVERLAY_REQUEST_STATE);
     };
 
@@ -92,9 +95,9 @@ export function VoiceOverlayWindow() {
           : "text-rose-400";
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden border border-[#3f4147] bg-[#1e1f22] text-[#dbdee1] select-none">
+    <div className="flex h-screen w-screen flex-col overflow-hidden border border-[#2f3136] bg-[#121316] text-[#dbdee1] select-none">
       {/* Draggable Header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#2b2d31] bg-[#232428] px-2.5 py-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#23252b] bg-[#181a1f] px-2.5 py-1.5">
         <div
           data-tauri-drag-region
           className="flex min-w-0 flex-1 cursor-grab items-center gap-1.5 active:cursor-grabbing"
@@ -176,7 +179,7 @@ export function VoiceOverlayWindow() {
       </div>
 
       {/* Quick Controls */}
-      <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[#2b2d31] bg-[#232428] px-2.5 py-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[#23252b] bg-[#181a1f] px-2.5 py-1.5">
         <button
           type="button"
           onClick={() => triggerAction("toggle_mute")}

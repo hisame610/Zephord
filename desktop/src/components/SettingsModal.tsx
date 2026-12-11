@@ -35,6 +35,11 @@ import {
   type AccentColorKey,
   type ThemePreset,
 } from "../lib/theme";
+import {
+  deleteWallpaperBlob,
+  MAX_WALLPAPER_BYTES,
+  saveWallpaperBlob,
+} from "../lib/wallpaperDb";
 import { useAuthStore } from "../stores/authStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
@@ -88,9 +93,11 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const themePreset = useSettingsStore((s) => s.themePreset);
   const accentColor = useSettingsStore((s) => s.accentColor);
   const customBackgroundUrl = useSettingsStore((s) => s.customBackgroundUrl);
+  const hasLocalWallpaper = useSettingsStore((s) => s.hasLocalWallpaper);
   const backgroundDimming = useSettingsStore((s) => s.backgroundDimming);
 
   const updateSettings = useSettingsStore((s) => s.updateSettings);
+  const bumpWallpaperVersion = useSettingsStore((s) => s.bumpWallpaperVersion);
   const setGamingMode = useSettingsStore((s) => s.setGamingMode);
   const setMinimizeToTraySetting = useSettingsStore(
     (s) => s.setMinimizeToTraySetting,
@@ -128,11 +135,12 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const [refreshingDevices, setRefreshingDevices] = useState(false);
 
   const [isMicTesting, setIsMicTesting] = useState(false);
-  const [micTestDb, setMicTestDb] = useState(-90);
   const [micTestError, setMicTestError] = useState<string | null>(null);
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
+  const micMeterBarRef = useRef<HTMLDivElement | null>(null);
+  const micMeterDbTextRef = useRef<HTMLElement | null>(null);
   const micTestCleanupRef = useRef<(() => void) | null>(null);
   const micTestHighPassRef = useRef<BiquadFilterNode | null>(null);
   const micTestThresholdRef = useRef(voiceThresholdDb);
@@ -150,7 +158,13 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     micTestHighPassRef.current = null;
     micTestAudioCtxRef.current = null;
     setIsMicTesting(false);
-    setMicTestDb(-90);
+    if (micMeterBarRef.current) {
+      micMeterBarRef.current.style.transform = "scaleX(0)";
+      micMeterBarRef.current.style.backgroundColor = "#404249";
+    }
+    if (micMeterDbTextRef.current) {
+      micMeterDbTextRef.current.textContent = "--";
+    }
   }, []);
 
   const refreshDevices = useCallback(async () => {
@@ -342,7 +356,20 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       const meterTimer = window.setInterval(() => {
         analyser.getFloatTimeDomainData(sampleBuffer);
         const db = computeRmsDb(sampleBuffer);
-        setMicTestDb(db);
+        const meterPercent = Math.max(0, Math.min(100, ((db + 90) / 90) * 100));
+        const gateOpen =
+          micTestInputModeRef.current === "push_to_talk" ||
+          db >= micTestThresholdRef.current;
+
+        if (micMeterBarRef.current) {
+          micMeterBarRef.current.style.transform = `scaleX(${meterPercent / 100})`;
+          micMeterBarRef.current.style.backgroundColor = gateOpen
+            ? "#23a55a"
+            : "rgba(245, 158, 11, 0.7)";
+        }
+        if (micMeterDbTextRef.current) {
+          micMeterDbTextRef.current.textContent = `${Math.round(db)} dB`;
+        }
 
         if (micTestInputModeRef.current === "push_to_talk") {
           gateGain.gain.setTargetAtTime(1, ctx.currentTime, 0.015);
@@ -439,16 +466,10 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     }
   };
 
-  const meterPercent = Math.max(
-    0,
-    Math.min(100, Math.round(((micTestDb + 90) / 90) * 100)),
-  );
   const thresholdPercent = Math.max(
     0,
     Math.min(100, Math.round(((voiceThresholdDb + 90) / 90) * 100)),
   );
-  const gateOpenInTest =
-    inputMode === "push_to_talk" || micTestDb >= voiceThresholdDb;
 
   return (
     <div
@@ -801,14 +822,9 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                   <div className="space-y-1.5">
                     <div className="relative h-3 w-full overflow-hidden rounded-full bg-[#1e1f22]">
                       <div
-                        className={`h-full ${
-                          isMicTesting
-                            ? gateOpenInTest
-                              ? "bg-[#23a55a]"
-                              : "bg-amber-500/70"
-                            : "bg-[#404249]"
-                        }`}
-                        style={{ width: `${isMicTesting ? meterPercent : 0}%` }}
+                        ref={micMeterBarRef}
+                        className="h-full w-full origin-left bg-[#404249]"
+                        style={{ transform: "scaleX(0)" }}
                       />
                       <div
                         className="absolute top-0 bottom-0 w-0.5 bg-white"
@@ -820,8 +836,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                     <div className="flex items-center justify-between text-[11px] text-[#949ba4]">
                       <span>
                         Mức hiện tại:{" "}
-                        <strong className="text-white">
-                          {isMicTesting ? `${Math.round(micTestDb)} dB` : "--"}
+                        <strong ref={micMeterDbTextRef} className="text-white">
+                          --
                         </strong>
                       </span>
                       <span>
@@ -1038,7 +1054,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                         Chế độ Gaming Mode (Siêu nhẹ RAM/GPU)
                       </div>
                       <div className="text-[11px] text-[#949ba4]">
-                        Tắt hiệu ứng chuyển động, ẩn cột thành viên, chặn tự tải GIF/Video và giải phóng cache kênh khác.
+                        Tắt hiệu ứng chuyển động, ẩn cột thành viên, chặn tự tải GIF/Video và giữ cache LRU tối đa 15 kênh gần nhất.
                       </div>
                     </div>
                     <input
@@ -1165,16 +1181,21 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                         Ảnh nền tùy chỉnh (Miễn phí)
                       </div>
                       <p className="mt-0.5 text-[11px] text-[#949ba4]">
-                        Dán URL ảnh hoặc chọn ảnh nhẹ từ máy (tối đa 1.5MB).
+                        Dán URL ảnh hoặc chọn ảnh từ máy (PNG/JPG/WebP/GIF, tối đa 20MB — lưu trong IndexedDB).
                       </p>
                     </div>
 
-                    {customBackgroundUrl && (
+                    {(hasLocalWallpaper || customBackgroundUrl.trim()) && (
                       <button
                         type="button"
                         onClick={() => {
                           setThemeBgError(null);
-                          updateSettings({ customBackgroundUrl: "" });
+                          void deleteWallpaperBlob().catch(() => {});
+                          updateSettings({
+                            hasLocalWallpaper: false,
+                            customBackgroundUrl: "",
+                          });
+                          bumpWallpaperVersion();
                         }}
                         className="rounded bg-[#383a40] px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
                       >
@@ -1183,9 +1204,16 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                     )}
                   </div>
 
-                  {gamingMode && customBackgroundUrl.trim() && (
-                    <div className="rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-                      Gaming Mode đang bật nên ảnh nền và hiệu ứng mờ được tạm ẩn để tối ưu GPU.
+                  {gamingMode &&
+                    (hasLocalWallpaper || customBackgroundUrl.trim()) && (
+                      <div className="rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                        Gaming Mode đang bật nên ảnh nền và hiệu ứng mờ được tạm ẩn để tối ưu GPU.
+                      </div>
+                    )}
+
+                  {hasLocalWallpaper && !gamingMode && (
+                    <div className="rounded border border-[#5865f2]/40 bg-[#5865f2]/10 px-3 py-1.5 text-[11px] text-[#dbdee1]">
+                      Đang sử dụng ảnh nền cục bộ lưu trong IndexedDB (không tốn bộ nhớ localStorage).
                     </div>
                   )}
 
@@ -1205,7 +1233,16 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                       }
                       onChange={(e) => {
                         setThemeBgError(null);
-                        updateSettings({ customBackgroundUrl: e.target.value });
+                        const val = e.target.value;
+                        if (val.trim()) {
+                          void deleteWallpaperBlob().catch(() => {});
+                          updateSettings({
+                            customBackgroundUrl: val,
+                            hasLocalWallpaper: false,
+                          });
+                        } else {
+                          updateSettings({ customBackgroundUrl: val });
+                        }
                       }}
                       placeholder="https://example.com/wallpaper.jpg"
                       className="min-w-0 flex-1 rounded-md border border-[#1e1f22] bg-[#1e1f22] px-3 py-1.5 text-xs text-white placeholder-[#6d6f78] outline-none focus:border-[#5865f2]"
@@ -1214,31 +1251,38 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                     <input
                       ref={wallpaperInputRef}
                       type="file"
-                      accept="image/*"
-                      onChange={(e) => {
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/*"
+                      onChange={async (e) => {
                         const file = e.target.files?.[0];
                         e.target.value = "";
                         if (!file) return;
                         setThemeBgError(null);
                         if (!file.type.startsWith("image/")) {
-                          setThemeBgError("Vui lòng chọn tệp hình ảnh.");
-                          return;
-                        }
-                        if (file.size > 1.5 * 1024 * 1024) {
                           setThemeBgError(
-                            "Ảnh nền cục bộ nên nhỏ hơn 1.5MB để khởi động nhanh.",
+                            "Vui lòng chọn tệp hình ảnh (PNG, JPG, WebP, GIF).",
                           );
                           return;
                         }
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          if (typeof reader.result === "string") {
-                            updateSettings({
-                              customBackgroundUrl: reader.result,
-                            });
-                          }
-                        };
-                        reader.readAsDataURL(file);
+                        if (file.size > MAX_WALLPAPER_BYTES) {
+                          setThemeBgError(
+                            "Ảnh nền cục bộ không được vượt quá 20MB.",
+                          );
+                          return;
+                        }
+                        try {
+                          await saveWallpaperBlob(file);
+                          updateSettings({
+                            hasLocalWallpaper: true,
+                            customBackgroundUrl: "",
+                          });
+                          bumpWallpaperVersion();
+                        } catch (err) {
+                          setThemeBgError(
+                            err instanceof Error
+                              ? err.message
+                              : "Không thể lưu ảnh nền vào IndexedDB.",
+                          );
+                        }
                       }}
                       className="hidden"
                     />

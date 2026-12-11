@@ -573,11 +573,13 @@ async fn handle_client_event(
             .await?
             .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
 
+            let can_speak = has_permission(ch_perms, perm::SPEAK_VOICE);
+            let server_muted = ctx.server_muted || ctx.server_deafened;
             let effective_deafened = deafened || ctx.server_deafened;
             let effective_muted = muted
-                || ctx.server_muted
+                || server_muted
                 || effective_deafened
-                || !has_permission(ch_perms, perm::SPEAK_VOICE);
+                || !can_speak;
 
             let voice_state = VoiceParticipantState {
                 server_id: channel.server_id,
@@ -589,6 +591,8 @@ async fn handle_client_event(
                 muted: effective_muted,
                 deafened: effective_deafened,
                 conn_id,
+                can_speak,
+                server_muted,
             };
 
             let prev_state = state.ws_hub.set_voice_state(voice_state.clone());
@@ -643,15 +647,19 @@ async fn handle_client_event(
                 if let Ok((_channel, ctx, ch_perms)) =
                     load_channel_perm_context(&state.pool, channel_id, user_id).await
                 {
+                    let can_speak = has_permission(ch_perms, perm::SPEAK_VOICE);
+                    let server_muted = ctx.server_muted || ctx.server_deafened;
                     let effective_deafened = deafened || ctx.server_deafened;
                     let effective_muted = muted
-                        || ctx.server_muted
+                        || server_muted
                         || effective_deafened
-                        || !has_permission(ch_perms, perm::SPEAK_VOICE);
-                    if let Some(updated) = state.ws_hub.update_voice_flags(
+                        || !can_speak;
+                    if let Some(updated) = state.ws_hub.update_voice_speaker_flags(
                         user_id,
                         effective_muted,
                         effective_deafened,
+                        can_speak,
+                        server_muted,
                     ) {
                         let member_ids = get_server_member_ids(&state.pool, updated.server_id).await?;
                         state.ws_hub.broadcast_to_users(
@@ -687,11 +695,7 @@ async fn handle_client_event(
                 ));
             }
 
-            let (_channel, ctx, ch_perms) =
-                load_channel_perm_context(&state.pool, channel_id, user_id).await?;
-            ctx.ensure_not_timed_out()?;
-
-            if ctx.server_muted || !has_permission(ch_perms, perm::SPEAK_VOICE) {
+            if voice_state.server_muted || !voice_state.can_speak {
                 return Err(AppError::Forbidden(
                     "You do not have permission to play sounds in this voice channel".to_string(),
                 ));
@@ -706,18 +710,24 @@ async fn handle_client_event(
                 ));
             }
 
-            let sound = sqlx::query_as::<_, ServerSound>(
-                r#"
-                SELECT id, server_id, name, emoji, audio_url, uploaded_by, created_at
-                FROM server_sounds
-                WHERE id = $1 AND server_id = $2
-                "#,
-            )
-            .bind(sound_id)
-            .bind(server_id)
-            .fetch_optional(&state.pool)
-            .await?
-            .ok_or_else(|| AppError::NotFound("Sound not found in this server".to_string()))?;
+            let sound = if let Some(cached) = state.ws_hub.get_cached_sound(sound_id, server_id) {
+                cached
+            } else {
+                let loaded = sqlx::query_as::<_, ServerSound>(
+                    r#"
+                    SELECT id, server_id, name, emoji, audio_url, uploaded_by, created_at
+                    FROM server_sounds
+                    WHERE id = $1 AND server_id = $2
+                    "#,
+                )
+                .bind(sound_id)
+                .bind(server_id)
+                .fetch_optional(&state.pool)
+                .await?
+                .ok_or_else(|| AppError::NotFound("Sound not found in this server".to_string()))?;
+                state.ws_hub.cache_sound(&loaded);
+                loaded
+            };
 
             let triggered_by_name = voice_state
                 .display_name

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChannelPermissionsModal } from "./components/ChannelPermissionsModal";
@@ -16,10 +16,12 @@ import {
   isTauriRuntime,
   listenTauri,
   TAURI_EVENTS,
+  toggleVoiceOverlay,
   type OverlayActionType,
   type OverlaySyncPayload,
 } from "./lib/tauriBridge";
 import { applyThemeToDocument } from "./lib/theme";
+import { loadWallpaperBlob } from "./lib/wallpaperDb";
 import { useAuthStore } from "./stores/authStore";
 import { useChatStore } from "./stores/chatStore";
 import { useSettingsStore } from "./stores/settingsStore";
@@ -42,6 +44,7 @@ export function App() {
   const connectWs = useChatStore((s) => s.connectWs);
   const disconnectWs = useChatStore((s) => s.disconnectWs);
   const loadServers = useChatStore((s) => s.loadServers);
+  const loadServerSounds = useChatStore((s) => s.loadServerSounds);
   const markActiveChannelRead = useChatStore((s) => s.markActiveChannelRead);
   const clearModerationNotice = useChatStore((s) => s.clearModerationNotice);
   const consumePendingVoiceModeration = useChatStore(
@@ -54,6 +57,8 @@ export function App() {
   const themePreset = useSettingsStore((s) => s.themePreset);
   const accentColor = useSettingsStore((s) => s.accentColor);
   const customBackgroundUrl = useSettingsStore((s) => s.customBackgroundUrl);
+  const hasLocalWallpaper = useSettingsStore((s) => s.hasLocalWallpaper);
+  const wallpaperVersion = useSettingsStore((s) => s.wallpaperVersion);
   const backgroundDimming = useSettingsStore((s) => s.backgroundDimming);
 
   const voiceActiveServerId = useVoiceStore((s) => s.activeServerId);
@@ -82,6 +87,10 @@ export function App() {
     null,
   );
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [localWallpaperUrl, setLocalWallpaperUrl] = useState<string | null>(
+    null,
+  );
+  const prevVoiceStateRef = useRef(voiceConnectionState);
 
   usePushToTalk();
 
@@ -139,17 +148,58 @@ export function App() {
   }, [gamingMode, pruneInactiveChannelCaches]);
 
   useEffect(() => {
+    let active = true;
+    let createdObjectUrl: string | null = null;
+
+    if (!hasLocalWallpaper || gamingMode) {
+      setLocalWallpaperUrl(null);
+      return;
+    }
+
+    void loadWallpaperBlob()
+      .then((blob) => {
+        if (!active) return;
+        if (blob) {
+          createdObjectUrl = URL.createObjectURL(blob);
+          setLocalWallpaperUrl(createdObjectUrl);
+        } else {
+          setLocalWallpaperUrl(null);
+          useSettingsStore.getState().updateSettings({
+            hasLocalWallpaper: false,
+          });
+        }
+      })
+      .catch((err) => {
+        console.warn("Failed to load wallpaper from IndexedDB:", err);
+        if (active) setLocalWallpaperUrl(null);
+      });
+
+    return () => {
+      active = false;
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [hasLocalWallpaper, wallpaperVersion, gamingMode]);
+
+  const effectiveBackgroundUrl = gamingMode
+    ? ""
+    : hasLocalWallpaper
+      ? (localWallpaperUrl ?? "")
+      : customBackgroundUrl.trim();
+
+  useEffect(() => {
     applyThemeToDocument({
       themePreset,
       accentColor,
-      customBackgroundUrl,
+      customBackgroundUrl: effectiveBackgroundUrl,
       backgroundDimming,
       gamingMode,
     });
   }, [
     themePreset,
     accentColor,
-    customBackgroundUrl,
+    effectiveBackgroundUrl,
     backgroundDimming,
     gamingMode,
   ]);
@@ -183,22 +233,25 @@ export function App() {
     let active = true;
     const unlisteners: Array<() => void> = [];
 
+    const pushOverlayState = () => {
+      const vs = useVoiceStore.getState();
+      const payload: OverlaySyncPayload = {
+        connectionState: vs.connectionState,
+        channelName: vs.activeChannelName,
+        isMuted: vs.isMuted,
+        isDeafened: vs.isDeafened,
+        serverMuted: vs.serverMuted,
+        serverDeafened: vs.serverDeafened,
+        voicePingMs: vs.voicePingMs,
+        participants: vs.participants,
+      };
+      void emitTauri(TAURI_EVENTS.OVERLAY_SYNC_STATE, payload);
+    };
+
     const setup = async () => {
       const fns = await Promise.all([
-        listenTauri(TAURI_EVENTS.OVERLAY_REQUEST_STATE, () => {
-          const vs = useVoiceStore.getState();
-          const payload: OverlaySyncPayload = {
-            connectionState: vs.connectionState,
-            channelName: vs.activeChannelName,
-            isMuted: vs.isMuted,
-            isDeafened: vs.isDeafened,
-            serverMuted: vs.serverMuted,
-            serverDeafened: vs.serverDeafened,
-            voicePingMs: vs.voicePingMs,
-            participants: vs.participants,
-          };
-          void emitTauri(TAURI_EVENTS.OVERLAY_SYNC_STATE, payload);
-        }),
+        listenTauri(TAURI_EVENTS.OVERLAY_READY, pushOverlayState),
+        listenTauri(TAURI_EVENTS.OVERLAY_REQUEST_STATE, pushOverlayState),
         listenTauri<OverlayActionType>(
           TAURI_EVENTS.OVERLAY_ACTION,
           (action) => {
@@ -222,6 +275,28 @@ export function App() {
       for (const fn of unlisteners) fn();
     };
   }, []);
+
+  useEffect(() => {
+    const prev = prevVoiceStateRef.current;
+    prevVoiceStateRef.current = voiceConnectionState;
+    if (
+      isTauriRuntime() &&
+      prev !== "disconnected" &&
+      voiceConnectionState === "disconnected"
+    ) {
+      void toggleVoiceOverlay(false);
+    }
+  }, [voiceConnectionState]);
+
+  useEffect(() => {
+    if (
+      voiceConnectionState === "connected" &&
+      voiceActiveServerId &&
+      token
+    ) {
+      void loadServerSounds(token, voiceActiveServerId);
+    }
+  }, [voiceConnectionState, voiceActiveServerId, token, loadServerSounds]);
 
   useEffect(() => {
     if (wsStatus === "connected") {
@@ -298,7 +373,7 @@ export function App() {
 
   const activeServer = servers.find((s) => s.id === activeServerId) ?? null;
   const showCustomWallpaper =
-    Boolean(customBackgroundUrl.trim()) && !gamingMode;
+    Boolean(effectiveBackgroundUrl) && !gamingMode;
 
   return (
     <div className="relative flex h-full w-full overflow-hidden bg-[#1e1f22] text-[#dbdee1]">
@@ -306,7 +381,7 @@ export function App() {
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center"
-          style={{ backgroundImage: `url("${customBackgroundUrl.trim()}")` }}
+          style={{ backgroundImage: `url("${effectiveBackgroundUrl}")` }}
         />
       )}
 

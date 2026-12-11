@@ -5,6 +5,7 @@ use std::{
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    window::Color,
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -19,6 +20,16 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+fn close_voice_overlay_if_open(app: &AppHandle) {
+    if let Some(overlay) = app.get_webview_window("voice-overlay") {
+        let _ = overlay.hide();
+        if overlay.destroy().is_err() {
+            let _ = overlay.close();
+        }
+    }
+    let _ = app.emit("voice-overlay-closed", ());
 }
 
 fn normalize_shortcut(raw: &str) -> Option<String> {
@@ -157,11 +168,7 @@ fn is_voice_overlay_open(app: AppHandle) -> bool {
 #[tauri::command]
 fn toggle_voice_overlay(app: AppHandle, open: bool) -> Result<bool, String> {
     if !open {
-        if let Some(overlay) = app.get_webview_window("voice-overlay") {
-            overlay
-                .close()
-                .map_err(|err| format!("Không thể đóng Voice Overlay: {err}"))?;
-        }
+        close_voice_overlay_if_open(&app);
         return Ok(false);
     }
 
@@ -171,9 +178,10 @@ fn toggle_voice_overlay(app: AppHandle, open: bool) -> Result<bool, String> {
         return Ok(true);
     }
 
-    let url = WebviewUrl::App("index.html?overlay=voice".into());
+    let url = WebviewUrl::App("index.html#overlay=voice".into());
     let mut builder = WebviewWindowBuilder::new(&app, "voice-overlay", url)
         .title("Zephord Voice Overlay")
+        .background_color(Color(18, 19, 22, 255))
         .inner_size(270.0, 200.0)
         .min_inner_size(220.0, 140.0)
         .max_inner_size(420.0, 460.0)
@@ -229,6 +237,7 @@ pub fn run() {
                         let _ = app.emit("tray-toggle-deafen", ());
                     }
                     "tray_quit" => {
+                        close_voice_overlay_if_open(app);
                         app.exit(0);
                     }
                     _ => {}
@@ -261,6 +270,8 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     let _ = window.app_handle().emit("window-hidden-to-tray", ());
+                } else {
+                    close_voice_overlay_if_open(window.app_handle());
                 }
             }
             WindowEvent::Destroyed if window.label() == "voice-overlay" => {

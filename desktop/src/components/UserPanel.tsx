@@ -34,10 +34,20 @@ import { Avatar } from "./Avatar";
 import { SettingsModal } from "./SettingsModal";
 import { SoundboardPopover } from "./SoundboardPopover";
 
-const QUALITY_LABELS: { value: ScreenShareQuality; label: string }[] = [
-  { value: "720p30", label: "720p • 30fps (Tiết kiệm)" },
-  { value: "1080p30", label: "1080p • 30fps (Rõ nét)" },
-  { value: "1080p60", label: "1080p • 60fps (Mượt Gaming)" },
+const QUALITY_LABELS: {
+  value: ScreenShareQuality;
+  label: string;
+  badge?: string;
+}[] = [
+  { value: "720p30", label: "720p • 30fps (Tiết kiệm 2.5 Mbps)" },
+  { value: "1080p30", label: "1080p • 30fps (Sắc nét 4 Mbps)" },
+  { value: "1080p60", label: "1080p • 60fps (Mượt Game 6 Mbps)" },
+  {
+    value: "1080p120",
+    label: "1080p • 120fps (Ultra FPS 10 Mbps)",
+    badge: "Máy mạnh",
+  },
+  { value: "1440p60", label: "1440p • 60fps (Siêu nét 2K 10 Mbps)" },
 ];
 
 export function UserPanel() {
@@ -312,13 +322,18 @@ export function UserPanel() {
                         key={q.value}
                         type="button"
                         onClick={() => setScreenShareQuality(q.value)}
-                        className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition ${
+                        className={`flex w-full items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition ${
                           screenShareQuality === q.value
                             ? "bg-[#5865f2] font-semibold text-white"
                             : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#35373c]"
                         }`}
                       >
-                        <span>{q.label}</span>
+                        <span className="truncate">{q.label}</span>
+                        {q.badge && (
+                          <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                            {q.badge}
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>

@@ -20,6 +20,10 @@ pub struct VoiceParticipantState {
     pub deafened: bool,
     #[serde(skip)]
     pub conn_id: Uuid,
+    #[serde(skip)]
+    pub can_speak: bool,
+    #[serde(skip)]
+    pub server_muted: bool,
 }
 
 #[derive(Debug, Deserialize)]

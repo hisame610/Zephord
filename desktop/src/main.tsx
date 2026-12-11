@@ -7,7 +7,8 @@ import "./index.css";
 
 const isVoiceOverlay =
   typeof window !== "undefined" &&
-  new URLSearchParams(window.location.search).get("overlay") === "voice";
+  (window.location.hash.includes("overlay=voice") ||
+    window.location.search.includes("overlay=voice"));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

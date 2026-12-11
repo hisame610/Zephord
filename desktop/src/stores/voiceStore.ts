@@ -37,20 +37,54 @@ export interface VoiceVideoTrackItem {
 
 const SCREEN_SHARE_PRESETS: Record<
   ScreenShareQuality,
-  { width: number; height: number; frameRate: number; maxBitrate: number }
+  {
+    width: number;
+    height: number;
+    frameRate: number;
+    maxBitrate: number;
+    contentHint: "detail" | "motion";
+    degradationPreference: "balanced" | "maintain-framerate";
+  }
 > = {
-  "720p30": { width: 1280, height: 720, frameRate: 30, maxBitrate: 2_500_000 },
+  "720p30": {
+    width: 1280,
+    height: 720,
+    frameRate: 30,
+    maxBitrate: 2_500_000,
+    contentHint: "detail",
+    degradationPreference: "balanced",
+  },
   "1080p30": {
     width: 1920,
     height: 1080,
     frameRate: 30,
-    maxBitrate: 3_500_000,
+    maxBitrate: 4_000_000,
+    contentHint: "detail",
+    degradationPreference: "balanced",
   },
   "1080p60": {
     width: 1920,
     height: 1080,
     frameRate: 60,
-    maxBitrate: 5_000_000,
+    maxBitrate: 6_000_000,
+    contentHint: "motion",
+    degradationPreference: "maintain-framerate",
+  },
+  "1080p120": {
+    width: 1920,
+    height: 1080,
+    frameRate: 120,
+    maxBitrate: 10_000_000,
+    contentHint: "motion",
+    degradationPreference: "maintain-framerate",
+  },
+  "1440p60": {
+    width: 2560,
+    height: 1440,
+    frameRate: 60,
+    maxBitrate: 10_000_000,
+    contentHint: "motion",
+    degradationPreference: "maintain-framerate",
   },
 };
 
@@ -385,6 +419,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     const shouldAutoOpenStage =
       state.videoTracks.length === 0 && nextVideoTracks.length > 0;
+    const shouldAutoCloseStage =
+      state.videoTracks.length > 0 && nextVideoTracks.length === 0;
 
     set({
       participants: nextParticipants,
@@ -392,7 +428,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       isScreenSharing: nextScreenSharing,
       isCameraOn: nextCameraOn,
       spotlightTrackKey: spotlightStillExists ? state.spotlightTrackKey : null,
-      ...(shouldAutoOpenStage ? { showVoiceStage: true } : {}),
+      ...(shouldAutoOpenStage
+        ? { showVoiceStage: true }
+        : shouldAutoCloseStage
+          ? { showVoiceStage: false }
+          : {}),
     });
   };
 
@@ -662,11 +702,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         pingPollTimer = window.setInterval(() => {
           if (activeRoom !== room) return;
           void readRoomPingMs(room).then((ms) => {
-            if (activeRoom === room && ms !== null) {
+            if (activeRoom !== room || ms === null) return;
+            const prev = get().voicePingMs;
+            if (prev === null || Math.abs(ms - prev) >= 5) {
               set({ voicePingMs: ms });
             }
           });
-        }, 2500);
+        }, 4000);
       } catch (err) {
         console.error("[Voice] LiveKit connection failed:", {
           channelId: channel.id,
@@ -1131,7 +1173,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
               height: preset.height,
               frameRate: preset.frameRate,
             },
-            contentHint: "motion",
+            contentHint: preset.contentHint,
           },
           {
             screenShareEncoding: {
@@ -1139,11 +1181,22 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
               maxFramerate: preset.frameRate,
             },
             simulcast: false,
+            degradationPreference: preset.degradationPreference,
           },
         );
 
         const mediaTrack = pub?.track?.mediaStreamTrack;
         if (mediaTrack) {
+          void mediaTrack
+            .applyConstraints({
+              width: { ideal: preset.width },
+              height: { ideal: preset.height },
+              frameRate: {
+                ideal: preset.frameRate,
+                max: preset.frameRate,
+              },
+            })
+            .catch(() => {});
           const onEnded = () => {
             void get().stopScreenShare();
           };

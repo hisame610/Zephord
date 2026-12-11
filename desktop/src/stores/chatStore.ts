@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
 import { hasMentionForUser } from "../lib/mentions";
-import { playNotificationBeep, playSoundboardAudio } from "../lib/sound";
+import {
+  playNotificationBeep,
+  playSoundboardAudio,
+  preloadSoundboardBuffers,
+} from "../lib/sound";
 import { wsClient, type WsConnectionStatus } from "../lib/ws";
 import type {
   Attachment,
@@ -136,9 +140,127 @@ interface ChatState {
   handleWsEvent: (event: ServerWsEvent) => void;
 }
 
+const MAX_CACHED_CHANNELS = 15;
+const MAX_MESSAGES_PER_CACHED_CHANNEL = 60;
+const CHANNEL_REVALIDATE_COOLDOWN_MS = 5000;
+
 const typingTimers = new Map<string, number>();
 let serversSyncTimer: number | null = null;
 let soundToastTimer: number | null = null;
+const recentSelfSoundPlays = new Map<string, number>();
+let lastLocalSoundPlayAt = 0;
+let channelCacheLru: string[] = [];
+const lastChannelFetchAt = new Map<string, number>();
+const inflightChannelFetches = new Set<string>();
+
+function touchChannelLru(channelId: string): void {
+  channelCacheLru = channelCacheLru.filter((id) => id !== channelId);
+  channelCacheLru.push(channelId);
+  if (channelCacheLru.length > MAX_CACHED_CHANNELS * 2) {
+    channelCacheLru = channelCacheLru.slice(-MAX_CACHED_CHANNELS);
+  }
+}
+
+function trimMessageList(list: Message[]): Message[] {
+  return list.length > MAX_MESSAGES_PER_CACHED_CHANNEL
+    ? list.slice(-MAX_MESSAGES_PER_CACHED_CHANNEL)
+    : list;
+}
+
+function mergeLatestMessages(
+  existing: Message[],
+  latest: Message[],
+): Message[] {
+  if (existing.length === 0) return latest;
+  const byId = new Map<string, Message>();
+  const latestOldestMs =
+    latest.length > 0
+      ? Date.parse(latest[0].created_at)
+      : Number.POSITIVE_INFINITY;
+
+  for (const msg of existing) {
+    if (msg.optimistic) {
+      byId.set(msg.id, msg);
+      continue;
+    }
+    const createdMs = Date.parse(msg.created_at);
+    if (!Number.isNaN(createdMs) && createdMs < latestOldestMs) {
+      byId.set(msg.id, msg);
+    }
+  }
+  for (const msg of latest) {
+    byId.set(msg.id, msg);
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
+  );
+}
+
+function enforceChannelCacheLru(
+  state: {
+    messagesByChannel: Record<string, Message[]>;
+    pinsByChannel: Record<string, Message[]>;
+    hasMoreByChannel: Record<string, boolean>;
+  },
+  keepChannelId: string | null,
+): {
+  messagesByChannel: Record<string, Message[]>;
+  pinsByChannel: Record<string, Message[]>;
+  hasMoreByChannel: Record<string, boolean>;
+} {
+  const orderedIds: string[] = [];
+  for (let i = channelCacheLru.length - 1; i >= 0; i -= 1) {
+    const cid = channelCacheLru[i];
+    if (cid !== keepChannelId && !orderedIds.includes(cid)) {
+      orderedIds.push(cid);
+    }
+  }
+  for (const cid of Object.keys(state.messagesByChannel)) {
+    if (cid !== keepChannelId && !orderedIds.includes(cid)) {
+      orderedIds.push(cid);
+    }
+  }
+
+  const keepSet = new Set<string>();
+  if (keepChannelId) {
+    keepSet.add(keepChannelId);
+  }
+  for (const cid of orderedIds) {
+    if (keepSet.size >= MAX_CACHED_CHANNELS) break;
+    keepSet.add(cid);
+  }
+
+  const nextMessages: Record<string, Message[]> = {};
+  for (const cid of keepSet) {
+    const list = state.messagesByChannel[cid];
+    if (list) {
+      nextMessages[cid] =
+        cid === keepChannelId ? list : trimMessageList(list);
+    }
+  }
+
+  const nextPins: Record<string, Message[]> = {};
+  for (const cid of keepSet) {
+    const pins = state.pinsByChannel[cid];
+    if (pins) {
+      nextPins[cid] = pins;
+    }
+  }
+
+  const nextHasMore: Record<string, boolean> = {};
+  for (const cid of keepSet) {
+    if (cid in state.hasMoreByChannel) {
+      nextHasMore[cid] = state.hasMoreByChannel[cid];
+    }
+  }
+
+  return {
+    messagesByChannel: nextMessages,
+    pinsByChannel: nextPins,
+    hasMoreByChannel: nextHasMore,
+  };
+}
 
 function patchMessagesInChannels(
   byChannel: Record<string, Message[]>,
@@ -246,6 +368,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       window.clearTimeout(soundToastTimer);
       soundToastTimer = null;
     }
+    recentSelfSoundPlays.clear();
+    lastLocalSoundPlayAt = 0;
+    channelCacheLru = [];
+    lastChannelFetchAt.clear();
+    inflightChannelFetches.clear();
     set({
       currentToken: null,
       currentUser: null,
@@ -282,28 +409,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   pruneInactiveChannelCaches: () =>
     set((state) => {
       const keepId = state.activeChannelId;
-      if (!keepId) {
-        return {
-          messagesByChannel: {},
-          pinsByChannel: {},
-          hasMoreByChannel: {},
-          typingByChannel: {},
-        };
-      }
-      return {
-        messagesByChannel: state.messagesByChannel[keepId]
-          ? { [keepId]: state.messagesByChannel[keepId] }
-          : {},
-        pinsByChannel: state.pinsByChannel[keepId]
-          ? { [keepId]: state.pinsByChannel[keepId] }
-          : {},
-        hasMoreByChannel:
-          keepId in state.hasMoreByChannel
-            ? { [keepId]: state.hasMoreByChannel[keepId] }
-            : {},
-        typingByChannel: state.typingByChannel[keepId]
+      const pruned = enforceChannelCacheLru(state, keepId);
+      const nextTyping =
+        keepId && state.typingByChannel[keepId]
           ? { [keepId]: state.typingByChannel[keepId] }
-          : {},
+          : {};
+      return {
+        ...pruned,
+        typingByChannel: nextTyping,
       };
     }),
 
@@ -337,6 +450,49 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       if (nextChannelId) {
         await get().selectChannel(token, nextChannelId);
+      }
+
+      if (validServer) {
+        const prefetchTargets = validServer.channels
+          .filter(
+            (c) =>
+              c.kind === "text" &&
+              c.id !== nextChannelId &&
+              get().messagesByChannel[c.id] === undefined &&
+              !inflightChannelFetches.has(c.id),
+          )
+          .slice(0, 3);
+        for (const ch of prefetchTargets) {
+          inflightChannelFetches.add(ch.id);
+          void api
+            .getMessages(token, ch.id, { limit: 50 })
+            .then((msgs) => {
+              lastChannelFetchAt.set(ch.id, Date.now());
+              set((state) => {
+                if (state.messagesByChannel[ch.id] !== undefined) return state;
+                touchChannelLru(ch.id);
+                const merged = enforceChannelCacheLru(
+                  {
+                    messagesByChannel: {
+                      ...state.messagesByChannel,
+                      [ch.id]: trimMessageList(msgs),
+                    },
+                    pinsByChannel: state.pinsByChannel,
+                    hasMoreByChannel: {
+                      ...state.hasMoreByChannel,
+                      [ch.id]: msgs.length >= 50,
+                    },
+                  },
+                  state.activeChannelId,
+                );
+                return merged;
+              });
+            })
+            .catch(() => {})
+            .finally(() => {
+              inflightChannelFetches.delete(ch.id);
+            });
+        }
       }
     } catch (err) {
       set({
@@ -482,6 +638,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           [serverId]: sounds,
         },
       }));
+      preloadSoundboardBuffers(sounds);
     } catch (err) {
       console.warn("Failed to load server sounds:", err);
     }
@@ -506,9 +663,50 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (defaultChannelId) {
       await get().selectChannel(token, defaultChannelId);
     }
+
+    const prefetchTargets = server.channels
+      .filter(
+        (c) =>
+          c.kind === "text" &&
+          c.id !== defaultChannelId &&
+          get().messagesByChannel[c.id] === undefined &&
+          !inflightChannelFetches.has(c.id),
+      )
+      .slice(0, 3);
+    for (const ch of prefetchTargets) {
+      inflightChannelFetches.add(ch.id);
+      void api
+        .getMessages(token, ch.id, { limit: 50 })
+        .then((msgs) => {
+          lastChannelFetchAt.set(ch.id, Date.now());
+          set((state) => {
+            if (state.messagesByChannel[ch.id] !== undefined) return state;
+            touchChannelLru(ch.id);
+            return enforceChannelCacheLru(
+              {
+                messagesByChannel: {
+                  ...state.messagesByChannel,
+                  [ch.id]: trimMessageList(msgs),
+                },
+                pinsByChannel: state.pinsByChannel,
+                hasMoreByChannel: {
+                  ...state.hasMoreByChannel,
+                  [ch.id]: msgs.length >= 50,
+                },
+              },
+              state.activeChannelId,
+            );
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          inflightChannelFetches.delete(ch.id);
+        });
+    }
   },
 
   selectChannel: async (token, channelId) => {
+    touchChannelLru(channelId);
     set((state) => ({
       activeChannelId: channelId,
       servers: clearChannelUnreadInServers(state.servers, channelId),
@@ -522,27 +720,76 @@ export const useChatStore = create<ChatState>((set, get) => ({
       console.warn("Failed to mark channel as read:", err);
     });
 
-    if (get().messagesByChannel[channelId] !== undefined) {
+    const cached = get().messagesByChannel[channelId];
+    if (cached !== undefined) {
+      const lastFetched = lastChannelFetchAt.get(channelId) ?? 0;
+      if (
+        inflightChannelFetches.has(channelId) ||
+        Date.now() - lastFetched < CHANNEL_REVALIDATE_COOLDOWN_MS
+      ) {
+        return;
+      }
+
+      inflightChannelFetches.add(channelId);
+      try {
+        const fresh = await api.getMessages(token, channelId, { limit: 50 });
+        lastChannelFetchAt.set(channelId, Date.now());
+        set((state) => {
+          const prevList = state.messagesByChannel[channelId] ?? [];
+          const mergedList = mergeLatestMessages(prevList, fresh);
+          const lru = enforceChannelCacheLru(
+            {
+              messagesByChannel: {
+                ...state.messagesByChannel,
+                [channelId]: mergedList,
+              },
+              pinsByChannel: state.pinsByChannel,
+              hasMoreByChannel: {
+                ...state.hasMoreByChannel,
+                [channelId]:
+                  state.hasMoreByChannel[channelId] ?? fresh.length >= 50,
+              },
+            },
+            state.activeChannelId,
+          );
+          return lru;
+        });
+      } catch (err) {
+        console.warn("Background channel refresh failed:", err);
+      } finally {
+        inflightChannelFetches.delete(channelId);
+      }
       return;
     }
 
+    inflightChannelFetches.add(channelId);
     set({ loadingMessagesChannelId: channelId });
     try {
       const messages = await api.getMessages(token, channelId, { limit: 50 });
-      set((state) => ({
-        messagesByChannel: {
-          ...state.messagesByChannel,
-          [channelId]: messages,
-        },
-        hasMoreByChannel: {
-          ...state.hasMoreByChannel,
-          [channelId]: messages.length >= 50,
-        },
-        loadingMessagesChannelId:
-          state.loadingMessagesChannelId === channelId
-            ? null
-            : state.loadingMessagesChannelId,
-      }));
+      lastChannelFetchAt.set(channelId, Date.now());
+      set((state) => {
+        const lru = enforceChannelCacheLru(
+          {
+            messagesByChannel: {
+              ...state.messagesByChannel,
+              [channelId]: messages,
+            },
+            pinsByChannel: state.pinsByChannel,
+            hasMoreByChannel: {
+              ...state.hasMoreByChannel,
+              [channelId]: messages.length >= 50,
+            },
+          },
+          state.activeChannelId,
+        );
+        return {
+          ...lru,
+          loadingMessagesChannelId:
+            state.loadingMessagesChannelId === channelId
+              ? null
+              : state.loadingMessagesChannelId,
+        };
+      });
     } catch (err) {
       set((state) => ({
         loadingMessagesChannelId:
@@ -552,6 +799,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         wsError:
           err instanceof Error ? err.message : "Không thể tải lịch sử tin nhắn",
       }));
+    } finally {
+      inflightChannelFetches.delete(channelId);
     }
   },
 
@@ -840,12 +1089,57 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   playSound: (serverId, channelId, soundId) => {
-    return wsClient.send({
+    const now = Date.now();
+    if (now - lastLocalSoundPlayAt < 1500) {
+      return false;
+    }
+
+    const voiceState = useVoiceStore.getState();
+    if (
+      voiceState.connectionState !== "connected" ||
+      voiceState.activeChannelId !== channelId ||
+      voiceState.serverMuted ||
+      !voiceState.canSpeak
+    ) {
+      return wsClient.send({
+        type: "play_sound",
+        server_id: serverId,
+        channel_id: channelId,
+        sound_id: soundId,
+      });
+    }
+
+    const sent = wsClient.send({
       type: "play_sound",
       server_id: serverId,
       channel_id: channelId,
       sound_id: soundId,
     });
+
+    if (sent) {
+      lastLocalSoundPlayAt = now;
+      recentSelfSoundPlays.set(soundId, now);
+      const settings = useSettingsStore.getState();
+      if (
+        !voiceState.isDeafened &&
+        !settings.soundboardMuted &&
+        settings.soundboardVolume > 0
+      ) {
+        const sound = (get().soundsByServer[serverId] ?? []).find(
+          (item) => item.id === soundId,
+        );
+        if (sound) {
+          playSoundboardAudio(
+            sound.audio_url,
+            settings.soundboardVolume,
+            settings.audioOutputId,
+            sound.id,
+          );
+        }
+      }
+    }
+
+    return sent;
   },
 
   handleWsEvent: (event) => {
@@ -1607,8 +1901,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
           break;
         }
 
+        const currentUserId = get().currentUser?.id;
+        const selfPlayedAt = recentSelfSoundPlays.get(event.sound_id);
+        const isDuplicateSelfEcho =
+          Boolean(currentUserId && event.triggered_by_user_id === currentUserId) &&
+          selfPlayedAt !== undefined &&
+          Date.now() - selfPlayedAt < 2500;
+        if (isDuplicateSelfEcho) {
+          recentSelfSoundPlays.delete(event.sound_id);
+        }
+
         const settings = useSettingsStore.getState();
         if (
+          !isDuplicateSelfEcho &&
           !voiceState.isDeafened &&
           !settings.soundboardMuted &&
           settings.soundboardVolume > 0
@@ -1617,6 +1922,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             event.audio_url,
             settings.soundboardVolume,
             settings.audioOutputId,
+            event.sound_id,
           );
         }
 

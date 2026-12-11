@@ -70,6 +70,7 @@ export function ChannelSidebar({
   const voiceChannelId = useVoiceStore((s) => s.activeChannelId);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
   const voiceParticipants = useVoiceStore((s) => s.participants);
+  const voiceVideoCount = useVoiceStore((s) => s.videoTracks.length);
   const joinVoiceChannel = useVoiceStore((s) => s.joinVoiceChannel);
   const setParticipantVolume = useVoiceStore((s) => s.setParticipantVolume);
   const setShowVoiceStage = useVoiceStore((s) => s.setShowVoiceStage);
@@ -230,6 +231,7 @@ export function ChannelSidebar({
                       <button
                         type="button"
                         onClick={() => {
+                          setShowVoiceStage(false);
                           if (token) void selectChannel(token, channel.id);
                         }}
                         className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-sm font-medium"
@@ -402,7 +404,9 @@ export function ChannelSidebar({
                           onClick={() => {
                             if (!token) return;
                             if (isConnectedHere) {
-                              setShowVoiceStage(true);
+                              if (voiceVideoCount > 0) {
+                                setShowVoiceStage(true);
+                              }
                               return;
                             }
                             if (!canConnectVoice) {

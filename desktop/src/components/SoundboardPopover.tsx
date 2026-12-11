@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { hasPermission, PERM } from "../lib/permissions";
+import { removeSoundboardBuffer } from "../lib/sound";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -146,6 +147,7 @@ export function SoundboardPopover({
     setError(null);
     try {
       await api.deleteSound(token, serverId, soundId);
+      removeSoundboardBuffer(soundId);
       await loadServerSounds(token, serverId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Không thể xóa âm thanh.");

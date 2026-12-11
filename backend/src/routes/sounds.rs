@@ -105,6 +105,8 @@ pub async fn list_sounds(
     .fetch_all(&state.pool)
     .await?;
 
+    state.ws_hub.cache_sounds(&sounds);
+
     Ok(Json(sounds))
 }
 
@@ -255,6 +257,8 @@ pub async fn create_sound(
     .fetch_one(&state.pool)
     .await?;
 
+    state.ws_hub.cache_sound(&sound);
+
     let member_ids = get_server_member_ids(&state.pool, server_id).await?;
     state
         .ws_hub
@@ -299,6 +303,8 @@ pub async fn delete_sound(
         .bind(server_id)
         .execute(&state.pool)
         .await?;
+
+    state.ws_hub.remove_cached_sound(sound_id);
 
     let member_ids = get_server_member_ids(&state.pool, server_id).await?;
     state

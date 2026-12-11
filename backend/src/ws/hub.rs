@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::models::sound::ServerSound;
 use crate::ws::protocol::{ServerWsEvent, VoiceParticipantState};
 
 #[derive(Default)]
@@ -12,6 +13,7 @@ pub struct WsHub {
     connections: DashMap<Uuid, HashMap<Uuid, mpsc::UnboundedSender<Message>>>,
     voice_states: DashMap<Uuid, VoiceParticipantState>,
     sound_cooldowns: DashMap<Uuid, Instant>,
+    sound_cache: DashMap<Uuid, ServerSound>,
 }
 
 impl WsHub {
@@ -20,6 +22,7 @@ impl WsHub {
             connections: DashMap::new(),
             voice_states: DashMap::new(),
             sound_cooldowns: DashMap::new(),
+            sound_cache: DashMap::new(),
         }
     }
 
@@ -78,6 +81,7 @@ impl WsHub {
             }
             entry.muted = server_muted || server_deafened;
             entry.deafened = server_deafened;
+            entry.server_muted = server_muted || server_deafened;
             if let Some(target_channel_id) = move_to_channel_id {
                 entry.channel_id = target_channel_id;
             }
@@ -108,6 +112,25 @@ impl WsHub {
         if let Some(mut entry) = self.voice_states.get_mut(&user_id) {
             entry.muted = muted;
             entry.deafened = deafened;
+            Some(entry.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn update_voice_speaker_flags(
+        &self,
+        user_id: Uuid,
+        muted: bool,
+        deafened: bool,
+        can_speak: bool,
+        server_muted: bool,
+    ) -> Option<VoiceParticipantState> {
+        if let Some(mut entry) = self.voice_states.get_mut(&user_id) {
+            entry.muted = muted;
+            entry.deafened = deafened;
+            entry.can_speak = can_speak;
+            entry.server_muted = server_muted;
             Some(entry.clone())
         } else {
             None
@@ -150,6 +173,27 @@ impl WsHub {
         }
         self.sound_cooldowns.insert(user_id, now);
         true
+    }
+
+    pub fn cache_sound(&self, sound: &ServerSound) {
+        self.sound_cache.insert(sound.id, sound.clone());
+    }
+
+    pub fn cache_sounds(&self, sounds: &[ServerSound]) {
+        for sound in sounds {
+            self.sound_cache.insert(sound.id, sound.clone());
+        }
+    }
+
+    pub fn get_cached_sound(&self, sound_id: Uuid, server_id: Uuid) -> Option<ServerSound> {
+        self.sound_cache
+            .get(&sound_id)
+            .filter(|entry| entry.value().server_id == server_id)
+            .map(|entry| entry.value().clone())
+    }
+
+    pub fn remove_cached_sound(&self, sound_id: Uuid) {
+        self.sound_cache.remove(&sound_id);
     }
 
     pub fn get_voice_states_for_servers(&self, server_ids: &[Uuid]) -> Vec<VoiceParticipantState> {

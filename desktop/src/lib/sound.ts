@@ -72,16 +72,163 @@ export function playPttBeep(active: boolean): void {
 }
 
 const activeSoundboardPlayers = new Set<HTMLAudioElement>();
+const soundBufferCache = new Map<string, AudioBuffer>();
+const inflightSoundLoads = new Map<string, Promise<AudioBuffer | null>>();
+const activeBufferSources = new Set<AudioBufferSourceNode>();
+const MAX_CACHED_SOUND_BUFFERS = 64;
+let lastCtxSinkId = "";
+
+function touchSoundBufferCache(soundId: string, buffer: AudioBuffer): void {
+  if (soundBufferCache.has(soundId)) {
+    soundBufferCache.delete(soundId);
+  }
+  soundBufferCache.set(soundId, buffer);
+  while (soundBufferCache.size > MAX_CACHED_SOUND_BUFFERS) {
+    const oldestKey = soundBufferCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    soundBufferCache.delete(oldestKey);
+  }
+}
+
+export function removeSoundboardBuffer(soundId: string): void {
+  soundBufferCache.delete(soundId);
+  inflightSoundLoads.delete(soundId);
+}
+
+export async function preloadSoundboardClip(
+  soundId: string,
+  audioUrl: string,
+): Promise<AudioBuffer | null> {
+  const existing = soundBufferCache.get(soundId);
+  if (existing) {
+    touchSoundBufferCache(soundId, existing);
+    return existing;
+  }
+
+  const inflight = inflightSoundLoads.get(soundId);
+  if (inflight) return inflight;
+
+  const ctx = getAudioContext();
+  if (!ctx) return null;
+
+  const loadPromise = (async () => {
+    try {
+      const res = await fetch(audioUrl, { mode: "cors" });
+      if (!res.ok) return null;
+      const rawBuf = await res.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(rawBuf.slice(0));
+      touchSoundBufferCache(soundId, decoded);
+      return decoded;
+    } catch {
+      return null;
+    } finally {
+      inflightSoundLoads.delete(soundId);
+    }
+  })();
+
+  inflightSoundLoads.set(soundId, loadPromise);
+  return loadPromise;
+}
+
+export function preloadSoundboardBuffers(
+  sounds: Array<{ id: string; audio_url: string }>,
+): void {
+  if (typeof window === "undefined" || sounds.length === 0) return;
+  const pending = sounds.filter((s) => !soundBufferCache.has(s.id));
+  if (pending.length === 0) return;
+
+  const CONCURRENCY = 4;
+  let index = 0;
+
+  const worker = async () => {
+    while (index < pending.length) {
+      const item = pending[index++];
+      if (!item) break;
+      await preloadSoundboardClip(item.id, item.audio_url);
+    }
+  };
+
+  const workerCount = Math.min(CONCURRENCY, pending.length);
+  for (let i = 0; i < workerCount; i += 1) {
+    void worker();
+  }
+}
+
+function playFromDecodedBuffer(
+  ctx: AudioContext,
+  buffer: AudioBuffer,
+  volumePercent: number,
+  outputDeviceId?: string,
+): void {
+  const sinkCtx = ctx as AudioContext & {
+    setSinkId?: (id: string) => Promise<void>;
+  };
+  const desiredSink = outputDeviceId ?? "";
+  if (
+    typeof sinkCtx.setSinkId === "function" &&
+    desiredSink !== lastCtxSinkId
+  ) {
+    lastCtxSinkId = desiredSink;
+    void sinkCtx.setSinkId(desiredSink).catch(() => {});
+  }
+
+  if (activeBufferSources.size >= 4) {
+    const oldest = activeBufferSources.values().next().value;
+    if (oldest) {
+      try {
+        oldest.stop();
+        oldest.disconnect();
+      } catch {
+        // Ignore stop errors
+      }
+      activeBufferSources.delete(oldest);
+    }
+  }
+
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  const gain = ctx.createGain();
+  gain.gain.value = Math.max(0, Math.min(1, volumePercent / 100));
+
+  source.connect(gain);
+  gain.connect(ctx.destination);
+
+  source.onended = () => {
+    activeBufferSources.delete(source);
+    try {
+      source.disconnect();
+      gain.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+  };
+
+  activeBufferSources.add(source);
+  source.start(0);
+}
 
 export function playSoundboardAudio(
   audioUrl: string,
   volumePercent: number,
   outputDeviceId?: string,
+  soundId?: string,
 ): void {
   try {
-    if (typeof Audio === "undefined") return;
     const clamped = Math.max(0, Math.min(100, volumePercent));
     if (clamped <= 0) return;
+
+    if (soundId) {
+      const cached = soundBufferCache.get(soundId);
+      const ctx = getAudioContext();
+      if (cached && ctx) {
+        touchSoundBufferCache(soundId, cached);
+        playFromDecodedBuffer(ctx, cached, clamped, outputDeviceId);
+        return;
+      }
+      void preloadSoundboardClip(soundId, audioUrl);
+    }
+
+    if (typeof Audio === "undefined") return;
 
     if (activeSoundboardPlayers.size >= 3) {
       const oldest = activeSoundboardPlayers.values().next().value;

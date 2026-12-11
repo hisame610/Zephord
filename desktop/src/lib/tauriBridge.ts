@@ -10,6 +10,7 @@ export const TAURI_EVENTS = {
   GLOBAL_TOGGLE_MUTE: "global-toggle-mute",
   GLOBAL_TOGGLE_DEAFEN: "global-toggle-deafen",
   OVERLAY_SYNC_STATE: "overlay-sync-state",
+  OVERLAY_READY: "overlay-ready",
   OVERLAY_REQUEST_STATE: "overlay-request-state",
   OVERLAY_ACTION: "overlay-action",
   VOICE_OVERLAY_CLOSED: "voice-overlay-closed",

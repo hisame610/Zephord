@@ -361,7 +361,12 @@ export type ServerWsEvent =
 
 export type MicMode = "voice_activity" | "push_to_talk";
 
-export type ScreenShareQuality = "720p30" | "1080p30" | "1080p60";
+export type ScreenShareQuality =
+  | "720p30"
+  | "1080p30"
+  | "1080p60"
+  | "1080p120"
+  | "1440p60";
 export type CameraQuality = "720p30" | "1080p30";
 export type VoiceVideoSource = "camera" | "screen_share";
 
