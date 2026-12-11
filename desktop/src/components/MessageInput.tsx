@@ -1,0 +1,668 @@
+import {
+  ChangeEvent,
+  ClipboardEvent,
+  FormEvent,
+  forwardRef,
+  KeyboardEvent,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  Clock,
+  FileText,
+  Loader2,
+  Lock,
+  Paperclip,
+  Reply,
+  Send,
+  Smile,
+  X,
+} from "lucide-react";
+import { api } from "../lib/api";
+import { useChatStore, type TypingUser } from "../stores/chatStore";
+import type { Attachment, Message, ServerMember } from "../types/api";
+import { Avatar } from "./Avatar";
+import { EmojiPicker } from "./EmojiPicker";
+import { formatFileSize } from "./MessageAttachments";
+
+const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_FILES_PER_MESSAGE = 10;
+const EMPTY_MEMBERS: ServerMember[] = [];
+const EMPTY_TYPING: TypingUser[] = [];
+
+interface PendingUploadFile {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+}
+
+interface MentionOption {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  status?: string;
+}
+
+export interface MessageInputHandle {
+  focus: () => void;
+  addFiles: (files: FileList | File[]) => void;
+}
+
+interface MessageInputProps {
+  channelId: string;
+  channelName: string;
+  serverId: string | null;
+  token: string | null;
+  currentUserId: string | null;
+  canSendMessages: boolean;
+  canAttachFiles: boolean;
+  timeoutUntil: string | null;
+  replyTo: Message | null;
+  onCancelReply: () => void;
+  onUploadError: (message: string | null) => void;
+}
+
+function formatCountdown(seconds: number): string {
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  const secs = seconds % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return hrs > 0
+    ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}`
+    : `${pad(mins)}:${pad(secs)}`;
+}
+
+function TypingIndicator({
+  channelId,
+  currentUserId,
+}: {
+  channelId: string;
+  currentUserId: string | null;
+}) {
+  const typingRaw = useChatStore(
+    (s) => s.typingByChannel[channelId] ?? EMPTY_TYPING,
+  );
+  const typingUsers = useMemo(
+    () => typingRaw.filter((t) => t.userId !== currentUserId),
+    [typingRaw, currentUserId],
+  );
+
+  return (
+    <div className="mb-1 h-4 px-1 text-xs text-[#b5bac1]">
+      {typingUsers.length > 0 && (
+        <span>
+          <strong className="font-semibold text-white">
+            {typingUsers.map((t) => t.username).join(", ")}
+          </strong>{" "}
+          đang soạn tin nhắn...
+        </span>
+      )}
+    </div>
+  );
+}
+
+export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
+  function MessageInput(
+    {
+      channelId,
+      channelName,
+      serverId,
+      token,
+      currentUserId,
+      canSendMessages,
+      canAttachFiles,
+      timeoutUntil,
+      replyTo,
+      onCancelReply,
+      onUploadError,
+    },
+    ref,
+  ) {
+    const wsStatus = useChatStore((s) => s.wsStatus);
+    const serverMembers = useChatStore((s) =>
+      serverId ? (s.membersByServer[serverId] ?? EMPTY_MEMBERS) : EMPTY_MEMBERS,
+    );
+    const sendMessage = useChatStore((s) => s.sendMessage);
+    const sendTyping = useChatStore((s) => s.sendTyping);
+
+    const [draft, setDraft] = useState("");
+    const [cursorPos, setCursorPos] = useState(0);
+    const [mentionIndex, setMentionIndex] = useState(0);
+    const [showComposerEmoji, setShowComposerEmoji] = useState(false);
+    const [pendingFiles, setPendingFiles] = useState<PendingUploadFile[]>([]);
+    const [uploadingFiles, setUploadingFiles] = useState(false);
+    const [timeoutRemainingSec, setTimeoutRemainingSec] = useState(0);
+
+    useEffect(() => {
+      if (!timeoutUntil) {
+        setTimeoutRemainingSec(0);
+        return;
+      }
+      const targetMs = Date.parse(timeoutUntil);
+      if (!Number.isFinite(targetMs)) {
+        setTimeoutRemainingSec(0);
+        return;
+      }
+      const updateRemaining = () => {
+        const diff = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+        setTimeoutRemainingSec(diff);
+      };
+      updateRemaining();
+      if (targetMs <= Date.now()) return;
+      const timer = window.setInterval(updateRemaining, 1000);
+      return () => window.clearInterval(timer);
+    }, [timeoutUntil]);
+
+    const isTimedOutActive = timeoutRemainingSec > 0;
+
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const pendingFilesRef = useRef<PendingUploadFile[]>([]);
+    pendingFilesRef.current = pendingFiles;
+
+    useEffect(() => {
+      setShowComposerEmoji(false);
+    }, [channelId]);
+
+    useEffect(() => {
+      return () => {
+        for (const item of pendingFilesRef.current) {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        }
+      };
+    }, []);
+
+    const addPendingFiles = (rawFiles: FileList | File[]) => {
+      if (!canAttachFiles || isTimedOutActive || !canSendMessages) {
+        onUploadError("Bạn không có quyền đính kèm tệp trong kênh này.");
+        return;
+      }
+      const incoming = Array.from(rawFiles);
+      if (incoming.length === 0) return;
+
+      onUploadError(null);
+      const errors: string[] = [];
+      const added: PendingUploadFile[] = [];
+
+      for (const file of incoming) {
+        if (file.size === 0) {
+          errors.push(`"${file.name}" bị rỗng.`);
+          continue;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          errors.push(`"${file.name}" vượt quá giới hạn 15MB.`);
+          continue;
+        }
+        if (
+          pendingFilesRef.current.length + added.length >=
+          MAX_FILES_PER_MESSAGE
+        ) {
+          errors.push(`Tối đa ${MAX_FILES_PER_MESSAGE} tệp trong một tin nhắn.`);
+          break;
+        }
+        added.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          file,
+          previewUrl: file.type.startsWith("image/")
+            ? URL.createObjectURL(file)
+            : null,
+        });
+      }
+
+      if (errors.length > 0) {
+        onUploadError(errors.join(" "));
+      }
+      if (added.length > 0) {
+        setPendingFiles((prev) => [...prev, ...added]);
+      }
+    };
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        focus: () => textareaRef.current?.focus(),
+        addFiles: addPendingFiles,
+      }),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [],
+    );
+
+    const activeMentionMatch = useMemo(() => {
+      const beforeCursor = draft.slice(0, cursorPos);
+      const match = /(?:^|\s)@([a-zA-Z0-9_]*)$/.exec(beforeCursor);
+      if (!match) return null;
+      const query = match[1].toLowerCase();
+      const atIndex = beforeCursor.lastIndexOf("@");
+      return { query, atIndex };
+    }, [draft, cursorPos]);
+
+    const mentionOptions = useMemo<MentionOption[]>(() => {
+      if (!activeMentionMatch || !serverId) return [];
+      const q = activeMentionMatch.query;
+      const list: MentionOption[] = [
+        {
+          id: "everyone",
+          username: "everyone",
+          displayName: "everyone — Thông báo cả kênh",
+        },
+        ...serverMembers.map((m) => ({
+          id: m.user_id,
+          username: m.username,
+          displayName: m.display_name
+            ? `${m.display_name} (@${m.username})`
+            : `@${m.username}`,
+          avatarUrl: m.avatar_url,
+          status: m.status,
+        })),
+      ];
+
+      return list
+        .filter(
+          (opt) =>
+            opt.username.toLowerCase().includes(q) ||
+            opt.displayName.toLowerCase().includes(q),
+        )
+        .slice(0, 8);
+    }, [activeMentionMatch, serverId, serverMembers]);
+
+    useEffect(() => {
+      setMentionIndex(0);
+    }, [activeMentionMatch?.query]);
+
+    const removePendingFile = (id: string) => {
+      setPendingFiles((prev) => {
+        const target = prev.find((f) => f.id === id);
+        if (target?.previewUrl) {
+          URL.revokeObjectURL(target.previewUrl);
+        }
+        return prev.filter((f) => f.id !== id);
+      });
+    };
+
+    const clearPendingFiles = () => {
+      setPendingFiles((prev) => {
+        for (const item of prev) {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        }
+        return [];
+      });
+    };
+
+    const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+      if (e.target.files) {
+        addPendingFiles(e.target.files);
+      }
+      e.target.value = "";
+    };
+
+    const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+      if (!canAttachFiles || isTimedOutActive || !canSendMessages) return;
+      const files: File[] = [];
+      if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+        for (const f of Array.from(e.clipboardData.files)) {
+          files.push(f);
+        }
+      } else if (e.clipboardData?.items) {
+        for (const item of Array.from(e.clipboardData.items)) {
+          if (item.kind === "file") {
+            const f = item.getAsFile();
+            if (f) files.push(f);
+          }
+        }
+      }
+
+      if (files.length > 0) {
+        e.preventDefault();
+        addPendingFiles(files);
+      }
+    };
+
+    const insertMention = (username: string) => {
+      if (!activeMentionMatch) return;
+      const before = draft.slice(0, activeMentionMatch.atIndex);
+      const after = draft.slice(cursorPos);
+      const inserted = `@${username} `;
+      const nextDraft = `${before}${inserted}${after}`;
+      const nextCursor = before.length + inserted.length;
+      setDraft(nextDraft);
+      setCursorPos(nextCursor);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+      });
+    };
+
+    const insertEmojiIntoDraft = (emoji: string) => {
+      const start = textareaRef.current?.selectionStart ?? draft.length;
+      const end = textareaRef.current?.selectionEnd ?? draft.length;
+      const nextDraft = `${draft.slice(0, start)}${emoji}${draft.slice(end)}`;
+      const nextCursor = start + emoji.length;
+      setDraft(nextDraft);
+      setCursorPos(nextCursor);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+      });
+    };
+
+    const handleSend = async () => {
+      if (!token || uploadingFiles) return;
+      const content = draft.trim();
+      if (!content && pendingFiles.length === 0) return;
+
+      onUploadError(null);
+      let uploadedAttachments: Attachment[] = [];
+
+      if (pendingFiles.length > 0) {
+        setUploadingFiles(true);
+        try {
+          uploadedAttachments = await Promise.all(
+            pendingFiles.map((item) => api.uploadFile(token, item.file)),
+          );
+        } catch (err) {
+          onUploadError(
+            err instanceof Error
+              ? `Tải tệp lên thất bại: ${err.message}`
+              : "Tải tệp lên thất bại",
+          );
+          setUploadingFiles(false);
+          return;
+        }
+        setUploadingFiles(false);
+      }
+
+      if (sendMessage(channelId, content, replyTo, uploadedAttachments)) {
+        setDraft("");
+        setCursorPos(0);
+        onCancelReply();
+        clearPendingFiles();
+      }
+    };
+
+    const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (mentionOptions.length > 0 && activeMentionMatch) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setMentionIndex((prev) => (prev + 1) % mentionOptions.length);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setMentionIndex(
+            (prev) =>
+              (prev - 1 + mentionOptions.length) % mentionOptions.length,
+          );
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          const chosen = mentionOptions[mentionIndex] ?? mentionOptions[0];
+          if (chosen) insertMention(chosen.username);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setCursorPos(0);
+          return;
+        }
+      }
+
+      if (e.key === "Escape" && replyTo) {
+        e.preventDefault();
+        onCancelReply();
+        return;
+      }
+
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        void handleSend();
+      }
+    };
+
+    const handleSubmit = (e: FormEvent) => {
+      e.preventDefault();
+      void handleSend();
+    };
+
+    const canSend =
+      canSendMessages &&
+      !isTimedOutActive &&
+      (draft.trim().length > 0 || pendingFiles.length > 0) &&
+      wsStatus === "connected" &&
+      !uploadingFiles;
+
+    if (isTimedOutActive) {
+      return (
+        <div className="shrink-0 px-4 pb-4">
+          <div className="flex items-center justify-between rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+            <div className="flex items-center gap-2 font-medium">
+              <Clock className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                Bạn đang bị tạm khóa (Timeout) và không thể gửi tin nhắn.
+              </span>
+            </div>
+            <span className="rounded bg-[#1e1f22] px-2.5 py-1 font-mono text-xs font-bold text-amber-300">
+              {formatCountdown(timeoutRemainingSec)}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    if (!canSendMessages) {
+      return (
+        <div className="shrink-0 px-4 pb-4">
+          <div className="flex items-center gap-2 rounded-lg border border-[#26272b] bg-[#2b2d31] px-4 py-3 text-xs text-[#949ba4]">
+            <Lock className="h-4 w-4 shrink-0" />
+            <span>Bạn không có quyền gửi tin nhắn trong kênh này.</span>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="relative shrink-0 px-4 pb-4">
+        <TypingIndicator channelId={channelId} currentUserId={currentUserId} />
+
+        {mentionOptions.length > 0 && activeMentionMatch && (
+          <div className="absolute bottom-full left-4 right-4 z-30 mb-1 max-h-56 overflow-y-auto rounded-lg border border-[#1e1f22] bg-[#1e1f22] p-1.5 shadow-2xl">
+            <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#949ba4]">
+              Gợi ý nhắc tên
+            </div>
+            {mentionOptions.map((opt, idx) => (
+              <button
+                key={opt.id}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertMention(opt.username);
+                }}
+                className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition ${
+                  idx === mentionIndex
+                    ? "bg-[#5865f2] text-white"
+                    : "text-[#dbdee1] hover:bg-[#2b2d31]"
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {opt.id !== "everyone" && (
+                    <Avatar
+                      name={opt.displayName}
+                      avatarUrl={opt.avatarUrl}
+                      size="xs"
+                      status={opt.status}
+                    />
+                  )}
+                  <span className="truncate font-medium">
+                    {opt.displayName}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Pending File / Image Previews */}
+        {pendingFiles.length > 0 && (
+          <div className="flex flex-wrap gap-2.5 rounded-t-lg border-b border-[#2b2d31] bg-[#2b2d31] p-3">
+            {pendingFiles.map((item) => (
+              <div
+                key={item.id}
+                className="relative flex w-36 flex-col overflow-hidden rounded-lg border border-[#1e1f22] bg-[#1e1f22] p-1.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => removePendingFile(item.id)}
+                  title="Xóa tệp này"
+                  className="absolute right-1 top-1 z-10 rounded-full bg-black/75 p-1 text-[#dbdee1] hover:text-rose-400"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+
+                {item.previewUrl ? (
+                  <img
+                    src={item.previewUrl}
+                    alt={item.file.name}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-24 w-full rounded object-cover"
+                  />
+                ) : (
+                  <div className="flex h-24 w-full items-center justify-center rounded bg-[#2b2d31] text-[#5865f2]">
+                    <FileText className="h-9 w-9" />
+                  </div>
+                )}
+
+                <div className="mt-1.5 truncate text-[11px] font-medium text-white">
+                  {item.file.name}
+                </div>
+                <div className="text-[10px] text-[#949ba4]">
+                  {formatFileSize(item.file.size)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {replyTo && (
+          <div
+            className={`flex items-center justify-between border-b border-[#2b2d31] bg-[#2b2d31] px-3 py-1.5 text-xs text-[#b5bac1] ${
+              pendingFiles.length === 0 ? "rounded-t-lg" : ""
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Reply className="h-3.5 w-3.5 shrink-0 text-[#5865f2]" />
+              <span>Đang trả lời</span>
+              <strong className="shrink-0 text-white">
+                @{replyTo.author.display_name || replyTo.author.username}
+              </strong>
+              <span className="truncate text-[#949ba4]">
+                — {replyTo.content || "[Tệp đính kèm]"}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onCancelReply}
+              className="ml-2 shrink-0 rounded p-0.5 text-[#949ba4] hover:text-white"
+              title="Hủy trả lời"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        <form
+          onSubmit={handleSubmit}
+          className={`relative flex items-end gap-2 bg-[#383a40] px-3 py-2 ${
+            replyTo || pendingFiles.length > 0 ? "rounded-b-lg" : "rounded-lg"
+          }`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            onChange={handleFileInputChange}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            disabled={uploadingFiles || !canAttachFiles}
+            onClick={() => fileInputRef.current?.click()}
+            title={
+              canAttachFiles
+                ? "Đính kèm ảnh, video hoặc tài liệu (tối đa 15MB)"
+                : "Bạn không có quyền đính kèm tệp trong kênh này"
+            }
+            className="rounded-md p-2 text-[#b5bac1] transition hover:bg-[#4e5058] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Paperclip className="h-4 w-4" />
+          </button>
+
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              if (e.target.value.trim()) {
+                sendTyping(channelId);
+              }
+            }}
+            onPaste={handlePaste}
+            onClick={(e) =>
+              setCursorPos(
+                (e.target as HTMLTextAreaElement).selectionStart ?? 0,
+              )
+            }
+            onKeyUp={(e) =>
+              setCursorPos(
+                (e.target as HTMLTextAreaElement).selectionStart ?? 0,
+              )
+            }
+            onKeyDown={handleComposerKeyDown}
+            placeholder={`Nhắn tin vào #${channelName} (Markdown, ||spoiler||, @mention, Ctrl+V dán ảnh)`}
+            className="max-h-32 flex-1 resize-none bg-transparent py-1 text-sm text-white placeholder-[#80848e] outline-none"
+          />
+
+          <div className="relative flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              title="Chèn Emoji"
+              onClick={() => setShowComposerEmoji((prev) => !prev)}
+              className="rounded-md p-2 text-[#b5bac1] transition hover:bg-[#4e5058] hover:text-white"
+            >
+              <Smile className="h-4 w-4" />
+            </button>
+
+            {showComposerEmoji && (
+              <EmojiPicker
+                align="right"
+                position="top"
+                onSelect={insertEmojiIntoDraft}
+                onClose={() => setShowComposerEmoji(false)}
+              />
+            )}
+
+            <button
+              type="submit"
+              disabled={!canSend}
+              title="Gửi tin nhắn"
+              className="rounded-md bg-[#5865f2] p-2 text-white transition hover:bg-[#4752c4] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {uploadingFiles ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  },
+);

@@ -1,0 +1,519 @@
+import { useMemo, useState } from "react";
+import {
+  Ban,
+  Clock,
+  HeadphoneOff,
+  Loader2,
+  Mic,
+  MicOff,
+  MoveRight,
+  Shield,
+  UserMinus,
+  Volume2,
+  X,
+} from "lucide-react";
+import { api } from "../lib/api";
+import {
+  getHighestRolePosition,
+  hasPermission,
+  isTimedOut,
+  PERM,
+} from "../lib/permissions";
+import { useAuthStore } from "../stores/authStore";
+import { useChatStore } from "../stores/chatStore";
+import type { Role, ServerMember, ServerWithChannels } from "../types/api";
+import { Avatar } from "./Avatar";
+
+interface MemberActionMenuProps {
+  server: ServerWithChannels;
+}
+
+const EMPTY_MEMBERS: ServerMember[] = [];
+const EMPTY_ROLES: Role[] = [];
+
+export function MemberActionMenu({ server }: MemberActionMenuProps) {
+  const token = useAuthStore((s) => s.token);
+  const currentUser = useAuthStore((s) => s.user);
+  const inspectedMemberUserId = useChatStore((s) => s.inspectedMemberUserId);
+  const closeMemberMenu = useChatStore((s) => s.closeMemberMenu);
+  const members = useChatStore(
+    (s) => s.membersByServer[server.id] ?? EMPTY_MEMBERS,
+  );
+  const roles = useChatStore(
+    (s) => s.rolesByServer[server.id] ?? EMPTY_ROLES,
+  );
+  const voicePresenceByChannel = useChatStore((s) => s.voicePresenceByChannel);
+  const loadServerMembers = useChatStore((s) => s.loadServerMembers);
+  const loadServers = useChatStore((s) => s.loadServers);
+
+  const [reason, setReason] = useState("");
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const target = useMemo(
+    () =>
+      inspectedMemberUserId
+        ? members.find((m) => m.user_id === inspectedMemberUserId) ?? null
+        : null,
+    [members, inspectedMemberUserId],
+  );
+
+  const myMember = useMemo(
+    () => members.find((m) => m.user_id === currentUser?.id) ?? null,
+    [members, currentUser?.id],
+  );
+
+  const rolesMap = useMemo(() => {
+    const map = new Map<string, Role>();
+    for (const r of roles) map.set(r.id, r);
+    return map;
+  }, [roles]);
+
+  const targetVoiceChannelId = useMemo(() => {
+    if (!target) return null;
+    for (const ch of server.channels) {
+      if (ch.kind !== "voice") continue;
+      const list = voicePresenceByChannel[ch.id] ?? [];
+      if (list.some((p) => p.user_id === target.user_id)) {
+        return ch.id;
+      }
+    }
+    return null;
+  }, [target, server.channels, voicePresenceByChannel]);
+
+  if (!inspectedMemberUserId || !target) return null;
+
+  const isSelf = currentUser?.id === target.user_id;
+  const isOwner = currentUser?.id === server.owner_id;
+  const targetIsOwner = target.user_id === server.owner_id;
+  const actorHighest = getHighestRolePosition(myMember?.role_ids, roles);
+  const targetHighest = getHighestRolePosition(target.role_ids, roles);
+  const outranksTarget =
+    isOwner || (!targetIsOwner && actorHighest > targetHighest);
+
+  const canManageRoles =
+    (isOwner || hasPermission(server.my_permissions, PERM.MANAGE_ROLES)) &&
+    !targetIsOwner &&
+    outranksTarget;
+  const canTimeout =
+    !isSelf &&
+    outranksTarget &&
+    hasPermission(server.my_permissions, PERM.TIMEOUT_MEMBERS);
+  const canKick =
+    !isSelf &&
+    outranksTarget &&
+    hasPermission(server.my_permissions, PERM.KICK_MEMBERS);
+  const canBan =
+    !isSelf &&
+    outranksTarget &&
+    hasPermission(server.my_permissions, PERM.BAN_MEMBERS);
+  const canMuteMembers =
+    !targetIsOwner &&
+    hasPermission(server.my_permissions, PERM.MUTE_MEMBERS);
+  const canMoveMembers =
+    !targetIsOwner &&
+    targetVoiceChannelId !== null &&
+    hasPermission(server.my_permissions, PERM.MOVE_MEMBERS);
+
+  const assignableRoles = roles.filter(
+    (r) => !r.is_default && (isOwner || r.position < actorHighest),
+  );
+  const targetAssignedRoles = target.role_ids
+    .map((id) => rolesMap.get(id))
+    .filter((r): r is Role => Boolean(r));
+  const targetTimedOut = isTimedOut(target.timeout_until);
+  const voiceChannels = server.channels.filter((c) => c.kind === "voice");
+
+  const runAction = async (key: string, fn: () => Promise<void>) => {
+    if (!token || busyAction) return;
+    setBusyAction(key);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Thao tác thất bại");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleRole = (roleId: string) =>
+    runAction(`role:${roleId}`, async () => {
+      if (!token) return;
+      const has = target.role_ids.includes(roleId);
+      const next = has
+        ? target.role_ids.filter((id) => id !== roleId)
+        : [...target.role_ids, roleId];
+      await api.setMemberRoles(token, server.id, target.user_id, next);
+      await loadServerMembers(token, server.id);
+      if (isSelf) {
+        await loadServers(token);
+      }
+    });
+
+  const handleTimeout = (durationSeconds: number | null) =>
+    runAction(`timeout:${durationSeconds ?? "clear"}`, async () => {
+      if (!token) return;
+      await api.timeoutMember(
+        token,
+        server.id,
+        target.user_id,
+        durationSeconds,
+      );
+      await loadServerMembers(token, server.id);
+    });
+
+  const handleVoiceMod = (payload: {
+    server_muted?: boolean;
+    server_deafened?: boolean;
+    move_to_channel_id?: string | null;
+  }) =>
+    runAction("voice", async () => {
+      if (!token) return;
+      await api.voiceModeration(token, server.id, target.user_id, payload);
+      await loadServerMembers(token, server.id);
+    });
+
+  const handleKick = () =>
+    runAction("kick", async () => {
+      if (!token) return;
+      await api.kickMember(
+        token,
+        server.id,
+        target.user_id,
+        reason.trim() || null,
+      );
+      await loadServerMembers(token, server.id);
+      closeMemberMenu();
+    });
+
+  const handleBan = () =>
+    runAction("ban", async () => {
+      if (!token) return;
+      await api.banMember(
+        token,
+        server.id,
+        target.user_id,
+        reason.trim() || null,
+      );
+      await loadServerMembers(token, server.id);
+      closeMemberMenu();
+    });
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      onClick={closeMemberMenu}
+    >
+      <div
+        className="w-full max-w-md overflow-hidden rounded-xl border border-[#3f4147] bg-[#2b2d31] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header / Member Profile */}
+        <div className="flex items-start justify-between border-b border-[#1f2023] bg-[#232428] p-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <Avatar
+              name={target.display_name || target.username}
+              avatarUrl={target.avatar_url}
+              status={target.status}
+              size="lg"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <p
+                  className="truncate text-base font-bold"
+                  style={{ color: target.role_color ?? "#ffffff" }}
+                >
+                  {target.display_name || target.username}
+                </p>
+                {targetIsOwner && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                    Chủ Server
+                  </span>
+                )}
+              </div>
+              <p className="truncate text-xs text-[#949ba4]">
+                @{target.username}
+              </p>
+
+              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                {targetTimedOut && (
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                    <Clock className="h-3 w-3" />
+                    Đang bị Timeout
+                  </span>
+                )}
+                {target.server_muted && (
+                  <span className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                    <MicOff className="h-3 w-3" />
+                    Server Mute
+                  </span>
+                )}
+                {target.server_deafened && (
+                  <span className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                    <HeadphoneOff className="h-3 w-3" />
+                    Server Deafen
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={closeMemberMenu}
+            className="rounded-md p-1 text-[#949ba4] transition hover:bg-[#3f4147] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="max-h-[70vh] space-y-4 overflow-y-auto p-4">
+          {error && (
+            <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {error}
+            </div>
+          )}
+
+          {/* Assigned Roles Display / Editor */}
+          <div>
+            <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+              <Shield className="h-3.5 w-3.5" />
+              Vai trò
+            </p>
+            {canManageRoles ? (
+              assignableRoles.length === 0 ? (
+                <p className="text-xs text-[#80848e]">
+                  Chưa có vai trò tùy chỉnh nào thấp hơn bạn.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {assignableRoles.map((role) => {
+                    const active = target.role_ids.includes(role.id);
+                    return (
+                      <button
+                        key={role.id}
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => handleToggleRole(role.id)}
+                        className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                          active
+                            ? "border-[#5865f2] bg-[#5865f2]/20 text-white"
+                            : "border-[#3f4147] bg-[#1e1f22] text-[#b5bac1] hover:border-[#80848e]"
+                        }`}
+                      >
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: role.color ?? "#99aab5" }}
+                        />
+                        {role.name}
+                        <span className="text-[10px] opacity-80">
+                          {active ? "✓" : "+"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )
+            ) : targetAssignedRoles.length === 0 ? (
+              <p className="text-xs text-[#80848e]">Không có vai trò riêng</p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {targetAssignedRoles.map((role) => (
+                  <span
+                    key={role.id}
+                    className="flex items-center gap-1.5 rounded-md border border-[#3f4147] bg-[#1e1f22] px-2.5 py-1 text-xs font-medium text-[#dcddde]"
+                  >
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: role.color ?? "#99aab5" }}
+                    />
+                    {role.name}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Timeout Actions */}
+          {canTimeout && (
+            <div className="border-t border-[#3f4147]/70 pt-3">
+              <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+                <Clock className="h-3.5 w-3.5" />
+                Cấm tạm thời (Timeout)
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => handleTimeout(60)}
+                  className="rounded-md bg-[#383a40] px-2.5 py-1.5 text-xs font-medium text-[#dcddde] hover:bg-amber-500/20 hover:text-amber-300"
+                >
+                  1 phút
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => handleTimeout(300)}
+                  className="rounded-md bg-[#383a40] px-2.5 py-1.5 text-xs font-medium text-[#dcddde] hover:bg-amber-500/20 hover:text-amber-300"
+                >
+                  5 phút
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => handleTimeout(3600)}
+                  className="rounded-md bg-[#383a40] px-2.5 py-1.5 text-xs font-medium text-[#dcddde] hover:bg-amber-500/20 hover:text-amber-300"
+                >
+                  1 giờ
+                </button>
+                {targetTimedOut && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => handleTimeout(null)}
+                    className="rounded-md bg-[#23a55a]/20 px-2.5 py-1.5 text-xs font-semibold text-[#23a55a] hover:bg-[#23a55a]/30"
+                  >
+                    Gỡ timeout
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Voice Moderation */}
+          {(canMuteMembers || canMoveMembers) && (
+            <div className="space-y-2.5 border-t border-[#3f4147]/70 pt-3">
+              <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+                <Volume2 className="h-3.5 w-3.5" />
+                Kiểm duyệt Voice
+              </p>
+
+              {canMuteMembers && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      handleVoiceMod({ server_muted: !target.server_muted })
+                    }
+                    className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      target.server_muted
+                        ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
+                        : "bg-[#383a40] text-[#dcddde] hover:bg-[#4e5058]"
+                    }`}
+                  >
+                    {target.server_muted ? (
+                      <>
+                        <Mic className="h-3.5 w-3.5" />
+                        Bỏ Server Mute
+                      </>
+                    ) : (
+                      <>
+                        <MicOff className="h-3.5 w-3.5" />
+                        Tắt mic Server
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      handleVoiceMod({
+                        server_deafened: !target.server_deafened,
+                      })
+                    }
+                    className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      target.server_deafened
+                        ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
+                        : "bg-[#383a40] text-[#dcddde] hover:bg-[#4e5058]"
+                    }`}
+                  >
+                    <HeadphoneOff className="h-3.5 w-3.5" />
+                    {target.server_deafened ? "Bỏ Server Deafen" : "Tắt loa Server"}
+                  </button>
+                </div>
+              )}
+
+              {canMoveMembers && voiceChannels.length > 1 && (
+                <div>
+                  <p className="mb-1.5 flex items-center gap-1 text-xs text-[#b5bac1]">
+                    <MoveRight className="h-3.5 w-3.5" />
+                    Kéo sang phòng Voice khác:
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {voiceChannels
+                      .filter((c) => c.id !== targetVoiceChannelId)
+                      .map((ch) => (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() =>
+                            handleVoiceMod({ move_to_channel_id: ch.id })
+                          }
+                          className="flex items-center gap-1 rounded-md bg-[#383a40] px-2.5 py-1 text-xs text-[#dcddde] hover:bg-[#5865f2] hover:text-white"
+                        >
+                          <Volume2 className="h-3 w-3" />
+                          {ch.name}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Kick / Ban */}
+          {(canKick || canBan) && (
+            <div className="space-y-2.5 border-t border-[#3f4147]/70 pt-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-rose-300">
+                Xử lý vi phạm
+              </p>
+              <input
+                type="text"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Lý do Kick / Ban (không bắt buộc)..."
+                className="w-full rounded-md border border-[#1f2023] bg-[#1e1f22] px-3 py-1.5 text-xs text-white placeholder-[#72767d] outline-none focus:border-rose-500"
+              />
+              <div className="flex gap-2">
+                {canKick && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={handleKick}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                  >
+                    {busyAction === "kick" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <UserMinus className="h-3.5 w-3.5" />
+                    )}
+                    Kick khỏi Server
+                  </button>
+                )}
+                {canBan && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={handleBan}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    {busyAction === "ban" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Ban className="h-3.5 w-3.5" />
+                    )}
+                    Ban vĩnh viễn
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

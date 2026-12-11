@@ -1,0 +1,168 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::models::{
+    channel::Channel,
+    message::{MessageReactionSummary, MessageResponse},
+    server::ServerMemberResponse,
+};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceParticipantState {
+    pub server_id: Uuid,
+    pub channel_id: Uuid,
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub muted: bool,
+    pub deafened: bool,
+    #[serde(skip)]
+    pub conn_id: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientWsEvent {
+    SendMessage {
+        channel_id: Uuid,
+        #[serde(default)]
+        content: String,
+        #[serde(default)]
+        reply_to_id: Option<Uuid>,
+        #[serde(default)]
+        attachment_ids: Option<Vec<Uuid>>,
+    },
+    EditMessage {
+        message_id: Uuid,
+        content: String,
+    },
+    DeleteMessage {
+        message_id: Uuid,
+    },
+    Typing {
+        channel_id: Uuid,
+    },
+    ToggleReaction {
+        channel_id: Uuid,
+        message_id: Uuid,
+        emoji: String,
+    },
+    VoiceJoin {
+        channel_id: Uuid,
+        #[serde(default)]
+        muted: bool,
+        #[serde(default)]
+        deafened: bool,
+    },
+    VoiceLeave,
+    VoiceStateChange {
+        muted: bool,
+        deafened: bool,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerWsEvent {
+    Ready {
+        user_id: Uuid,
+        username: String,
+    },
+    VoiceStatesSync {
+        states: Vec<VoiceParticipantState>,
+    },
+    VoiceStateUpdate {
+        server_id: Uuid,
+        channel_id: Option<Uuid>,
+        user_id: Uuid,
+        state: Option<VoiceParticipantState>,
+    },
+    MessageCreated {
+        server_id: Uuid,
+        message: MessageResponse,
+    },
+    MessageUpdated {
+        server_id: Uuid,
+        message: MessageResponse,
+    },
+    MessageDeleted {
+        server_id: Uuid,
+        channel_id: Uuid,
+        message_id: Uuid,
+    },
+    MessagePinUpdate {
+        server_id: Uuid,
+        channel_id: Uuid,
+        message_id: Uuid,
+        is_pinned: bool,
+        pinned_at: Option<DateTime<Utc>>,
+        pinned_by: Option<Uuid>,
+        message: Option<MessageResponse>,
+    },
+    ReactionUpdate {
+        server_id: Uuid,
+        channel_id: Uuid,
+        message_id: Uuid,
+        reactions: Vec<MessageReactionSummary>,
+    },
+    Typing {
+        server_id: Uuid,
+        channel_id: Uuid,
+        user_id: Uuid,
+        username: String,
+    },
+    MemberRemoved {
+        server_id: Uuid,
+        user_id: Uuid,
+        action: String,
+        reason: Option<String>,
+    },
+    MemberUpdated {
+        server_id: Uuid,
+        user_id: Uuid,
+        role_ids: Vec<Uuid>,
+        role_color: Option<String>,
+        timeout_until: Option<DateTime<Utc>>,
+        server_muted: bool,
+        server_deafened: bool,
+    },
+    VoiceModerationAction {
+        server_id: Uuid,
+        user_id: Uuid,
+        server_muted: bool,
+        server_deafened: bool,
+        move_to_channel_id: Option<Uuid>,
+    },
+    ChannelCreated {
+        server_id: Uuid,
+        channel: Channel,
+    },
+    ChannelPermissionsUpdated {
+        server_id: Uuid,
+        channel_id: Uuid,
+    },
+    RolesUpdated {
+        server_id: Uuid,
+    },
+    MemberRolesUpdated {
+        server_id: Uuid,
+        user_id: Uuid,
+        role_ids: Vec<Uuid>,
+        role_color: Option<String>,
+    },
+    MemberJoined {
+        server_id: Uuid,
+        member: ServerMemberResponse,
+    },
+    UserProfileUpdated {
+        user_id: Uuid,
+        display_name: Option<String>,
+        avatar_url: Option<String>,
+        status: String,
+    },
+    Error {
+        message: String,
+    },
+}

@@ -1,0 +1,130 @@
+import { create } from "zustand";
+import { api, ApiError } from "../lib/api";
+import type { User, UserStatus } from "../types/api";
+import { useChatStore } from "./chatStore";
+import { useVoiceStore } from "./voiceStore";
+
+const TOKEN_STORAGE_KEY = "discord_rust_jwt";
+
+interface AuthState {
+  token: string | null;
+  user: User | null;
+  isInitializing: boolean;
+  isSubmitting: boolean;
+  error: string | null;
+  initAuth: () => Promise<void>;
+  login: (email: string, password: string) => Promise<boolean>;
+  register: (payload: {
+    username: string;
+    email: string;
+    password: string;
+    display_name?: string;
+  }) => Promise<boolean>;
+  logout: () => Promise<void>;
+  updateProfile: (payload: {
+    display_name?: string | null;
+    avatar_url?: string | null;
+    status?: UserStatus;
+  }) => Promise<User>;
+  clearError: () => void;
+}
+
+export const useAuthStore = create<AuthState>((set, get) => ({
+  token: localStorage.getItem(TOKEN_STORAGE_KEY),
+  user: null,
+  isInitializing: true,
+  isSubmitting: false,
+  error: null,
+
+  initAuth: async () => {
+    const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!savedToken) {
+      set({ token: null, user: null, isInitializing: false });
+      return;
+    }
+
+    set({ isInitializing: true, error: null });
+    try {
+      const user = await api.me(savedToken);
+      set({ token: savedToken, user, isInitializing: false });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        set({ token: null, user: null, isInitializing: false });
+      } else {
+        set({
+          token: null,
+          user: null,
+          isInitializing: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Không thể kết nối tới máy chủ xác thực",
+        });
+      }
+    }
+  },
+
+  login: async (email, password) => {
+    set({ isSubmitting: true, error: null });
+    try {
+      const res = await api.login({ email, password });
+      localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
+      set({ token: res.token, user: res.user, isSubmitting: false, error: null });
+      return true;
+    } catch (err) {
+      set({
+        isSubmitting: false,
+        error: err instanceof Error ? err.message : "Đăng nhập thất bại",
+      });
+      return false;
+    }
+  },
+
+  register: async (payload) => {
+    set({ isSubmitting: true, error: null });
+    try {
+      const res = await api.register(payload);
+      localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
+      set({ token: res.token, user: res.user, isSubmitting: false, error: null });
+      return true;
+    } catch (err) {
+      set({
+        isSubmitting: false,
+        error: err instanceof Error ? err.message : "Đăng ký thất bại",
+      });
+      return false;
+    }
+  },
+
+  logout: async () => {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    await useVoiceStore.getState().disconnect();
+    useChatStore.getState().reset();
+    set({ token: null, user: null, isSubmitting: false, error: null });
+  },
+
+  updateProfile: async (payload) => {
+    const token = get().token;
+    if (!token) {
+      throw new Error("Chưa đăng nhập");
+    }
+    const updatedUser = await api.updateProfile(token, payload);
+    set({ user: updatedUser });
+
+    const { activeServerId, loadServerMembers, setCurrentSession } =
+      useChatStore.getState();
+    setCurrentSession(token, {
+      id: updatedUser.id,
+      username: updatedUser.username,
+      display_name: updatedUser.display_name,
+      avatar_url: updatedUser.avatar_url,
+    });
+    if (activeServerId) {
+      void loadServerMembers(token, activeServerId);
+    }
+    return updatedUser;
+  },
+
+  clearError: () => set({ error: null }),
+}));

@@ -1,0 +1,450 @@
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+use crate::{
+    error::{AppError, AppResult},
+    models::{
+        channel::Channel,
+        role::{ChannelPermissionOverwrite, Role},
+        server::ServerMemberResponse,
+    },
+    ws::hub::WsHub,
+};
+
+pub mod perm {
+    pub const ADMINISTRATOR: i64 = 1 << 0;
+    #[allow(dead_code)]
+    pub const MANAGE_SERVER: i64 = 1 << 1;
+    pub const MANAGE_ROLES: i64 = 1 << 2;
+    pub const MANAGE_CHANNELS: i64 = 1 << 3;
+    pub const KICK_MEMBERS: i64 = 1 << 4;
+    pub const BAN_MEMBERS: i64 = 1 << 5;
+    pub const TIMEOUT_MEMBERS: i64 = 1 << 6;
+    pub const MANAGE_MESSAGES: i64 = 1 << 7;
+    pub const VIEW_CHANNEL: i64 = 1 << 8;
+    pub const SEND_MESSAGES: i64 = 1 << 9;
+    pub const ATTACH_FILES: i64 = 1 << 10;
+    pub const CONNECT_VOICE: i64 = 1 << 11;
+    pub const SPEAK_VOICE: i64 = 1 << 12;
+    pub const MUTE_MEMBERS: i64 = 1 << 13;
+    pub const MOVE_MEMBERS: i64 = 1 << 14;
+
+    pub const DEFAULT_EVERYONE: i64 =
+        VIEW_CHANNEL | SEND_MESSAGES | ATTACH_FILES | CONNECT_VOICE | SPEAK_VOICE;
+    pub const ALL: i64 = (1 << 15) - 1;
+}
+
+#[derive(Debug, Clone)]
+pub struct MemberPermContext {
+    #[allow(dead_code)]
+    pub server_id: Uuid,
+    pub user_id: Uuid,
+    pub owner_id: Uuid,
+    pub base_permissions: i64,
+    pub highest_position: i32,
+    pub member_role_ids: Vec<Uuid>,
+    pub default_role_id: Option<Uuid>,
+    pub timeout_until: Option<DateTime<Utc>>,
+    pub server_muted: bool,
+    pub server_deafened: bool,
+}
+
+impl MemberPermContext {
+    pub fn is_owner(&self) -> bool {
+        self.user_id == self.owner_id
+    }
+
+    pub fn is_timed_out(&self) -> bool {
+        self.timeout_until.is_some_and(|until| until > Utc::now())
+    }
+
+    pub fn ensure_not_timed_out(&self) -> AppResult<()> {
+        if self.is_timed_out() {
+            return Err(AppError::Forbidden(
+                "You are currently timed out in this server".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn ensure_base_perm(&self, bit: i64, msg: &str) -> AppResult<()> {
+        if !has_permission(self.base_permissions, bit) {
+            return Err(AppError::Forbidden(msg.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn can_manage_position(&self, position: i32) -> bool {
+        self.is_owner() || self.highest_position > position
+    }
+
+    pub fn can_moderate_target(&self, target: &MemberPermContext) -> AppResult<()> {
+        if self.user_id == target.user_id {
+            return Err(AppError::BadRequest(
+                "You cannot perform this moderation action on yourself".to_string(),
+            ));
+        }
+        if target.is_owner() {
+            return Err(AppError::Forbidden(
+                "You cannot moderate the server owner".to_string(),
+            ));
+        }
+        if !self.is_owner() && self.highest_position <= target.highest_position {
+            return Err(AppError::Forbidden(
+                "Target member has an equal or higher role than you".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ServerMembershipRow {
+    owner_id: Uuid,
+    is_member: bool,
+    timeout_until: Option<DateTime<Utc>>,
+    server_muted: Option<bool>,
+    server_deafened: Option<bool>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct MemberRolePairRow {
+    user_id: Uuid,
+    role_id: Uuid,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct MemberProfileRow {
+    user_id: Uuid,
+    username: String,
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+    role: String,
+    status: String,
+    timeout_until: Option<DateTime<Utc>>,
+    server_muted: bool,
+    server_deafened: bool,
+}
+
+pub fn has_permission(perms: i64, bit: i64) -> bool {
+    (perms & perm::ADMINISTRATOR) != 0 || (perms & bit) == bit
+}
+
+pub fn compute_base_permissions(
+    is_owner: bool,
+    server_roles: &[Role],
+    member_role_ids: &[Uuid],
+) -> i64 {
+    if is_owner {
+        return perm::ALL;
+    }
+
+    let mut perms = server_roles
+        .iter()
+        .find(|r| r.is_default)
+        .map_or(perm::DEFAULT_EVERYONE, |r| r.permissions);
+
+    for role in server_roles {
+        if member_role_ids.contains(&role.id) {
+            perms |= role.permissions;
+        }
+    }
+
+    if (perms & perm::ADMINISTRATOR) != 0 {
+        return perm::ALL;
+    }
+
+    perms
+}
+
+pub fn compute_channel_permissions(
+    is_owner: bool,
+    base_perms: i64,
+    default_role_id: Option<Uuid>,
+    member_role_ids: &[Uuid],
+    overwrites: &[ChannelPermissionOverwrite],
+) -> i64 {
+    if is_owner || (base_perms & perm::ADMINISTRATOR) != 0 {
+        return perm::ALL;
+    }
+
+    let mut perms = base_perms;
+
+    if let Some(everyone_id) = default_role_id {
+        if let Some(ow) = overwrites.iter().find(|o| o.role_id == everyone_id) {
+            perms = (perms & !ow.deny_bits) | ow.allow_bits;
+        }
+    }
+
+    let mut allow_all: i64 = 0;
+    let mut deny_all: i64 = 0;
+    for ow in overwrites {
+        if Some(ow.role_id) != default_role_id && member_role_ids.contains(&ow.role_id) {
+            allow_all |= ow.allow_bits;
+            deny_all |= ow.deny_bits;
+        }
+    }
+
+    perms = (perms & !deny_all) | allow_all;
+    perms
+}
+
+pub fn highest_role_position(server_roles: &[Role], member_role_ids: &[Uuid]) -> i32 {
+    server_roles
+        .iter()
+        .filter(|r| member_role_ids.contains(&r.id))
+        .map(|r| r.position)
+        .max()
+        .unwrap_or(0)
+}
+
+pub fn highest_role_color(server_roles: &[Role], member_role_ids: &[Uuid]) -> Option<String> {
+    server_roles
+        .iter()
+        .filter(|r| member_role_ids.contains(&r.id))
+        .filter_map(|r| {
+            let trimmed = r.color.as_deref()?.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some((r.position, trimmed.to_string()))
+            }
+        })
+        .max_by_key(|(pos, _)| *pos)
+        .map(|(_, color)| color)
+}
+
+pub async fn load_member_perm_context(
+    pool: &PgPool,
+    server_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<MemberPermContext> {
+    let membership_fut = sqlx::query_as::<_, ServerMembershipRow>(
+        r#"
+        SELECT
+            s.owner_id,
+            (sm.user_id IS NOT NULL) AS is_member,
+            sm.timeout_until,
+            sm.server_muted,
+            sm.server_deafened
+        FROM servers s
+        LEFT JOIN server_members sm
+            ON sm.server_id = s.id AND sm.user_id = $2
+        WHERE s.id = $1
+        "#,
+    )
+    .bind(server_id)
+    .bind(user_id)
+    .fetch_optional(pool);
+
+    let roles_fut = sqlx::query_as::<_, Role>(
+        r#"
+        SELECT id, server_id, name, color, permissions, position, is_default, created_at
+        FROM roles
+        WHERE server_id = $1
+        ORDER BY position ASC, created_at ASC
+        "#,
+    )
+    .bind(server_id)
+    .fetch_all(pool);
+
+    let member_roles_fut = sqlx::query_scalar::<_, Uuid>(
+        "SELECT role_id FROM member_roles WHERE server_id = $1 AND user_id = $2",
+    )
+    .bind(server_id)
+    .bind(user_id)
+    .fetch_all(pool);
+
+    let (membership_opt, server_roles, member_role_ids) =
+        tokio::try_join!(membership_fut, roles_fut, member_roles_fut)?;
+
+    let membership =
+        membership_opt.ok_or_else(|| AppError::NotFound("Server not found".to_string()))?;
+
+    if !membership.is_member {
+        return Err(AppError::Forbidden(
+            "You are not a member of this server".to_string(),
+        ));
+    }
+
+    let is_owner = membership.owner_id == user_id;
+    let default_role_id = server_roles.iter().find(|r| r.is_default).map(|r| r.id);
+    let base_permissions = compute_base_permissions(is_owner, &server_roles, &member_role_ids);
+    let highest_position = highest_role_position(&server_roles, &member_role_ids);
+
+    Ok(MemberPermContext {
+        server_id,
+        user_id,
+        owner_id: membership.owner_id,
+        base_permissions,
+        highest_position,
+        member_role_ids,
+        default_role_id,
+        timeout_until: membership.timeout_until,
+        server_muted: membership.server_muted.unwrap_or(false),
+        server_deafened: membership.server_deafened.unwrap_or(false),
+    })
+}
+
+pub async fn load_channel_perm_context(
+    pool: &PgPool,
+    channel_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<(Channel, MemberPermContext, i64)> {
+    let channel_fut = sqlx::query_as::<_, Channel>(
+        r#"
+        SELECT id, server_id, name, kind, position, created_at, updated_at
+        FROM channels
+        WHERE id = $1
+        "#,
+    )
+    .bind(channel_id)
+    .fetch_optional(pool);
+
+    let overwrites_fut = sqlx::query_as::<_, ChannelPermissionOverwrite>(
+        r#"
+        SELECT channel_id, role_id, allow_bits, deny_bits
+        FROM channel_permission_overwrites
+        WHERE channel_id = $1
+        "#,
+    )
+    .bind(channel_id)
+    .fetch_all(pool);
+
+    let (channel_opt, overwrites) = tokio::try_join!(channel_fut, overwrites_fut)?;
+    let channel =
+        channel_opt.ok_or_else(|| AppError::NotFound("Channel not found".to_string()))?;
+
+    let ctx = load_member_perm_context(pool, channel.server_id, user_id).await?;
+    let channel_perms = compute_channel_permissions(
+        ctx.is_owner(),
+        ctx.base_permissions,
+        ctx.default_role_id,
+        &ctx.member_role_ids,
+        &overwrites,
+    );
+
+    Ok((channel, ctx, channel_perms))
+}
+
+pub async fn fetch_member_role_colors(
+    pool: &PgPool,
+    server_id: Uuid,
+    user_ids: &[Uuid],
+) -> AppResult<HashMap<Uuid, String>> {
+    if user_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let roles_fut = sqlx::query_as::<_, Role>(
+        r#"
+        SELECT id, server_id, name, color, permissions, position, is_default, created_at
+        FROM roles
+        WHERE server_id = $1
+        "#,
+    )
+    .bind(server_id)
+    .fetch_all(pool);
+
+    let pairs_fut = sqlx::query_as::<_, MemberRolePairRow>(
+        r#"
+        SELECT user_id, role_id
+        FROM member_roles
+        WHERE server_id = $1 AND user_id = ANY($2)
+        "#,
+    )
+    .bind(server_id)
+    .bind(user_ids)
+    .fetch_all(pool);
+
+    let (server_roles, pairs) = tokio::try_join!(roles_fut, pairs_fut)?;
+
+    let mut by_user: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for pair in pairs {
+        by_user.entry(pair.user_id).or_default().push(pair.role_id);
+    }
+
+    let mut colors = HashMap::new();
+    for (uid, role_ids) in by_user {
+        if let Some(color) = highest_role_color(&server_roles, &role_ids) {
+            colors.insert(uid, color);
+        }
+    }
+
+    Ok(colors)
+}
+
+pub async fn build_member_response(
+    pool: &PgPool,
+    ws_hub: &WsHub,
+    server_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<ServerMemberResponse> {
+    let profile_fut = sqlx::query_as::<_, MemberProfileRow>(
+        r#"
+        SELECT
+            u.id AS user_id,
+            u.username,
+            u.display_name,
+            u.avatar_url,
+            sm.role,
+            u.status,
+            sm.timeout_until,
+            sm.server_muted,
+            sm.server_deafened
+        FROM server_members sm
+        INNER JOIN users u ON u.id = sm.user_id
+        WHERE sm.server_id = $1 AND sm.user_id = $2
+        "#,
+    )
+    .bind(server_id)
+    .bind(user_id)
+    .fetch_optional(pool);
+
+    let roles_fut = sqlx::query_as::<_, Role>(
+        r#"
+        SELECT id, server_id, name, color, permissions, position, is_default, created_at
+        FROM roles
+        WHERE server_id = $1
+        ORDER BY position ASC, created_at ASC
+        "#,
+    )
+    .bind(server_id)
+    .fetch_all(pool);
+
+    let role_ids_fut = sqlx::query_scalar::<_, Uuid>(
+        "SELECT role_id FROM member_roles WHERE server_id = $1 AND user_id = $2",
+    )
+    .bind(server_id)
+    .bind(user_id)
+    .fetch_all(pool);
+
+    let (profile_opt, server_roles, role_ids) =
+        tokio::try_join!(profile_fut, roles_fut, role_ids_fut)?;
+
+    let row = profile_opt
+        .ok_or_else(|| AppError::NotFound("Member not found in server".to_string()))?;
+
+    let role_color = highest_role_color(&server_roles, &role_ids);
+    let status = if ws_hub.is_user_online(row.user_id) && row.status != "offline" {
+        row.status
+    } else {
+        "offline".to_string()
+    };
+
+    Ok(ServerMemberResponse {
+        user_id: row.user_id,
+        username: row.username,
+        display_name: row.display_name,
+        avatar_url: row.avatar_url,
+        role: row.role,
+        status,
+        role_ids,
+        role_color,
+        timeout_until: row.timeout_until,
+        server_muted: row.server_muted,
+        server_deafened: row.server_deafened,
+    })
+}

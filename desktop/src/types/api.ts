@@ -1,0 +1,340 @@
+export type UserStatus = "online" | "idle" | "dnd" | "offline";
+
+export interface User {
+  id: string;
+  username: string;
+  email: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  status: UserStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: User;
+}
+
+export type ChannelKind = "text" | "voice";
+
+export interface Channel {
+  id: string;
+  server_id: string;
+  name: string;
+  kind: ChannelKind;
+  position: number;
+  created_at: string;
+  updated_at: string;
+  unread_count: number;
+  muted: boolean;
+  my_permissions: number;
+}
+
+export interface ChannelReadStateResponse {
+  channel_id: string;
+  last_read_at: string;
+  muted: boolean;
+}
+
+export interface ServerWithChannels {
+  id: string;
+  name: string;
+  icon_url: string | null;
+  owner_id: string;
+  created_at: string;
+  updated_at: string;
+  my_permissions: number;
+  channels: Channel[];
+}
+
+export interface ServerMember {
+  user_id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  role: string;
+  status: string;
+  role_ids: string[];
+  role_color: string | null;
+  timeout_until: string | null;
+  server_muted: boolean;
+  server_deafened: boolean;
+}
+
+export interface Role {
+  id: string;
+  server_id: string;
+  name: string;
+  color: string | null;
+  permissions: number;
+  position: number;
+  is_default: boolean;
+  created_at: string;
+}
+
+export interface ChannelPermissionOverwrite {
+  channel_id: string;
+  role_id: string;
+  allow_bits: number;
+  deny_bits: number;
+}
+
+export interface ServerBan {
+  server_id: string;
+  user_id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  banned_by: string | null;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface Invite {
+  code: string;
+  server_id: string;
+  creator_id: string;
+  max_uses: number | null;
+  uses: number;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface MessageAuthor {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  role_color: string | null;
+}
+
+export interface MessageReplyPreview {
+  id: string;
+  author_display_name: string;
+  content: string;
+}
+
+export interface MessageReactionSummary {
+  emoji: string;
+  count: number;
+  me_reacted: boolean;
+  user_ids: string[];
+}
+
+export interface Attachment {
+  id: string;
+  message_id: string | null;
+  uploader_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  url: string;
+  created_at: string;
+}
+
+export interface Message {
+  id: string;
+  channel_id: string;
+  author_id: string;
+  content: string;
+  edited_at: string | null;
+  created_at: string;
+  author: MessageAuthor;
+  reply_to: MessageReplyPreview | null;
+  is_pinned: boolean;
+  pinned_at: string | null;
+  pinned_by: string | null;
+  reactions: MessageReactionSummary[];
+  attachments: Attachment[];
+  optimistic?: boolean;
+}
+
+export interface VoiceTokenResponse {
+  token: string;
+  url: string;
+}
+
+export interface VoicePresenceState {
+  server_id: string;
+  channel_id: string;
+  user_id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  muted: boolean;
+  deafened: boolean;
+}
+
+export type ClientWsEvent =
+  | {
+      type: "send_message";
+      channel_id: string;
+      content: string;
+      reply_to_id?: string | null;
+      attachment_ids?: string[];
+    }
+  | {
+      type: "edit_message";
+      message_id: string;
+      content: string;
+    }
+  | {
+      type: "delete_message";
+      message_id: string;
+    }
+  | {
+      type: "typing";
+      channel_id: string;
+    }
+  | {
+      type: "toggle_reaction";
+      channel_id: string;
+      message_id: string;
+      emoji: string;
+    }
+  | {
+      type: "voice_join";
+      channel_id: string;
+      muted: boolean;
+      deafened: boolean;
+    }
+  | {
+      type: "voice_leave";
+    }
+  | {
+      type: "voice_state_change";
+      muted: boolean;
+      deafened: boolean;
+    };
+
+export type ServerWsEvent =
+  | {
+      type: "ready";
+      user_id: string;
+      username: string;
+    }
+  | {
+      type: "voice_states_sync";
+      states: VoicePresenceState[];
+    }
+  | {
+      type: "voice_state_update";
+      server_id: string;
+      channel_id: string | null;
+      user_id: string;
+      state: VoicePresenceState | null;
+    }
+  | {
+      type: "message_created";
+      server_id: string;
+      message: Message;
+    }
+  | {
+      type: "message_updated";
+      server_id: string;
+      message: Message;
+    }
+  | {
+      type: "message_deleted";
+      server_id: string;
+      channel_id: string;
+      message_id: string;
+    }
+  | {
+      type: "message_pin_update";
+      server_id: string;
+      channel_id: string;
+      message_id: string;
+      is_pinned: boolean;
+      pinned_at: string | null;
+      pinned_by: string | null;
+      message: Message | null;
+    }
+  | {
+      type: "reaction_update";
+      server_id: string;
+      channel_id: string;
+      message_id: string;
+      reactions: MessageReactionSummary[];
+    }
+  | {
+      type: "typing";
+      server_id: string;
+      channel_id: string;
+      user_id: string;
+      username: string;
+    }
+  | {
+      type: "member_removed";
+      server_id: string;
+      user_id: string;
+      action: string;
+      reason: string | null;
+    }
+  | {
+      type: "member_updated";
+      server_id: string;
+      user_id: string;
+      role_ids: string[];
+      role_color: string | null;
+      timeout_until: string | null;
+      server_muted: boolean;
+      server_deafened: boolean;
+    }
+  | {
+      type: "voice_moderation_action";
+      server_id: string;
+      user_id: string;
+      server_muted: boolean;
+      server_deafened: boolean;
+      move_to_channel_id: string | null;
+    }
+  | {
+      type: "channel_created";
+      server_id: string;
+      channel: Channel;
+    }
+  | {
+      type: "channel_permissions_updated";
+      server_id: string;
+      channel_id: string;
+    }
+  | {
+      type: "roles_updated";
+      server_id: string;
+    }
+  | {
+      type: "member_roles_updated";
+      server_id: string;
+      user_id: string;
+      role_ids: string[];
+      role_color: string | null;
+    }
+  | {
+      type: "member_joined";
+      server_id: string;
+      member: ServerMember;
+    }
+  | {
+      type: "user_profile_updated";
+      user_id: string;
+      display_name: string | null;
+      avatar_url: string | null;
+      status: string;
+    }
+  | {
+      type: "error";
+      message: string;
+    };
+
+export type MicMode = "voice_activity" | "push_to_talk";
+
+export interface VoiceParticipantState {
+  identity: string;
+  name: string;
+  isLocal: boolean;
+  isSpeaking: boolean;
+  isMuted: boolean;
+  volume: number;
+}

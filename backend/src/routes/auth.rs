@@ -1,0 +1,164 @@
+use axum::{extract::State, http::StatusCode, Json};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    auth::{extractor::AuthUser, jwt, password},
+    error::{AppError, AppResult},
+    models::user::{User, UserResponse},
+    state::AppState,
+};
+
+#[derive(Debug, Deserialize)]
+pub struct RegisterRequest {
+    pub username: String,
+    pub email: String,
+    pub password: String,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuthResponse {
+    pub token: String,
+    pub user: UserResponse,
+}
+
+pub async fn register(
+    State(state): State<AppState>,
+    Json(payload): Json<RegisterRequest>,
+) -> AppResult<(StatusCode, Json<AuthResponse>)> {
+    let username = payload.username.trim().to_string();
+    let email = payload.email.trim().to_lowercase();
+    let display_name = payload
+        .display_name
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+
+    if username.len() < 3 || username.len() > 32 {
+        return Err(AppError::BadRequest(
+            "Username must be between 3 and 32 characters".to_string(),
+        ));
+    }
+
+    if email.len() > 255 || !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
+        return Err(AppError::BadRequest("Invalid email address".to_string()));
+    }
+
+    if payload.password.len() < 8 {
+        return Err(AppError::BadRequest(
+            "Password must be at least 8 characters".to_string(),
+        ));
+    }
+
+    let existing_id = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM users WHERE email = $1 OR username = $2 LIMIT 1",
+    )
+    .bind(&email)
+    .bind(&username)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    if existing_id.is_some() {
+        return Err(AppError::Conflict(
+            "Username or email is already registered".to_string(),
+        ));
+    }
+
+    let password_hash = password::hash_password(payload.password).await?;
+
+    let user = sqlx::query_as::<_, User>(
+        r#"
+        INSERT INTO users (username, email, password_hash, display_name)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, username, email, password_hash, display_name, avatar_url, status, created_at, updated_at
+        "#,
+    )
+    .bind(&username)
+    .bind(&email)
+    .bind(&password_hash)
+    .bind(&display_name)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let token = jwt::create_token(
+        user.id,
+        &user.username,
+        &state.config.jwt_secret,
+        state.config.jwt_expiration_hours,
+    )?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(AuthResponse {
+            token,
+            user: user.into(),
+        }),
+    ))
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    Json(payload): Json<LoginRequest>,
+) -> AppResult<Json<AuthResponse>> {
+    let email = payload.email.trim().to_lowercase();
+    if email.is_empty() || payload.password.is_empty() {
+        return Err(AppError::BadRequest(
+            "Email and password are required".to_string(),
+        ));
+    }
+
+    let user = sqlx::query_as::<_, User>(
+        r#"
+        SELECT id, username, email, password_hash, display_name, avatar_url, status, created_at, updated_at
+        FROM users
+        WHERE email = $1
+        "#,
+    )
+    .bind(&email)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::Unauthorized("Invalid email or password".to_string()))?;
+
+    let is_valid = password::verify_password(payload.password, user.password_hash.clone()).await?;
+    if !is_valid {
+        return Err(AppError::Unauthorized(
+            "Invalid email or password".to_string(),
+        ));
+    }
+
+    let token = jwt::create_token(
+        user.id,
+        &user.username,
+        &state.config.jwt_secret,
+        state.config.jwt_expiration_hours,
+    )?;
+
+    Ok(Json(AuthResponse {
+        token,
+        user: user.into(),
+    }))
+}
+
+pub async fn me(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+) -> AppResult<Json<UserResponse>> {
+    let user = sqlx::query_as::<_, User>(
+        r#"
+        SELECT id, username, email, password_hash, display_name, avatar_url, status, created_at, updated_at
+        FROM users
+        WHERE id = $1
+        "#,
+    )
+    .bind(auth_user.user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+
+    Ok(Json(user.into()))
+}

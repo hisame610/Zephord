@@ -1,0 +1,53 @@
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct Channel {
+    pub id: Uuid,
+    pub server_id: Uuid,
+    pub name: String,
+    pub kind: String,
+    pub position: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct ChannelWithMeta {
+    pub id: Uuid,
+    pub server_id: Uuid,
+    pub name: String,
+    pub kind: String,
+    pub position: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub unread_count: i64,
+    pub muted: bool,
+    #[sqlx(default)]
+    pub my_permissions: i64,
+}
+
+impl From<Channel> for ChannelWithMeta {
+    fn from(channel: Channel) -> Self {
+        Self {
+            id: channel.id,
+            server_id: channel.server_id,
+            name: channel.name,
+            kind: channel.kind,
+            position: channel.position,
+            created_at: channel.created_at,
+            updated_at: channel.updated_at,
+            unread_count: 0,
+            muted: false,
+            my_permissions: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct ChannelReadStateResponse {
+    pub channel_id: Uuid,
+    pub last_read_at: DateTime<Utc>,
+    pub muted: bool,
+}

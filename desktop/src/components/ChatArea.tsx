@@ -1,0 +1,375 @@
+import { DragEvent, useCallback, useEffect, useRef, useState } from "react";
+import { Hash, Loader2, Pin, Upload, Users } from "lucide-react";
+import { hasPermission, PERM } from "../lib/permissions";
+import { useAuthStore } from "../stores/authStore";
+import { useChatStore } from "../stores/chatStore";
+import type { Message, ServerMember } from "../types/api";
+import { MembersSidebar } from "./MembersSidebar";
+import { MessageInput, type MessageInputHandle } from "./MessageInput";
+import { MessageItem } from "./MessageItem";
+import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
+
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_MEMBERS: ServerMember[] = [];
+
+export function ChatArea() {
+  const token = useAuthStore((s) => s.token);
+  const currentUserId = useAuthStore((s) => s.user?.id ?? null);
+  const currentUsername = useAuthStore((s) => s.user?.username ?? null);
+  const currentDisplayName = useAuthStore(
+    (s) => s.user?.display_name ?? null,
+  );
+  const currentAvatarUrl = useAuthStore((s) => s.user?.avatar_url ?? null);
+
+  const activeServerId = useChatStore((s) => s.activeServerId);
+  const activeChannelId = useChatStore((s) => s.activeChannelId);
+  const activeServer = useChatStore((s) =>
+    s.activeServerId
+      ? (s.servers.find((srv) => srv.id === s.activeServerId) ?? null)
+      : null,
+  );
+  const activeChannel =
+    activeServer?.channels.find((c) => c.id === activeChannelId) ?? null;
+
+  const messages = useChatStore((s) =>
+    s.activeChannelId
+      ? (s.messagesByChannel[s.activeChannelId] ?? EMPTY_MESSAGES)
+      : EMPTY_MESSAGES,
+  );
+  const hasMore = useChatStore((s) =>
+    s.activeChannelId ? Boolean(s.hasMoreByChannel[s.activeChannelId]) : false,
+  );
+  const isLoadingMessages = useChatStore(
+    (s) =>
+      Boolean(s.activeChannelId) &&
+      s.loadingMessagesChannelId === s.activeChannelId,
+  );
+  const wsStatus = useChatStore((s) => s.wsStatus);
+  const wsError = useChatStore((s) => s.wsError);
+
+  const loadOlderMessages = useChatStore((s) => s.loadOlderMessages);
+  const loadServerMembers = useChatStore((s) => s.loadServerMembers);
+  const clearWsError = useChatStore((s) => s.clearWsError);
+  const activeMembers = useChatStore((s) =>
+    s.activeServerId
+      ? (s.membersByServer[s.activeServerId] ?? EMPTY_MEMBERS)
+      : EMPTY_MEMBERS,
+  );
+
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [showPins, setShowPins] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<
+    string | null
+  >(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const prevLastMessageIdRef = useRef<string | null>(null);
+  const messageInputRef = useRef<MessageInputHandle | null>(null);
+  const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const highlightTimerRef = useRef<number | null>(null);
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    setReplyTo(null);
+    setShowPins(false);
+    setUploadError(null);
+    prevLastMessageIdRef.current = null;
+  }, [activeChannelId]);
+
+  useEffect(() => {
+    const lastId = messages[messages.length - 1]?.id ?? null;
+    if (lastId && lastId !== prevLastMessageIdRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+    prevLastMessageIdRef.current = lastId;
+  }, [messages]);
+
+  const registerRef = useCallback(
+    (id: string, el: HTMLDivElement | null) => {
+      if (el) {
+        messageRefs.current.set(id, el);
+      } else {
+        messageRefs.current.delete(id);
+      }
+    },
+    [],
+  );
+
+  const scrollToMessage = useCallback((messageId: string) => {
+    const el = messageRefs.current.get(messageId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedMessageId(messageId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMessageId(null);
+    }, 1800);
+  }, []);
+
+  const handleReply = useCallback((msg: Message) => {
+    setReplyTo(msg);
+    requestAnimationFrame(() => messageInputRef.current?.focus());
+  }, []);
+
+  const handleCancelReply = useCallback(() => {
+    setReplyTo(null);
+  }, []);
+
+  const handleDragEnter = (e: DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragging(true);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragging(false);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragging(false);
+    if (activeChannelId && e.dataTransfer.files.length > 0) {
+      messageInputRef.current?.addFiles(e.dataTransfer.files);
+    }
+  };
+
+  const isServerOwner = Boolean(
+    currentUserId && activeServer?.owner_id === currentUserId,
+  );
+  const canManageMessages = Boolean(
+    activeChannel &&
+      (isServerOwner ||
+        hasPermission(activeChannel.my_permissions, PERM.MANAGE_MESSAGES)),
+  );
+  const canSendMessages = Boolean(
+    activeChannel &&
+      (isServerOwner ||
+        hasPermission(activeChannel.my_permissions, PERM.SEND_MESSAGES)),
+  );
+  const canAttachFiles = Boolean(
+    activeChannel &&
+      (isServerOwner ||
+        hasPermission(activeChannel.my_permissions, PERM.ATTACH_FILES)),
+  );
+  const myMember = currentUserId
+    ? activeMembers.find((m) => m.user_id === currentUserId)
+    : undefined;
+
+  return (
+    <main
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="relative flex h-full min-w-0 flex-1 flex-col bg-[#313338]"
+    >
+      {/* Drag & Drop Overlay (solid translucent surface, no backdrop-blur) */}
+      {isDragging && activeChannel && (
+        <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-[#1e1f22]/85">
+          <div className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-[#5865f2] bg-[#2b2d31] px-8 py-6 text-center shadow-2xl">
+            <Upload className="h-8 w-8 text-[#5865f2]" />
+            <div className="text-sm font-bold text-white">
+              Thả tệp để đính kèm vào #{activeChannel.name}
+            </div>
+            <div className="text-xs text-[#949ba4]">
+              Hỗ trợ ảnh, video, âm thanh và tài liệu (tối đa 15MB/tệp)
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Header */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#1e1f22] px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <Hash className="h-5 w-5 shrink-0 text-[#80848e]" />
+          <h2 className="truncate text-sm font-bold text-white">
+            {activeChannel ? activeChannel.name : "Chọn một kênh chat"}
+          </h2>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs">
+          {activeChannel && (
+            <>
+              <button
+                type="button"
+                title="Tin nhắn đã ghim"
+                onClick={() => setShowPins((prev) => !prev)}
+                className={`rounded p-1.5 transition hover:bg-[#383a40] ${
+                  showPins ? "bg-[#383a40] text-white" : "text-[#b5bac1]"
+                }`}
+              >
+                <Pin className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                title="Danh sách thành viên"
+                onClick={() => {
+                  const next = !showMembers;
+                  setShowMembers(next);
+                  if (next && token && activeServerId) {
+                    void loadServerMembers(token, activeServerId);
+                  }
+                }}
+                className={`rounded p-1.5 transition hover:bg-[#383a40] ${
+                  showMembers ? "bg-[#383a40] text-white" : "text-[#b5bac1]"
+                }`}
+              >
+                <Users className="h-4 w-4" />
+              </button>
+            </>
+          )}
+
+          <div className="ml-1 flex items-center gap-2">
+            <span
+              className={`inline-block h-2 w-2 rounded-full ${
+                wsStatus === "connected"
+                  ? "bg-[#23a55a]"
+                  : wsStatus === "connecting"
+                    ? "bg-amber-400"
+                    : "bg-rose-500"
+              }`}
+            />
+            <span className="text-[#949ba4]">
+              {wsStatus === "connected"
+                ? "Trực tuyến"
+                : wsStatus === "connecting"
+                  ? "Đang kết nối..."
+                  : "Mất kết nối"}
+            </span>
+          </div>
+        </div>
+      </header>
+
+      {showPins && activeChannelId && (
+        <PinnedMessagesPopover
+          channelId={activeChannelId}
+          onClose={() => setShowPins(false)}
+          onJumpToMessage={scrollToMessage}
+        />
+      )}
+
+      {(wsError || uploadError) && (
+        <div className="flex items-center justify-between border-b border-rose-500/30 bg-rose-500/15 px-4 py-2 text-xs text-rose-300">
+          <span>{uploadError ?? wsError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setUploadError(null);
+              clearWsError();
+            }}
+            className="font-semibold hover:text-white"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
+
+      {!activeChannel ? (
+        <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-[#949ba4]">
+          Hãy chọn hoặc tạo một Server và kênh văn bản để bắt đầu trò chuyện.
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          <div className="flex min-w-0 flex-1 flex-col">
+            {/* Message List */}
+            <div className="flex-1 overflow-y-auto px-4 py-4">
+              {hasMore && (
+                <div className="mb-4 flex justify-center">
+                  <button
+                    type="button"
+                    disabled={isLoadingMessages}
+                    onClick={() => {
+                      if (token && activeChannelId) {
+                        void loadOlderMessages(token, activeChannelId);
+                      }
+                    }}
+                    className="rounded-md bg-[#2b2d31] px-3 py-1.5 text-xs font-medium text-[#b5bac1] hover:bg-[#383a40] hover:text-white disabled:opacity-50"
+                  >
+                    {isLoadingMessages ? "Đang tải..." : "Tải tin nhắn cũ hơn"}
+                  </button>
+                </div>
+              )}
+
+              {isLoadingMessages && messages.length === 0 ? (
+                <div className="flex h-full items-center justify-center text-[#949ba4]">
+                  <Loader2 className="h-6 w-6 animate-spin" />
+                </div>
+              ) : messages.length === 0 ? (
+                <div className="py-10 text-center text-sm text-[#949ba4]">
+                  Chưa có tin nhắn nào trong{" "}
+                  <span className="font-semibold text-white">
+                    #{activeChannel.name}
+                  </span>
+                  . Hãy gửi lời chào đầu tiên!
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {messages.map((msg) => (
+                    <MessageItem
+                      key={msg.id}
+                      message={msg}
+                      channelId={activeChannel.id}
+                      token={token}
+                      currentUserId={currentUserId}
+                      currentUsername={currentUsername}
+                      currentDisplayName={currentDisplayName}
+                      currentAvatarUrl={currentAvatarUrl}
+                      canManageMessages={canManageMessages}
+                      isHighlighted={highlightedMessageId === msg.id}
+                      onReply={handleReply}
+                      onJumpToMessage={scrollToMessage}
+                      registerRef={registerRef}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div ref={messagesEndRef} />
+            </div>
+
+            <MessageInput
+              ref={messageInputRef}
+              channelId={activeChannel.id}
+              channelName={activeChannel.name}
+              serverId={activeServerId}
+              token={token}
+              currentUserId={currentUserId}
+              canSendMessages={canSendMessages}
+              canAttachFiles={canAttachFiles}
+              timeoutUntil={myMember?.timeout_until ?? null}
+              replyTo={replyTo}
+              onCancelReply={handleCancelReply}
+              onUploadError={setUploadError}
+            />
+          </div>
+
+          {showMembers && activeServerId && activeServer && (
+            <MembersSidebar
+              serverId={activeServerId}
+              ownerId={activeServer.owner_id}
+            />
+          )}
+        </div>
+      )}
+    </main>
+  );
+}
