@@ -230,6 +230,39 @@ function playFromDecodedBuffer(
   source.start(0);
 }
 
+export async function setSoundboardOutputDevice(
+  deviceId: string,
+): Promise<void> {
+  const targetSink = deviceId || "default";
+  lastCtxSinkId = deviceId || "";
+
+  if (audioCtx && audioCtx.state !== "closed") {
+    const sinkCtx = audioCtx as AudioContext & {
+      setSinkId?: (id: string) => Promise<void>;
+    };
+    if (typeof sinkCtx.setSinkId === "function") {
+      try {
+        await sinkCtx.setSinkId(targetSink);
+      } catch {
+        // Ignore unsupported audio output sink
+      }
+    }
+  }
+
+  for (const audio of activeSoundboardPlayers) {
+    const sinkAudio = audio as HTMLAudioElement & {
+      setSinkId?: (id: string) => Promise<void>;
+    };
+    if (typeof sinkAudio.setSinkId === "function") {
+      try {
+        await sinkAudio.setSinkId(targetSink);
+      } catch {
+        // Ignore unsupported HTMLAudioElement sink
+      }
+    }
+  }
+}
+
 export function playSoundboardAudio(
   audioUrl: string,
   volumePercent: number,

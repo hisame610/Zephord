@@ -24,7 +24,11 @@ import {
 } from "../lib/audioPipeline";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { hasPermission, PERM } from "../lib/permissions";
-import { playPttBeep, playVoiceCue } from "../lib/sound";
+import {
+  playPttBeep,
+  playVoiceCue,
+  setSoundboardOutputDevice,
+} from "../lib/sound";
 import {
   hideScreenShareBar,
   isTauriRuntime,
@@ -807,6 +811,8 @@ interface VoiceState {
   applyAudioDeviceChanges: () => Promise<void>;
   applyVideoDeviceChange: () => Promise<void>;
   applyMicProcessingSettings: () => Promise<void>;
+  applyMicGainLive: () => void;
+  applyMasterOutputVolumeLive: () => void;
   prewarmLiveKit: (url: string | null | undefined) => void;
   syncVoicePresenceToWs: () => void;
   streamNotice: string | null;
@@ -2357,28 +2363,46 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const settings = useSettingsStore.getState();
       remoteAudioController.setMasterVolume(settings.masterOutputVolume);
       await remoteAudioController.setOutputDevice(settings.audioOutputId);
+      void setSoundboardOutputDevice(settings.audioOutputId);
       if (!activeRoom) return;
 
       try {
-        if (settings.audioInputId) {
-          await activeRoom.switchActiveDevice(
-            "audioinput",
-            settings.audioInputId,
-          );
-        }
-        if (settings.audioOutputId) {
-          await activeRoom.switchActiveDevice(
-            "audiooutput",
-            settings.audioOutputId,
-          );
-        }
+        await activeRoom.switchActiveDevice(
+          "audioinput",
+          settings.audioInputId || "default",
+        );
+      } catch (err) {
+        console.warn("Failed to switch active audio input device:", err);
+      }
+
+      try {
+        await activeRoom.switchActiveDevice(
+          "audiooutput",
+          settings.audioOutputId || "default",
+        );
+      } catch (err) {
+        console.warn("Failed to switch active audio output device:", err);
+      }
+
+      try {
         await attachMicProcessorIfPresent(
           activeRoom,
           shouldSuspendMicProcessor(get()),
         );
       } catch (err) {
-        console.warn("Failed to switch active audio device:", err);
+        console.warn("Failed to re-attach mic processor after device change:", err);
       }
+    },
+
+    applyMicGainLive: () => {
+      if (!isMobileBrowser()) {
+        ensureMicProcessorConfig();
+      }
+    },
+
+    applyMasterOutputVolumeLive: () => {
+      const settings = useSettingsStore.getState();
+      remoteAudioController.setMasterVolume(settings.masterOutputVolume);
     },
 
     applyVideoDeviceChange: async () => {

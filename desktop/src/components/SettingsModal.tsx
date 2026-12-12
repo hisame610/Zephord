@@ -48,8 +48,11 @@ import { useVoiceStore } from "../stores/voiceStore";
 import type { CameraQuality, UserStatus } from "../types/api";
 import { Avatar } from "./Avatar";
 
+export type UserSettingsTab = "profile" | "voice" | "gaming" | "theme";
+
 interface SettingsModalProps {
   isOpen: boolean;
+  initialTab?: UserSettingsTab;
   onClose: () => void;
 }
 
@@ -68,10 +71,13 @@ const STATUS_OPTIONS: {
   { value: "offline", label: "Ẩn trạng thái", dotClass: "bg-[#80848e]" },
 ];
 
-type SettingsTab = "profile" | "voice" | "gaming" | "theme";
 type ShortcutTarget = "ptt" | "mute" | "deafen" | null;
 
-export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
+export function SettingsModal({
+  isOpen,
+  initialTab = "profile",
+  onClose,
+}: SettingsModalProps) {
   const token = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
   const updateProfile = useAuthStore((s) => s.updateProfile);
@@ -123,6 +129,10 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const applyMicProcessingSettings = useVoiceStore(
     (s) => s.applyMicProcessingSettings,
   );
+  const applyMicGainLive = useVoiceStore((s) => s.applyMicGainLive);
+  const applyMasterOutputVolumeLive = useVoiceStore(
+    (s) => s.applyMasterOutputVolumeLive,
+  );
 
   const currentVersion = useUpdaterStore((s) => s.currentVersion);
   const updaterStatus = useUpdaterStore((s) => s.status);
@@ -132,7 +142,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const installUpdate = useUpdaterStore((s) => s.installUpdate);
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>("profile");
+  const [activeTab, setActiveTab] = useState<UserSettingsTab>(initialTab);
   const [themeBgError, setThemeBgError] = useState<string | null>(null);
   const [wallpaperBusy, setWallpaperBusy] = useState(false);
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
@@ -197,6 +207,12 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       setRefreshingDevices(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
 
   useEffect(() => {
     if (isOpen && user) {
@@ -512,7 +528,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     : customBackgroundUrl.trim() || null;
 
   const navItems: {
-    id: SettingsTab;
+    id: UserSettingsTab;
     label: string;
     icon: typeof UserIcon;
   }[] = [
@@ -860,7 +876,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                           value={micGain}
                           onChange={(e) => {
                             updateSettings({ micGain: Number(e.target.value) });
-                            void applyMicProcessingSettings();
+                            applyMicGainLive();
                           }}
                           className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
                         />
@@ -888,7 +904,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                             updateSettings({
                               masterOutputVolume: Number(e.target.value),
                             });
-                            void applyMicProcessingSettings();
+                            applyMasterOutputVolumeLive();
                           }}
                           className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
                         />

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Gamepad2,
   HeadphoneOff,
@@ -11,11 +12,16 @@ import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
+import {
+  AudioQuickMenu,
+  type AudioQuickMenuMode,
+} from "./AudioQuickMenu";
 import { Avatar } from "./Avatar";
+import type { UserSettingsTab } from "./SettingsModal";
 
 interface ServerSidebarProps {
   onOpenServerModal: () => void;
-  onOpenUserSettings: () => void;
+  onOpenUserSettings: (initialTab?: UserSettingsTab) => void;
 }
 
 function getInitials(name: string): string {
@@ -54,6 +60,28 @@ export function ServerSidebar({
   const effectiveDeafened = isDeafened || serverDeafened;
   const micLockedByServer = serverMuted || serverDeafened || !canSpeak;
   const displayName = user?.display_name || user?.username || "Zephord";
+
+  const [quickMenu, setQuickMenu] = useState<{
+    mode: AudioQuickMenuMode;
+    anchorRect: DOMRect;
+  } | null>(null);
+
+  const micBaseTitle =
+    serverMuted || serverDeafened
+      ? "Bị quản trị viên tắt mic"
+      : !canSpeak
+        ? "Bạn không có quyền nói trong phòng thoại này"
+        : inputMode === "push_to_talk"
+          ? `Nhấn để nói (${formatKeyCode(pttKey)})`
+          : effectiveMuted
+            ? "Bật Micro"
+            : "Tắt Micro";
+
+  const headphoneBaseTitle = serverDeafened
+    ? "Bị quản trị viên tắt loa"
+    : effectiveDeafened
+      ? "Bật lại âm thanh"
+      : "Tắt toàn bộ âm thanh";
 
   return (
     <aside className="flex h-full w-[72px] shrink-0 flex-col items-center justify-between border-r border-[#1e1f22] bg-[#1e1f22] py-3">
@@ -128,18 +156,20 @@ export function ServerSidebar({
 
         <button
           type="button"
-          title={
-            serverMuted || serverDeafened
-              ? "Bị quản trị viên tắt mic"
-              : !canSpeak
-                ? "Bạn không có quyền nói trong phòng thoại này"
-                : inputMode === "push_to_talk"
-                  ? `Nhấn để nói (${formatKeyCode(pttKey)})`
-                  : effectiveMuted
-                    ? "Bật Micro"
-                    : "Tắt Micro"
-          }
-          onClick={() => void toggleMute()}
+          data-zephord-context="audio-control"
+          title={`${micBaseTitle} · Chuột phải để chỉnh thiết bị & âm lượng`}
+          onClick={() => {
+            if (quickMenu) setQuickMenu(null);
+            void toggleMute();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            setQuickMenu((prev) =>
+              prev?.mode === "input" ? null : { mode: "input", anchorRect: rect },
+            );
+          }}
           className={`flex h-10 w-10 items-center justify-center rounded-xl transition ${
             micLockedByServer
               ? "cursor-not-allowed bg-rose-500/20 text-rose-400"
@@ -159,14 +189,22 @@ export function ServerSidebar({
 
         <button
           type="button"
-          title={
-            serverDeafened
-              ? "Bị quản trị viên tắt loa"
-              : effectiveDeafened
-                ? "Bật lại âm thanh"
-                : "Tắt toàn bộ âm thanh"
-          }
-          onClick={() => void toggleDeafen()}
+          data-zephord-context="audio-control"
+          title={`${headphoneBaseTitle} · Chuột phải để chỉnh thiết bị & âm lượng`}
+          onClick={() => {
+            if (quickMenu) setQuickMenu(null);
+            void toggleDeafen();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            setQuickMenu((prev) =>
+              prev?.mode === "output"
+                ? null
+                : { mode: "output", anchorRect: rect },
+            );
+          }}
           className={`flex h-10 w-10 items-center justify-center rounded-xl transition ${
             serverDeafened
               ? "cursor-not-allowed bg-rose-500/20 text-rose-400"
@@ -203,7 +241,7 @@ export function ServerSidebar({
           <button
             type="button"
             title="Cài đặt tài khoản"
-            onClick={onOpenUserSettings}
+            onClick={() => onOpenUserSettings("profile")}
             className="mt-1 rounded-full p-0.5 ring-2 ring-[#b545f0]/30 transition hover:ring-[#e879f9]"
           >
             <Avatar
@@ -215,6 +253,18 @@ export function ServerSidebar({
           </button>
         )}
       </div>
+
+      {quickMenu && (
+        <AudioQuickMenu
+          mode={quickMenu.mode}
+          anchorRect={quickMenu.anchorRect}
+          onClose={() => setQuickMenu(null)}
+          onOpenVoiceSettings={() => {
+            setQuickMenu(null);
+            onOpenUserSettings("voice");
+          }}
+        />
+      )}
     </aside>
   );
 }

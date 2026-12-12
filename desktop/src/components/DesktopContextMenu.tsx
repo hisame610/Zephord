@@ -73,7 +73,9 @@ export function DesktopContextMenu() {
         return;
       }
 
-      if (targetEl.closest("[data-zephord-contextmenu]")) {
+      if (
+        targetEl.closest("[data-zephord-contextmenu], [data-zephord-context]")
+      ) {
         setMenu(null);
         return;
       }

@@ -12,7 +12,7 @@ import { RolePreviewBanner } from "./components/RolePreviewBanner";
 import { ServerActionModal } from "./components/ServerActionModal";
 import { ServerSettingsModal } from "./components/ServerSettingsModal";
 import { ServerSidebar } from "./components/ServerSidebar";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type UserSettingsTab } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { usePushToTalk } from "./hooks/usePushToTalk";
 import { initAppPowerMonitor } from "./lib/appPower";
@@ -104,7 +104,14 @@ export function App() {
 
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
-  const [userSettingsOpen, setUserSettingsOpen] = useState(false);
+  const [userSettingsTab, setUserSettingsTab] =
+    useState<UserSettingsTab | null>(null);
+  const openUserSettings = useCallback(
+    (initialTab: UserSettingsTab = "profile") => {
+      setUserSettingsTab(initialTab);
+    },
+    [],
+  );
   const [permChannel, setPermChannel] = useState<Channel | null>(null);
   const [channelModalKind, setChannelModalKind] = useState<ChannelKind | null>(
     null,
@@ -452,7 +459,7 @@ export function App() {
 
       <ServerSidebar
         onOpenServerModal={() => setServerModalOpen(true)}
-        onOpenUserSettings={() => setUserSettingsOpen(true)}
+        onOpenUserSettings={openUserSettings}
       />
 
       <ChannelSidebar
@@ -500,10 +507,11 @@ export function App() {
         />
       )}
 
-      {userSettingsOpen && (
+      {userSettingsTab !== null && (
         <SettingsModal
           isOpen
-          onClose={() => setUserSettingsOpen(false)}
+          initialTab={userSettingsTab}
+          onClose={() => setUserSettingsTab(null)}
         />
       )}
 
