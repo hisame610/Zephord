@@ -1,14 +1,14 @@
 @import "tailwindcss";
 
 :root {
-  --zp-bg-rail: #1e1f22;
-  --zp-bg-sidebar: #2b2d31;
-  --zp-bg-panel: #232428;
-  --zp-bg-main: #313338;
-  --zp-bg-input: #383a40;
-  --zp-bg-hover: #35373c;
-  --zp-bg-active: #404249;
-  --zp-border: #1e1f22;
+  --zp-bg-rail: #0f0b16;
+  --zp-bg-sidebar: #161122;
+  --zp-bg-panel: #120d1d;
+  --zp-bg-main: #1c152b;
+  --zp-bg-input: #251c38;
+  --zp-bg-hover: #201832;
+  --zp-bg-active: #2e2246;
+  --zp-border: rgba(181, 69, 240, 0.14);
   --zp-accent: #b545f0;
   --zp-accent-hover: #c95cf7;
   --zp-accent-gradient: linear-gradient(135deg, #8b3dff 0%, #d946ef 100%);
@@ -17,6 +17,7 @@
   --accent-gradient: var(--zp-accent-gradient);
   --zp-bg-dim: 72%;
   --zp-sidebar-dim: 80%;
+  --zp-bg-blur: 0px;
 
   --zp-surface-rail: var(--zp-bg-rail);
   --zp-surface-sidebar: var(--zp-bg-sidebar);
@@ -47,6 +48,8 @@ body.has-custom-bg {
     width: 100%;
     margin: 0;
     padding: 0;
+    background-color: var(--zp-bg-rail);
+    color: #ede9fe;
   }
 
   ::-webkit-scrollbar {
@@ -59,17 +62,20 @@ body.has-custom-bg {
   }
 
   ::-webkit-scrollbar-thumb {
-    background: var(--zp-bg-rail);
+    background: rgba(181, 69, 240, 0.25);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--zp-accent) 65%, var(--zp-bg-active));
+    background: var(--zp-accent);
   }
 }
 
-/* Dynamic Theme & Accent mapping over existing Tailwind color utilities */
+/* Zephord deep purple-pink surface & accent utilities */
 @layer utilities {
+  .bg-\[\#111214\] {
+    background-color: var(--zp-bg-rail);
+  }
   .bg-\[\#1e1f22\] {
     background-color: var(--zp-surface-rail);
   }
@@ -82,11 +88,17 @@ body.has-custom-bg {
   .bg-\[\#313338\] {
     background-color: var(--zp-surface-main);
   }
+  .bg-\[\#2e3035\] {
+    background-color: var(--zp-bg-hover);
+  }
   .bg-\[\#383a40\] {
     background-color: var(--zp-bg-input);
   }
   .bg-\[\#404249\] {
     background-color: var(--zp-bg-active);
+  }
+  .hover\:bg-\[\#2e3035\]:hover {
+    background-color: var(--zp-bg-hover);
   }
   .hover\:bg-\[\#35373c\]:hover {
     background-color: var(--zp-bg-hover);
@@ -99,6 +111,15 @@ body.has-custom-bg {
   }
   .border-\[\#1e1f22\] {
     border-color: var(--zp-border);
+  }
+  .border-\[\#2b2d31\] {
+    border-color: var(--zp-border);
+  }
+  .border-\[\#26272b\] {
+    border-color: var(--zp-border);
+  }
+  .border-\[\#3f4147\] {
+    border-color: rgba(181, 69, 240, 0.24);
   }
 
   .bg-\[\#5865f2\] {
@@ -128,6 +149,20 @@ body.has-custom-bg {
   .accent-\[\#5865f2\] {
     accent-color: var(--zp-accent);
   }
+}
+
+.zp-self-bubble {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--zp-accent) 78%, #6d28d9) 0%,
+    color-mix(in srgb, var(--zp-accent-hover) 82%, #d946ef) 100%
+  );
+  box-shadow: 0 4px 14px -6px var(--zp-accent-glow);
+}
+
+.zp-other-bubble {
+  background-color: var(--zp-bg-input);
+  border: 1px solid var(--zp-border);
 }
 
 body.gaming-mode *,
@@ -178,11 +213,11 @@ body.gaming-mode *::after {
 }
 
 .auth-glass-card {
-  background: rgba(24, 26, 33, 0.72);
+  background: rgba(22, 17, 34, 0.78);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(181, 69, 240, 0.2);
   box-shadow:
-    0 25px 60px -15px rgba(0, 0, 0, 0.7),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    0 25px 60px -15px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }

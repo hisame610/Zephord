@@ -145,7 +145,7 @@ async fn hydrate_servers_with_channels(
         async {
             sqlx::query_as::<_, Role>(
                 r#"
-                SELECT id, server_id, name, color, permissions, position, is_default, created_at
+                SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
                 FROM roles
                 WHERE server_id = ANY($1)
                 "#,
@@ -325,8 +325,8 @@ pub async fn create_server(
 
     sqlx::query(
         r#"
-        INSERT INTO roles (server_id, name, color, permissions, position, is_default)
-        VALUES ($1, '@everyone', NULL, $2, 0, TRUE)
+        INSERT INTO roles (server_id, name, color, permissions, position, is_default, hoist)
+        VALUES ($1, '@everyone', NULL, $2, 0, TRUE, FALSE)
         "#,
     )
     .bind(server.id)
@@ -424,7 +424,7 @@ pub async fn list_members(
         .fetch_all(&state.pool),
         sqlx::query_as::<_, Role>(
             r#"
-            SELECT id, server_id, name, color, permissions, position, is_default, created_at
+            SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
             FROM roles
             WHERE server_id = $1
             "#,

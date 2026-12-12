@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { setMinimizeToTray } from "../lib/tauriBridge";
-import type { AccentColorKey, ThemePreset } from "../lib/theme";
+import {
+  normalizeHexColor,
+  type AccentColorKey,
+  type ThemePreset,
+} from "../lib/theme";
 import type { CameraQuality, MicMode } from "../types/api";
 
 const SETTINGS_STORAGE_KEY = "zephord_settings_v1";
@@ -13,10 +17,16 @@ export interface AppSettingsData {
   audioOutputId: string;
   videoInputId: string;
   cameraQuality: CameraQuality;
+  // Kept permanently enabled in audio engine
   noiseSuppression: boolean;
   echoCancellation: boolean;
   autoGainControl: boolean;
   highPassFilter: boolean;
+  micGain: number;
+  masterOutputVolume: number;
+  micLimiterEnabled: boolean;
+  voiceAttenuationEnabled: boolean;
+  voiceSoundsEnabled: boolean;
   inputMode: MicMode;
   voiceThresholdDb: number;
   pttKey: string;
@@ -29,9 +39,11 @@ export interface AppSettingsData {
   soundboardMuted: boolean;
   themePreset: ThemePreset;
   accentColor: AccentColorKey;
+  customAccentHex: string;
   customBackgroundUrl: string;
   hasLocalWallpaper: boolean;
   backgroundDimming: number;
+  backgroundBlur: number;
   gamingMode: boolean;
   minimizeToTray: boolean;
 }
@@ -45,6 +57,11 @@ const DEFAULT_SETTINGS: AppSettingsData = {
   echoCancellation: true,
   autoGainControl: true,
   highPassFilter: true,
+  micGain: 100,
+  masterOutputVolume: 100,
+  micLimiterEnabled: true,
+  voiceAttenuationEnabled: false,
+  voiceSoundsEnabled: true,
   inputMode: "voice_activity",
   voiceThresholdDb: -50,
   pttKey: "F9",
@@ -55,11 +72,13 @@ const DEFAULT_SETTINGS: AppSettingsData = {
   streamVolumes: {},
   soundboardVolume: 80,
   soundboardMuted: false,
-  themePreset: "zephord_dark",
+  themePreset: "zephord_purple",
   accentColor: "zephord_magenta",
+  customAccentHex: "#b545f0",
   customBackgroundUrl: "",
   hasLocalWallpaper: false,
   backgroundDimming: 72,
+  backgroundBlur: 0,
   gamingMode: false,
   minimizeToTray: true,
 };
@@ -69,24 +88,45 @@ function clampDimming(val: number): number {
   return Math.max(20, Math.min(95, Math.round(val)));
 }
 
-function isValidThemePreset(val: unknown): val is ThemePreset {
-  return (
-    val === "zephord_dark" ||
-    val === "amoled" ||
-    val === "midnight_blue" ||
-    val === "carbon_slate"
-  );
+function clampBlur(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(0, Math.min(20, Math.round(val)));
 }
 
-function isValidAccent(val: unknown): val is AccentColorKey {
-  return (
-    val === "zephord_magenta" ||
-    val === "indigo" ||
-    val === "cyan" ||
-    val === "neon_green" ||
-    val === "rose" ||
-    val === "amber"
-  );
+function clampMicGain(val: number): number {
+  if (!Number.isFinite(val)) return 100;
+  return Math.max(50, Math.min(200, Math.round(val)));
+}
+
+function migrateAccentColor(val: unknown): AccentColorKey {
+  switch (val) {
+    case "zephord_purple":
+    case "zephord_magenta":
+      return "zephord_magenta";
+    case "neon_pink":
+    case "violet":
+    case "indigo":
+    case "sky_blue":
+    case "teal_cyan":
+    case "emerald":
+    case "sunset_orange":
+    case "amber_gold":
+    case "ruby_red":
+    case "rose_crimson":
+    case "platinum":
+    case "custom":
+      return val;
+    case "cyan":
+      return "teal_cyan";
+    case "neon_green":
+      return "emerald";
+    case "rose":
+      return "rose_crimson";
+    case "amber":
+      return "amber_gold";
+    default:
+      return "zephord_magenta";
+  }
 }
 
 function clampVolume(vol: number): number {
@@ -111,7 +151,7 @@ function loadInitialSettings(): AppSettingsData {
   }
 
   let base: AppSettingsData = { ...DEFAULT_SETTINGS };
-  let strippedLegacyDataUrl = false;
+  let needsRewrite = false;
 
   try {
     const legacyMode = localStorage.getItem(LEGACY_MIC_MODE_KEY);
@@ -142,17 +182,33 @@ function loadInitialSettings(): AppSettingsData {
           typeof parsed.customBackgroundUrl === "string" &&
           parsed.customBackgroundUrl.trim().startsWith("data:")
         ) {
-          strippedLegacyDataUrl = true;
+          needsRewrite = true;
         }
         const rawAccent = (parsed as { accentColor?: unknown }).accentColor;
-        if (rawAccent === "zephord_purple") {
-          strippedLegacyDataUrl = true;
+        const migratedAccent = migrateAccentColor(rawAccent);
+        if (rawAccent !== undefined && migratedAccent !== rawAccent) {
+          needsRewrite = true;
         }
         base = {
           ...base,
           ...parsed,
           cameraQuality:
             parsed.cameraQuality === "1080p30" ? "1080p30" : "720p30",
+          // Always force 4 input DSP filters enabled
+          noiseSuppression: true,
+          echoCancellation: true,
+          autoGainControl: true,
+          highPassFilter: true,
+          micGain: clampMicGain(parsed.micGain ?? base.micGain),
+          masterOutputVolume: clampVolume(
+            parsed.masterOutputVolume ?? base.masterOutputVolume,
+          ),
+          micLimiterEnabled:
+            parsed.micLimiterEnabled ?? base.micLimiterEnabled,
+          voiceAttenuationEnabled:
+            parsed.voiceAttenuationEnabled ?? base.voiceAttenuationEnabled,
+          voiceSoundsEnabled:
+            parsed.voiceSoundsEnabled ?? base.voiceSoundsEnabled,
           voiceThresholdDb: clampThresholdDb(
             parsed.voiceThresholdDb ?? base.voiceThresholdDb,
           ),
@@ -184,21 +240,21 @@ function loadInitialSettings(): AppSettingsData {
               ? Math.max(0, Math.min(100, Math.round(parsed.soundboardVolume)))
               : base.soundboardVolume,
           soundboardMuted: Boolean(parsed.soundboardMuted),
-          themePreset: isValidThemePreset(parsed.themePreset)
-            ? parsed.themePreset
-            : base.themePreset,
-          accentColor:
-            rawAccent === "zephord_purple"
-              ? "zephord_magenta"
-              : isValidAccent(rawAccent)
-                ? rawAccent
-                : base.accentColor,
+          themePreset: "zephord_purple",
+          accentColor: migratedAccent,
+          customAccentHex: normalizeHexColor(
+            parsed.customAccentHex,
+            base.customAccentHex,
+          ),
           customBackgroundUrl: sanitizeBackgroundUrl(
             parsed.customBackgroundUrl,
           ),
           hasLocalWallpaper: Boolean(parsed.hasLocalWallpaper),
           backgroundDimming: clampDimming(
             parsed.backgroundDimming ?? base.backgroundDimming,
+          ),
+          backgroundBlur: clampBlur(
+            parsed.backgroundBlur ?? base.backgroundBlur,
           ),
         };
       }
@@ -207,7 +263,7 @@ function loadInitialSettings(): AppSettingsData {
     // Fallback to defaults if localStorage is corrupt
   }
 
-  if (strippedLegacyDataUrl) {
+  if (needsRewrite) {
     persistSettings(base);
   }
 
@@ -222,10 +278,15 @@ function persistSettings(state: AppSettingsData): void {
       audioOutputId: state.audioOutputId,
       videoInputId: state.videoInputId,
       cameraQuality: state.cameraQuality,
-      noiseSuppression: state.noiseSuppression,
-      echoCancellation: state.echoCancellation,
-      autoGainControl: state.autoGainControl,
-      highPassFilter: state.highPassFilter,
+      noiseSuppression: true,
+      echoCancellation: true,
+      autoGainControl: true,
+      highPassFilter: true,
+      micGain: state.micGain,
+      masterOutputVolume: state.masterOutputVolume,
+      micLimiterEnabled: state.micLimiterEnabled,
+      voiceAttenuationEnabled: state.voiceAttenuationEnabled,
+      voiceSoundsEnabled: state.voiceSoundsEnabled,
       inputMode: state.inputMode,
       voiceThresholdDb: state.voiceThresholdDb,
       pttKey: state.pttKey,
@@ -236,11 +297,13 @@ function persistSettings(state: AppSettingsData): void {
       streamVolumes: state.streamVolumes,
       soundboardVolume: state.soundboardVolume,
       soundboardMuted: state.soundboardMuted,
-      themePreset: state.themePreset,
+      themePreset: "zephord_purple",
       accentColor: state.accentColor,
+      customAccentHex: state.customAccentHex,
       customBackgroundUrl: sanitizeBackgroundUrl(state.customBackgroundUrl),
       hasLocalWallpaper: state.hasLocalWallpaper,
       backgroundDimming: state.backgroundDimming,
+      backgroundBlur: state.backgroundBlur,
       gamingMode: state.gamingMode,
       minimizeToTray: state.minimizeToTray,
     };
@@ -286,10 +349,19 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       audioOutputId: partial.audioOutputId ?? prev.audioOutputId,
       videoInputId: partial.videoInputId ?? prev.videoInputId,
       cameraQuality: partial.cameraQuality ?? prev.cameraQuality,
-      noiseSuppression: partial.noiseSuppression ?? prev.noiseSuppression,
-      echoCancellation: partial.echoCancellation ?? prev.echoCancellation,
-      autoGainControl: partial.autoGainControl ?? prev.autoGainControl,
-      highPassFilter: partial.highPassFilter ?? prev.highPassFilter,
+      noiseSuppression: true,
+      echoCancellation: true,
+      autoGainControl: true,
+      highPassFilter: true,
+      micGain: clampMicGain(partial.micGain ?? prev.micGain),
+      masterOutputVolume: clampVolume(
+        partial.masterOutputVolume ?? prev.masterOutputVolume,
+      ),
+      micLimiterEnabled: partial.micLimiterEnabled ?? prev.micLimiterEnabled,
+      voiceAttenuationEnabled:
+        partial.voiceAttenuationEnabled ?? prev.voiceAttenuationEnabled,
+      voiceSoundsEnabled:
+        partial.voiceSoundsEnabled ?? prev.voiceSoundsEnabled,
       inputMode: partial.inputMode ?? prev.inputMode,
       voiceThresholdDb: clampThresholdDb(
         partial.voiceThresholdDb ?? prev.voiceThresholdDb,
@@ -305,8 +377,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
           ? Math.max(0, Math.min(100, Math.round(partial.soundboardVolume)))
           : prev.soundboardVolume,
       soundboardMuted: partial.soundboardMuted ?? prev.soundboardMuted,
-      themePreset: partial.themePreset ?? prev.themePreset,
+      themePreset: "zephord_purple",
       accentColor: partial.accentColor ?? prev.accentColor,
+      customAccentHex: normalizeHexColor(
+        partial.customAccentHex ?? prev.customAccentHex,
+      ),
       customBackgroundUrl: sanitizeBackgroundUrl(
         partial.customBackgroundUrl ?? prev.customBackgroundUrl,
       ),
@@ -314,6 +389,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       backgroundDimming: clampDimming(
         partial.backgroundDimming ?? prev.backgroundDimming,
       ),
+      backgroundBlur: clampBlur(partial.backgroundBlur ?? prev.backgroundBlur),
       gamingMode: partial.gamingMode ?? prev.gamingMode,
       minimizeToTray: partial.minimizeToTray ?? prev.minimizeToTray,
     };

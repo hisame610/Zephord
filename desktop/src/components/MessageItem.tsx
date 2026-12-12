@@ -27,7 +27,10 @@ interface MessageItemProps {
   currentDisplayName: string | null;
   currentAvatarUrl: string | null;
   canManageMessages: boolean;
+  canAddReactions?: boolean;
   isHighlighted: boolean;
+  isGroupedWithPrev?: boolean;
+  isGroupedWithNext?: boolean;
   onReply: (message: Message) => void;
   onJumpToMessage: (messageId: string) => void;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
@@ -51,7 +54,10 @@ export const MessageItem = memo(function MessageItem({
   currentDisplayName,
   currentAvatarUrl,
   canManageMessages,
+  canAddReactions = true,
   isHighlighted,
+  isGroupedWithPrev = false,
+  isGroupedWithNext = false,
   onReply,
   onJumpToMessage,
   registerRef,
@@ -75,7 +81,7 @@ export const MessageItem = memo(function MessageItem({
   const canEdit = isSelf && !msg.optimistic;
   const canDelete = (isSelf || canManageMessages) && !msg.optimistic;
   const canPin = canManageMessages && !msg.optimistic;
-  const isMentioned = hasMentionForUser(msg.content, currentUsername);
+  const isMentioned = !isSelf && hasMentionForUser(msg.content, currentUsername);
 
   const startEdit = () => {
     setIsEditing(true);
@@ -91,71 +97,198 @@ export const MessageItem = memo(function MessageItem({
     }
   };
 
+  const hasText = msg.content.trim().length > 0;
+  const hasAttachments = (msg.attachments?.length ?? 0) > 0;
+  const timeText = msg.optimistic
+    ? "Đang gửi..."
+    : formatTimestamp(msg.created_at);
+
+  const bubbleRadiusClass = isSelf
+    ? `rounded-2xl ${isGroupedWithPrev ? "rounded-tr-md" : ""} ${
+        isGroupedWithNext ? "rounded-br-md" : ""
+      }`
+    : `rounded-2xl ${isGroupedWithPrev ? "rounded-tl-md" : ""} ${
+        isGroupedWithNext ? "rounded-bl-md" : ""
+      }`;
+
   return (
     <div
       ref={(el) => registerRef(msg.id, el)}
-      className={`group relative rounded-md px-2 py-1.5 transition-colors ${
+      className={`group relative flex flex-col px-2 transition-colors ${
+        isGroupedWithPrev ? "pt-0.5" : "pt-2.5"
+      } ${isGroupedWithNext ? "pb-0.5" : "pb-1"} ${
         msg.optimistic ? "opacity-65" : ""
       } ${
         isHighlighted
-          ? "bg-[#5865f2]/25"
+          ? "rounded-xl bg-[#5865f2]/20"
           : isMentioned
-            ? "border-l-2 border-amber-400 bg-amber-500/10 hover:bg-amber-500/15"
-            : "hover:bg-[#2e3035]"
+            ? "rounded-xl bg-amber-500/10"
+            : ""
       }`}
     >
-      {/* Reply reference bar */}
-      {msg.reply_to && (
-        <button
-          type="button"
-          onClick={() => onJumpToMessage(msg.reply_to!.id)}
-          className="mb-1 flex max-w-full items-center gap-1.5 pl-4 text-left text-xs text-[#949ba4] hover:text-[#dbdee1]"
-        >
-          <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-[#80848e]" />
-          <span className="shrink-0 font-semibold text-[#b5bac1]">
-            @{msg.reply_to.author_display_name}
-          </span>
-          <span className="truncate opacity-80">
-            {msg.reply_to.content || "[Tệp đính kèm]"}
-          </span>
-        </button>
-      )}
-
-      <div className="flex items-start gap-3">
-        <button
-          type="button"
-          onClick={() => openMemberMenu(msg.author_id)}
-          className="mt-0.5 shrink-0 cursor-pointer rounded-full focus:outline-none"
-        >
-          <Avatar name={authorName} avatarUrl={authorAvatarUrl} size="md" />
-        </button>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+      <div
+        className={`flex items-end gap-2.5 ${
+          isSelf ? "justify-end" : "justify-start"
+        }`}
+      >
+        {/* Left Avatar for other users only */}
+        {!isSelf &&
+          (isGroupedWithPrev ? (
+            <div className="w-9 shrink-0" />
+          ) : (
             <button
               type="button"
               onClick={() => openMemberMenu(msg.author_id)}
-              className="cursor-pointer text-sm font-semibold hover:underline"
-              style={{ color: msg.author.role_color ?? "#ffffff" }}
+              className="mb-0.5 shrink-0 cursor-pointer rounded-full focus:outline-none"
             >
-              {authorName}
+              <Avatar name={authorName} avatarUrl={authorAvatarUrl} size="md" />
             </button>
-            <span className="text-[11px] text-[#949ba4]">
-              {msg.optimistic ? "Đang gửi..." : formatTimestamp(msg.created_at)}
-            </span>
-            {msg.edited_at && (
-              <span className="text-[10px] text-[#80848e]">(đã sửa)</span>
-            )}
-            {msg.is_pinned && (
+          ))}
+
+        {/* Message Stack */}
+        <div
+          className={`relative flex max-w-[74%] flex-col ${
+            isSelf ? "items-end" : "items-start"
+          }`}
+        >
+          {/* Floating Hover Action Bar */}
+          {!isEditing && !msg.optimistic && (
+            <div
+              className={`absolute -top-7 z-20 hidden items-center gap-0.5 rounded-lg border border-[#3f4147] bg-[#161122] p-0.5 shadow-xl group-hover:flex ${
+                isSelf ? "right-0" : "left-0"
+              }`}
+            >
+              {canAddReactions &&
+                QUICK_EMOJIS.slice(0, 3).map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    title={`Thả ${emoji}`}
+                    onClick={() => toggleReaction(channelId, msg.id, emoji)}
+                    className="rounded px-1.5 py-0.5 text-xs hover:bg-[#251c38]"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+
+              {canAddReactions && (
+                <button
+                  type="button"
+                  title="Chọn biểu cảm khác"
+                  onClick={() => setShowEmojiPicker((prev) => !prev)}
+                  className="rounded p-1 text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
+                >
+                  <SmilePlus className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                title="Trả lời"
+                onClick={() => onReply(msg)}
+                className="rounded p-1 text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
+              >
+                <Reply className="h-3.5 w-3.5" />
+              </button>
+
+              {canPin && (
+                <button
+                  type="button"
+                  title={msg.is_pinned ? "Bỏ ghim" : "Ghim tin nhắn"}
+                  onClick={() => {
+                    if (token) {
+                      void togglePinMessage(token, channelId, msg);
+                    }
+                  }}
+                  className={`rounded p-1 hover:bg-[#251c38] ${
+                    msg.is_pinned
+                      ? "text-[#f0b232]"
+                      : "text-[#c4b5fd] hover:text-white"
+                  }`}
+                >
+                  {msg.is_pinned ? (
+                    <PinOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Pin className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+
+              {canEdit && (
+                <button
+                  type="button"
+                  title="Sửa tin nhắn"
+                  onClick={startEdit}
+                  className="rounded p-1 text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {canDelete && (
+                <button
+                  type="button"
+                  title="Xóa tin nhắn"
+                  onClick={() => deleteMessage(msg.id)}
+                  className="rounded p-1 text-[#c4b5fd] hover:bg-[#251c38] hover:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Author name header for others on first bubble of group */}
+          {!isSelf && !isGroupedWithPrev && (
+            <div className="mb-1 flex items-center gap-2 px-1">
+              <button
+                type="button"
+                onClick={() => openMemberMenu(msg.author_id)}
+                className="cursor-pointer text-xs font-semibold hover:underline"
+                style={{ color: msg.author.role_color ?? "#ede9fe" }}
+              >
+                {authorName}
+              </button>
+              {msg.is_pinned && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-[#f0b232]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#f0b232]">
+                  <Pin className="h-2.5 w-2.5" />
+                  Đã ghim
+                </span>
+              )}
+            </div>
+          )}
+
+          {isSelf && msg.is_pinned && (
+            <div className="mb-1 px-1">
               <span className="inline-flex items-center gap-0.5 rounded bg-[#f0b232]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#f0b232]">
                 <Pin className="h-2.5 w-2.5" />
                 Đã ghim
               </span>
-            )}
-          </div>
+            </div>
+          )}
 
+          {/* Reply Reference Bar */}
+          {msg.reply_to && (
+            <button
+              type="button"
+              onClick={() => onJumpToMessage(msg.reply_to!.id)}
+              className={`mb-1 flex max-w-full items-center gap-1.5 rounded-lg bg-[#251c38]/75 px-2.5 py-1 text-left text-[11px] text-[#c4b5fd] hover:bg-[#2e2246] hover:text-white ${
+                isSelf ? "self-end" : "self-start"
+              }`}
+            >
+              <CornerUpLeft className="h-3 w-3 shrink-0 text-[#949ba4]" />
+              <span className="shrink-0 font-semibold text-white">
+                @{msg.reply_to.author_display_name}
+              </span>
+              <span className="truncate opacity-80">
+                {msg.reply_to.content || "[Tệp đính kèm]"}
+              </span>
+            </button>
+          )}
+
+          {/* Message Bubble / Editor */}
           {isEditing ? (
-            <div className="mt-1 flex items-center gap-2">
+            <div className="flex w-full min-w-[260px] items-center gap-2 rounded-2xl border border-[#5865f2] bg-[#161122] px-3 py-2">
               <input
                 type="text"
                 autoFocus
@@ -170,12 +303,12 @@ export const MessageItem = memo(function MessageItem({
                     setEditingText("");
                   }
                 }}
-                className="flex-1 rounded bg-[#1e1f22] px-2.5 py-1.5 text-sm text-white outline-none ring-1 ring-[#5865f2]"
+                className="flex-1 bg-transparent text-sm text-white outline-none"
               />
               <button
                 type="button"
                 onClick={submitEdit}
-                className="rounded bg-[#23a55a] p-1.5 text-white hover:opacity-90"
+                className="rounded-md bg-[#23a55a] p-1.5 text-white hover:opacity-90"
                 title="Lưu"
               >
                 <Check className="h-3.5 w-3.5" />
@@ -186,36 +319,63 @@ export const MessageItem = memo(function MessageItem({
                   setIsEditing(false);
                   setEditingText("");
                 }}
-                className="rounded bg-[#404249] p-1.5 text-[#dbdee1] hover:text-white"
+                className="rounded-md bg-[#2e2246] p-1.5 text-[#ede9fe] hover:text-white"
                 title="Hủy"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           ) : (
-            msg.content.trim().length > 0 && (
-              <MessageContent
-                content={msg.content}
-                currentUsername={currentUsername}
-              />
-            )
+            <div
+              className={`max-w-full ${
+                hasText
+                  ? `${bubbleRadiusClass} px-3.5 py-2 ${
+                      isSelf
+                        ? "zp-self-bubble text-white"
+                        : isMentioned
+                          ? "zp-other-bubble border-amber-400/60 text-[#ede9fe]"
+                          : "zp-other-bubble text-[#ede9fe]"
+                    }`
+                  : ""
+              }`}
+            >
+              {hasText && (
+                <MessageContent
+                  content={msg.content}
+                  currentUsername={currentUsername}
+                  isSelf={isSelf}
+                />
+              )}
+              {hasAttachments && (
+                <div className={hasText ? "mt-2" : ""}>
+                  <MessageAttachments attachments={msg.attachments ?? []} />
+                </div>
+              )}
+            </div>
           )}
 
-          <MessageAttachments attachments={msg.attachments ?? []} />
-
-          {/* Reactions row */}
+          {/* Reactions Row */}
           {msg.reactions && msg.reactions.length > 0 && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <div
+              className={`mt-1 flex flex-wrap items-center gap-1 ${
+                isSelf ? "justify-end" : "justify-start"
+              }`}
+            >
               {msg.reactions.map((reaction) => (
                 <button
                   key={reaction.emoji}
                   type="button"
-                  onClick={() => toggleReaction(channelId, msg.id, reaction.emoji)}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs transition ${
+                  disabled={!canAddReactions}
+                  onClick={() => {
+                    if (canAddReactions) {
+                      toggleReaction(channelId, msg.id, reaction.emoji);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition ${
                     reaction.me_reacted
-                      ? "border-[#5865f2] bg-[#5865f2]/20 text-white"
-                      : "border-[#1e1f22] bg-[#2b2d31] text-[#b5bac1] hover:border-[#4e5058] hover:text-white"
-                  }`}
+                      ? "border-[#5865f2] bg-[#5865f2]/25 text-white"
+                      : "border-[#1e1f22] bg-[#251c38] text-[#c4b5fd] hover:border-[#5865f2]/60 hover:text-white"
+                  } disabled:cursor-default disabled:opacity-80`}
                 >
                   <span>{reaction.emoji}</span>
                   <span className="text-[11px] font-medium">
@@ -224,109 +384,43 @@ export const MessageItem = memo(function MessageItem({
                 </button>
               ))}
 
-              <button
-                type="button"
-                title="Thêm cảm xúc"
-                onClick={() => setShowEmojiPicker((prev) => !prev)}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#1e1f22] bg-[#2b2d31] text-[#949ba4] hover:border-[#4e5058] hover:text-white"
-              >
-                <SmilePlus className="h-3.5 w-3.5" />
-              </button>
+              {canAddReactions && (
+                <button
+                  type="button"
+                  title="Thêm cảm xúc"
+                  onClick={() => setShowEmojiPicker((prev) => !prev)}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[#1e1f22] bg-[#251c38] text-[#949ba4] hover:border-[#5865f2]/60 hover:text-white"
+                >
+                  <SmilePlus className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Timestamp / Edited Row (only on last bubble of group, or if edited/optimistic) */}
+          {(!isGroupedWithNext || msg.edited_at || msg.optimistic) && (
+            <div
+              className={`mt-0.5 flex items-center gap-1.5 px-1 text-[10px] text-[#949ba4] ${
+                isSelf ? "justify-end" : "justify-start"
+              }`}
+            >
+              <span>{timeText}</span>
+              {msg.edited_at && <span>(đã sửa)</span>}
+            </div>
+          )}
+
+          {showEmojiPicker && (
+            <div className="relative w-full">
+              <EmojiPicker
+                align={isSelf ? "right" : "left"}
+                position="bottom"
+                onSelect={(emoji) => toggleReaction(channelId, msg.id, emoji)}
+                onClose={() => setShowEmojiPicker(false)}
+              />
             </div>
           )}
         </div>
       </div>
-
-      {/* Quick hover action bar */}
-      {!isEditing && !msg.optimistic && (
-        <div className="absolute -top-3 right-2 hidden items-center gap-0.5 rounded-md border border-[#1e1f22] bg-[#2b2d31] p-0.5 shadow-lg group-hover:flex">
-          {QUICK_EMOJIS.slice(0, 3).map((emoji) => (
-            <button
-              key={emoji}
-              type="button"
-              title={`Thả ${emoji}`}
-              onClick={() => toggleReaction(channelId, msg.id, emoji)}
-              className="rounded px-1.5 py-0.5 text-xs hover:bg-[#383a40]"
-            >
-              {emoji}
-            </button>
-          ))}
-
-          <button
-            type="button"
-            title="Chọn Emoji khác"
-            onClick={() => setShowEmojiPicker((prev) => !prev)}
-            className="rounded p-1 text-[#b5bac1] hover:bg-[#383a40] hover:text-white"
-          >
-            <SmilePlus className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            title="Trả lời (Reply)"
-            onClick={() => onReply(msg)}
-            className="rounded p-1 text-[#b5bac1] hover:bg-[#383a40] hover:text-white"
-          >
-            <Reply className="h-3.5 w-3.5" />
-          </button>
-
-          {canPin && (
-            <button
-              type="button"
-              title={msg.is_pinned ? "Bỏ ghim" : "Ghim tin nhắn"}
-              onClick={() => {
-                if (token) {
-                  void togglePinMessage(token, channelId, msg);
-                }
-              }}
-              className={`rounded p-1 hover:bg-[#383a40] ${
-                msg.is_pinned
-                  ? "text-[#f0b232]"
-                  : "text-[#b5bac1] hover:text-white"
-              }`}
-            >
-              {msg.is_pinned ? (
-                <PinOff className="h-3.5 w-3.5" />
-              ) : (
-                <Pin className="h-3.5 w-3.5" />
-              )}
-            </button>
-          )}
-
-          {canEdit && (
-            <button
-              type="button"
-              title="Sửa tin nhắn"
-              onClick={startEdit}
-              className="rounded p-1 text-[#b5bac1] hover:bg-[#383a40] hover:text-white"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-            </button>
-          )}
-
-          {canDelete && (
-            <button
-              type="button"
-              title="Xóa tin nhắn"
-              onClick={() => deleteMessage(msg.id)}
-              className="rounded p-1 text-[#b5bac1] hover:bg-[#383a40] hover:text-rose-400"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      )}
-
-      {showEmojiPicker && (
-        <div className="relative">
-          <EmojiPicker
-            align="right"
-            position="bottom"
-            onSelect={(emoji) => toggleReaction(channelId, msg.id, emoji)}
-            onClose={() => setShowEmojiPicker(false)}
-          />
-        </div>
-      )}
     </div>
   );
 });

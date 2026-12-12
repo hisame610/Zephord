@@ -10,12 +10,16 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
-import { hasPermission, PERM } from "../lib/permissions";
+import {
+  hasPermission,
+  PERM,
+  resolveEffectiveServerPermissions,
+} from "../lib/permissions";
 import { removeSoundboardBuffer } from "../lib/sound";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
-import type { ServerSound } from "../types/api";
+import type { Role, ServerSound } from "../types/api";
 
 interface SoundboardPopoverProps {
   serverId: string;
@@ -24,6 +28,7 @@ interface SoundboardPopoverProps {
 }
 
 const EMPTY_SOUNDS: ServerSound[] = [];
+const EMPTY_ROLES: Role[] = [];
 const MAX_SOUND_BYTES = 1024 * 1024;
 const QUICK_SOUND_EMOJIS = ["🔊", "😂", "🔥", "👏", "💀", "🎉", "🎺", "🥁"];
 
@@ -38,6 +43,10 @@ export function SoundboardPopover({
   const sounds = useChatStore(
     (s) => s.soundsByServer[serverId] ?? EMPTY_SOUNDS,
   );
+  const roles = useChatStore(
+    (s) => s.rolesByServer[serverId] ?? EMPTY_ROLES,
+  );
+  const rolePreview = useChatStore((s) => s.rolePreview);
   const servers = useChatStore((s) => s.servers);
   const loadServerSounds = useChatStore((s) => s.loadServerSounds);
   const playSound = useChatStore((s) => s.playSound);
@@ -59,11 +68,18 @@ export function SoundboardPopover({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const server = servers.find((s) => s.id === serverId) ?? null;
+  const { isEffectiveOwner, basePerms } = resolveEffectiveServerPermissions(
+    server,
+    currentUserId,
+    roles,
+    rolePreview,
+  );
   const canManageAll = Boolean(
     server &&
-      (server.owner_id === currentUserId ||
-        hasPermission(server.my_permissions, PERM.ADMINISTRATOR) ||
-        hasPermission(server.my_permissions, PERM.MANAGE_SERVER)),
+      (isEffectiveOwner ||
+        hasPermission(basePerms, PERM.ADMINISTRATOR) ||
+        hasPermission(basePerms, PERM.MANAGE_SOUNDBOARD) ||
+        hasPermission(basePerms, PERM.MANAGE_SERVER)),
   );
 
   useEffect(() => {
@@ -174,15 +190,17 @@ export function SoundboardPopover({
           </span>
         </div>
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowAddForm((prev) => !prev)}
-            disabled={sounds.length >= 24 && !showAddForm}
-            className="inline-flex items-center gap-1 rounded bg-[#5865f2] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#4752c4] disabled:opacity-40"
-          >
-            <Plus className="h-3 w-3" />
-            Thêm
-          </button>
+          {canManageAll && (
+            <button
+              type="button"
+              onClick={() => setShowAddForm((prev) => !prev)}
+              disabled={sounds.length >= 24 && !showAddForm}
+              className="inline-flex items-center gap-1 rounded bg-[#5865f2] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#4752c4] disabled:opacity-40"
+            >
+              <Plus className="h-3 w-3" />
+              Thêm
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}

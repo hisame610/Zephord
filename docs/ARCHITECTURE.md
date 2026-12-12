@@ -845,5 +845,38 @@ Kết nối tới `ws://<host>/ws?token=<jwt>`. Server kiểm tra JWT hợp lệ
   }
   ```
 
+---
+
+## 13. Đăng ký OTP Email, Mã mời thông minh 100 giờ & Phân quyền mở rộng (Đợt 9A)
+
+### 13.1. Xác thực Đăng ký tài khoản qua OTP Email (Brevo)
+- **Biến môi trường:** `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (mặc định `noreply@zephord.app`), `BREVO_SENDER_NAME` (mặc định `Zephord`), `APP_ENV` (`development` / `production`). Nếu thiếu `BREVO_API_KEY` ở môi trường dev, mã OTP 6 chữ số được log ra stdout; ở production (`APP_ENV=production` hoặc `RENDER`) sẽ trả `503`.
+- **Phiên chờ trong RAM:** `pending_registrations` (`Arc<RwLock<HashMap<String, PendingRegistration>>>` theo email lowercase), TTL `300s`, tối đa `5` lần nhập sai, cooldown gửi lại `45s`.
+- **Endpoints:**
+  - `POST /api/v1/auth/register`: đã khóa (trả `400`), bắt buộc qua quy trình OTP.
+  - `POST /api/v1/auth/register/request-otp`: nhận `{ username, email, password, display_name? }`, kiểm tra hợp lệ + kiểm tra trùng trong DB -> gửi email OTP 6 số qua Brevo -> `{ message, expires_in: 300, resend_after: 45 }`.
+  - `POST /api/v1/auth/register/verify-otp`: nhận `{ email, code }` -> kiểm tra đúng OTP, còn hạn, <= 5 lần sai -> INSERT bảng `users` -> cấp JWT (`201 Created`, giống `/api/v1/auth/login`).
+  - `POST /api/v1/auth/register/resend-otp`: nhận `{ email }` -> kiểm tra cooldown `45s` -> sinh OTP mới, gia hạn `300s`, gửi lại email.
+
+### 13.2. Mã mời Máy chủ thông minh (mốc 100 giờ)
+- `GET` và `POST /api/v1/servers/{id}/invites` (yêu cầu quyền `CREATE_INVITE` và không bị timeout):
+  - Nếu `NOW() - servers.created_at < 100 giờ`: trả về mã mời 24 giờ đang còn hiệu lực (chỉ sinh mới khi chưa có hoặc đã hết hạn) kèm `is_permanent: false`, `expires_at`, `hours_until_permanent`.
+  - Nếu `NOW() - servers.created_at >= 100 giờ`: trả về đúng 1 mã mời vĩnh viễn cố định (`expires_at = NULL`, `max_uses = NULL`, `is_permanent: true`, `hours_until_permanent: 0`).
+
+### 13.3. Vai trò mở rộng (`006_roles_permissions_ext.sql`) & Bitmask đầy đủ (`0..22`)
+- **Bảng `roles`:** thêm cột `hoist BOOLEAN NOT NULL DEFAULT FALSE`, mặc định cột `color = '#99AAB5'`.
+- **Sắp xếp lại hàng loạt vai trò:** `PATCH /api/v1/servers/{id}/roles/reorder` (yêu cầu `MANAGE_ROLES` + kiểm tra thứ bậc) -> body `{ role_ids: string[] }`, cập nhật thứ bậc giảm dần trong 1 query `UNNEST`, luôn giữ `@everyone` ở `position = 0`, broadcast `roles_updated` và trả `Role[]`.
+- **Các bit quyền bổ sung (`15..22`) bên cạnh `0..14`:**
+  - `1 << 15` (`32768`): `CREATE_INVITE` — Xem / chia sẻ mã mời máy chủ
+  - `1 << 16` (`65536`): `MANAGE_SOUNDBOARD` — Thêm / xóa âm thanh Soundboard máy chủ
+  - `1 << 17` (`131072`): `ADD_REACTIONS` — Thả cảm xúc vào tin nhắn
+  - `1 << 18` (`262144`): `READ_MESSAGE_HISTORY` — Đọc lịch sử tin nhắn & tin đã ghim
+  - `1 << 19` (`524288`): `MENTION_EVERYONE` — Nhắc đến `@everyone` / `@here`
+  - `1 << 20` (`1048576`): `STREAM_VIDEO` — Bật Camera & Chia sẻ màn hình
+  - `1 << 21` (`2097152`): `USE_SOUNDBOARD` — Phát Soundboard trong phòng thoại
+  - `1 << 22` (`4194304`): `DEAFEN_MEMBERS` — Tắt loa thành viên (`Server Deafen`)
+- Quyền mặc định mới của `@everyone`: `4038400` (`VIEW_CHANNEL | CREATE_INVITE | SEND_MESSAGES | ATTACH_FILES | ADD_REACTIONS | READ_MESSAGE_HISTORY | MENTION_EVERYONE | CONNECT_VOICE | SPEAK_VOICE | STREAM_VIDEO | USE_SOUNDBOARD`).
+
+
 
 

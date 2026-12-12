@@ -1,7 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Hash, Loader2, Slash, Volume2, X } from "lucide-react";
+import {
+  Check,
+  Hash,
+  Loader2,
+  RotateCcw,
+  Search,
+  Slash,
+  Volume2,
+  X,
+} from "lucide-react";
 import { api } from "../lib/api";
-import { CHANNEL_OVERWRITE_ITEMS } from "../lib/permissions";
+import { formatVietnameseError } from "../lib/errorMessages";
+import {
+  TEXT_CHANNEL_OVERWRITE_ITEMS,
+  VOICE_CHANNEL_OVERWRITE_ITEMS,
+  type PermissionMeta,
+} from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import type {
@@ -34,15 +48,30 @@ export function ChannelPermissionsModal({
   );
   const loadServerRoles = useChatStore((s) => s.loadServerRoles);
   const loadServers = useChatStore((s) => s.loadServers);
+  const setOverwritesForChannel = useChatStore(
+    (s) => s.setOverwritesForChannel,
+  );
 
   const [overwrites, setOverwrites] = useState<ChannelPermissionOverwrite[]>([]);
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
   const [allowBits, setAllowBits] = useState(0);
   const [denyBits, setDenyBits] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (!isOpen || !token || !channel) return;
@@ -50,6 +79,7 @@ export function ChannelPermissionsModal({
     setLoading(true);
     setError(null);
     setSaved(false);
+    setSearchQuery("");
     void loadServerRoles(token, server.id);
 
     api
@@ -60,9 +90,7 @@ export function ChannelPermissionsModal({
       .catch((err) => {
         if (!cancelled) {
           setError(
-            err instanceof Error
-              ? err.message
-              : "Không thể tải phân quyền kênh",
+            formatVietnameseError(err, "Không thể tải phân quyền kênh."),
           );
         }
       })
@@ -75,20 +103,29 @@ export function ChannelPermissionsModal({
     };
   }, [isOpen, token, channel, server.id, loadServerRoles]);
 
+  const sortedRoles = useMemo(
+    () =>
+      [...roles].sort((a, b) => {
+        if (a.is_default !== b.is_default) return a.is_default ? 1 : -1;
+        return b.position - a.position;
+      }),
+    [roles],
+  );
+
   useEffect(() => {
-    if (!roles.length) {
+    if (!sortedRoles.length) {
       setSelectedRoleId(null);
       return;
     }
-    if (!selectedRoleId || !roles.some((r) => r.id === selectedRoleId)) {
-      const everyone = roles.find((r) => r.is_default);
-      setSelectedRoleId(everyone?.id ?? roles[0].id);
+    if (!selectedRoleId || !sortedRoles.some((r) => r.id === selectedRoleId)) {
+      const everyone = sortedRoles.find((r) => r.is_default);
+      setSelectedRoleId(everyone?.id ?? sortedRoles[0].id);
     }
-  }, [roles, selectedRoleId]);
+  }, [sortedRoles, selectedRoleId]);
 
   const selectedRole = useMemo(
-    () => roles.find((r) => r.id === selectedRoleId) ?? null,
-    [roles, selectedRoleId],
+    () => sortedRoles.find((r) => r.id === selectedRoleId) ?? null,
+    [sortedRoles, selectedRoleId],
   );
 
   useEffect(() => {
@@ -99,6 +136,37 @@ export function ChannelPermissionsModal({
     setSaved(false);
     setError(null);
   }, [selectedRoleId, overwrites]);
+
+  const filteredSections = useMemo(() => {
+    if (!channel) return [];
+    const q = searchQuery.trim().toLowerCase();
+    const matches = (item: PermissionMeta) =>
+      !q ||
+      item.label.toLowerCase().includes(q) ||
+      item.description.toLowerCase().includes(q);
+
+    if (channel.kind === "voice") {
+      const voiceItems = VOICE_CHANNEL_OVERWRITE_ITEMS.filter(
+        (item) => item.group !== "text" && matches(item),
+      );
+      const voiceChatItems = VOICE_CHANNEL_OVERWRITE_ITEMS.filter(
+        (item) => item.group === "text" && matches(item),
+      );
+      return [
+        { key: "voice-core", title: "Quyền phòng thoại", items: voiceItems },
+        {
+          key: "voice-chat",
+          title: "Khung chat trong phòng thoại",
+          items: voiceChatItems,
+        },
+      ].filter((sec) => sec.items.length > 0);
+    }
+
+    const textItems = TEXT_CHANNEL_OVERWRITE_ITEMS.filter(matches);
+    return textItems.length > 0
+      ? [{ key: "text-core", title: "Quyền kênh văn bản", items: textItems }]
+      : [];
+  }, [channel, searchQuery]);
 
   if (!isOpen || !channel) return null;
 
@@ -143,12 +211,11 @@ export function ChannelPermissionsModal({
           ? prev.map((o) => (o.role_id === updated.role_id ? updated : o))
           : [...prev, updated];
       });
+      setOverwritesForChannel(server.id, channel.id, updated);
       await loadServers(token);
       setSaved(true);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Không thể lưu phân quyền kênh",
-      );
+      setError(formatVietnameseError(err, "Không thể lưu phân quyền kênh."));
     } finally {
       setSaving(false);
     }
@@ -156,56 +223,69 @@ export function ChannelPermissionsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
       onClick={onClose}
     >
       <div
-        className="flex h-[75vh] w-full max-w-3xl overflow-hidden rounded-xl border border-[#3f4147] bg-[#313338] shadow-2xl"
+        className="flex h-[86vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-purple-500/20 bg-[#1C152B] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Role Picker */}
-        <div className="flex w-56 shrink-0 flex-col border-r border-[#1f2023] bg-[#2b2d31] p-3">
-          <div className="mb-3 px-2">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+        {/* Left Role Selector */}
+        <div className="flex w-64 shrink-0 flex-col border-r border-purple-500/15 bg-[#161122] p-4">
+          <div className="mb-4 px-1">
+            <p className="text-[11px] font-bold tracking-wider text-[#9A8EC2] uppercase">
               Phân quyền kênh
             </p>
-            <div className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-white">
+            <div className="mt-1.5 flex items-center gap-2 text-base font-bold text-white">
               {channel.kind === "voice" ? (
-                <Volume2 className="h-4 w-4 shrink-0 text-[#80848e]" />
+                <Volume2 className="h-4 w-4 shrink-0 text-[#D946EF]" />
               ) : (
-                <Hash className="h-4 w-4 shrink-0 text-[#80848e]" />
+                <Hash className="h-4 w-4 shrink-0 text-[#D946EF]" />
               )}
               <span className="truncate">{channel.name}</span>
             </div>
+            <p className="mt-1 text-xs text-[#9A8EC2]">
+              {channel.kind === "voice"
+                ? "Phòng thoại & chat trong phòng"
+                : "Kênh văn bản"}
+            </p>
           </div>
 
-          <div className="flex-1 space-y-1 overflow-y-auto">
-            {roles.map((role) => {
+          <div className="mb-2 px-1 text-[11px] font-semibold tracking-wide text-[#9A8EC2] uppercase">
+            Vai trò ({sortedRoles.length})
+          </div>
+
+          <div className="flex-1 space-y-1 overflow-y-auto pr-1">
+            {sortedRoles.map((role) => {
               const hasCustom = overwrites.some(
                 (o) =>
                   o.role_id === role.id &&
                   (o.allow_bits !== 0 || o.deny_bits !== 0),
               );
+              const isSelected = selectedRoleId === role.id;
               return (
                 <button
                   key={role.id}
                   type="button"
                   onClick={() => setSelectedRoleId(role.id)}
-                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-sm transition ${
-                    selectedRoleId === role.id
-                      ? "bg-[#404249] text-white"
-                      : "text-[#b5bac1] hover:bg-[#35373c] hover:text-white"
+                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition ${
+                    isSelected
+                      ? "bg-[#B545F0]/20 text-white ring-1 ring-[#B545F0]/45"
+                      : "text-[#B4A7D6] hover:bg-[#251C38] hover:text-white"
                   }`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  <span className="flex min-w-0 items-center gap-2.5">
                     <span
                       className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: role.color ?? "#99aab5" }}
+                      style={{ backgroundColor: role.color ?? "#99AAB5" }}
                     />
                     <span className="truncate font-medium">{role.name}</span>
                   </span>
                   {hasCustom && (
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#5865f2]" />
+                    <span
+                      title="Có ghi đè tùy chỉnh"
+                      className="h-2 w-2 shrink-0 rounded-full bg-[#D946EF]"
+                    />
                   )}
                 </button>
               );
@@ -213,111 +293,179 @@ export function ChannelPermissionsModal({
           </div>
         </div>
 
-        {/* Permission Overwrites */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between border-b border-[#26272b] px-5 py-3.5">
-            <div>
-              <h2 className="text-base font-bold text-white">
-                Ghi đè quyền cho {selectedRole?.name ?? "..."}
-              </h2>
-              <p className="text-xs text-[#949ba4]">
+        {/* Right Permission Overwrites */}
+        <div className="flex min-w-0 flex-1 flex-col bg-[#1C152B]">
+          <div className="flex items-center justify-between gap-4 border-b border-purple-500/15 px-6 py-4">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="truncate text-lg font-bold text-white">
+                  Ghi đè quyền cho{" "}
+                  <span style={{ color: selectedRole?.color || "#E9E3F5" }}>
+                    {selectedRole?.name ?? "..."}
+                  </span>
+                </h2>
+              </div>
+              <p className="mt-0.5 text-xs text-[#9A8EC2]">
                 Từ chối (✕) · Kế thừa từ vai trò (/) · Cho phép (✓)
               </p>
             </div>
+
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md p-1.5 text-[#949ba4] transition hover:bg-[#404249] hover:text-white"
+              className="group flex flex-col items-center gap-0.5 text-[#9A8EC2] transition hover:text-white"
             >
-              <X className="h-5 w-5" />
+              <span className="flex h-8 w-8 items-center justify-center rounded-full border border-purple-500/30 bg-[#251C38] group-hover:border-[#D946EF]">
+                <X className="h-4 w-4" />
+              </span>
+              <span className="text-[10px] font-semibold tracking-wider uppercase">
+                ESC
+              </span>
             </button>
           </div>
 
+          {/* Search & Quick Reset Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-purple-500/10 bg-[#161122]/60 px-6 py-3">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#9A8EC2]" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Tìm kiếm quyền hạn trong kênh này..."
+                className="w-full rounded-lg border border-purple-500/20 bg-[#251C38] py-2 pr-8 pl-9 text-sm text-white placeholder-[#9A8EC2] outline-none focus:border-[#B545F0]"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#9A8EC2] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {(allowBits !== 0 || denyBits !== 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAllowBits(0);
+                  setDenyBits(0);
+                  setSaved(false);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/25 bg-[#251C38] px-3 py-2 text-xs font-medium text-[#E9E3F5] transition hover:border-[#B545F0] hover:text-white"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Đặt lại tất cả về Kế thừa
+              </button>
+            )}
+          </div>
+
           {error && (
-            <div className="mx-5 mt-3 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            <div className="mx-6 mt-4 rounded-lg border border-rose-500/35 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200">
               {error}
             </div>
           )}
 
-          <div className="flex-1 space-y-2.5 overflow-y-auto p-5">
+          <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
             {loading ? (
-              <div className="flex items-center justify-center py-10 text-sm text-[#949ba4]">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              <div className="flex items-center justify-center py-14 text-sm text-[#9A8EC2]">
+                <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#B545F0]" />
                 Đang tải phân quyền...
               </div>
+            ) : filteredSections.length === 0 ? (
+              <div className="py-14 text-center text-sm text-[#9A8EC2]">
+                Không tìm thấy quyền nào khớp với &ldquo;{searchQuery}&rdquo;.
+              </div>
             ) : (
-              CHANNEL_OVERWRITE_ITEMS.map((item) => {
-                const state = getBitState(item.bit);
-                return (
-                  <div
-                    key={item.bit}
-                    className="flex items-center justify-between gap-4 rounded-lg border border-[#3f4147]/70 bg-[#2b2d31]/80 px-4 py-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-white">
-                        {item.label}
-                      </p>
-                      <p className="text-xs text-[#949ba4]">
-                        {item.description}
-                      </p>
-                    </div>
+              filteredSections.map((section) => (
+                <div key={section.key} className="space-y-2.5">
+                  <h3 className="text-xs font-bold tracking-wider text-[#C4B5FD] uppercase">
+                    {section.title}
+                  </h3>
 
-                    <div className="flex shrink-0 overflow-hidden rounded-md border border-[#1f2023] bg-[#1e1f22]">
-                      <button
-                        type="button"
-                        title="Từ chối"
-                        onClick={() => setBitState(item.bit, "deny")}
-                        className={`px-2.5 py-1.5 transition ${
-                          state === "deny"
-                            ? "bg-rose-600 text-white"
-                            : "text-[#949ba4] hover:bg-[#35373c] hover:text-rose-300"
-                        }`}
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Kế thừa"
-                        onClick={() => setBitState(item.bit, "inherit")}
-                        className={`border-x border-[#1f2023] px-2.5 py-1.5 transition ${
-                          state === "inherit"
-                            ? "bg-[#4e5058] text-white"
-                            : "text-[#949ba4] hover:bg-[#35373c] hover:text-white"
-                        }`}
-                      >
-                        <Slash className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Cho phép"
-                        onClick={() => setBitState(item.bit, "allow")}
-                        className={`px-2.5 py-1.5 transition ${
-                          state === "allow"
-                            ? "bg-[#23a55a] text-white"
-                            : "text-[#949ba4] hover:bg-[#35373c] hover:text-[#23a55a]"
-                        }`}
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                  <div className="space-y-2.5">
+                    {section.items.map((item) => {
+                      const state = getBitState(item.bit);
+                      return (
+                        <div
+                          key={item.bit}
+                          className="flex items-center justify-between gap-4 rounded-xl border border-purple-500/15 bg-[#251C38]/75 px-4 py-3.5 transition hover:border-purple-500/30"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-white">
+                              {item.label}
+                            </p>
+                            <p className="mt-0.5 text-xs leading-relaxed text-[#B4A7D6]">
+                              {item.description}
+                            </p>
+                          </div>
+
+                          <div className="flex shrink-0 overflow-hidden rounded-lg border border-purple-500/20 bg-[#161122]">
+                            <button
+                              type="button"
+                              title="Từ chối"
+                              onClick={() => setBitState(item.bit, "deny")}
+                              className={`px-3 py-2 transition ${
+                                state === "deny"
+                                  ? "bg-rose-600 text-white"
+                                  : "text-[#9A8EC2] hover:bg-[#251C38] hover:text-rose-300"
+                              }`}
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Kế thừa"
+                              onClick={() => setBitState(item.bit, "inherit")}
+                              className={`border-x border-purple-500/20 px-3 py-2 transition ${
+                                state === "inherit"
+                                  ? "bg-[#3C2F57] text-white"
+                                  : "text-[#9A8EC2] hover:bg-[#251C38] hover:text-white"
+                              }`}
+                            >
+                              <Slash className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Cho phép"
+                              onClick={() => setBitState(item.bit, "allow")}
+                              className={`px-3 py-2 transition ${
+                                state === "allow"
+                                  ? "bg-[#23a55a] text-white"
+                                  : "text-[#9A8EC2] hover:bg-[#251C38] hover:text-[#23a55a]"
+                              }`}
+                            >
+                              <Check className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })
+                </div>
+              ))
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-3 border-t border-[#26272b] bg-[#2b2d31] px-5 py-3">
-            {saved && (
-              <span className="flex items-center gap-1 text-xs font-medium text-[#23a55a]">
-                <Check className="h-3.5 w-3.5" />
-                Đã lưu phân quyền
-              </span>
-            )}
+          <div className="flex items-center justify-between gap-3 border-t border-purple-500/15 bg-[#161122] px-6 py-4">
+            <div className="text-xs text-[#9A8EC2]">
+              {saved ? (
+                <span className="inline-flex items-center gap-1.5 font-medium text-[#23a55a]">
+                  <Check className="h-4 w-4" />
+                  Đã lưu phân quyền cho vai trò {selectedRole?.name}
+                </span>
+              ) : (
+                <span>Thay đổi sẽ áp dụng ngay cho mọi thành viên có vai trò này.</span>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={handleSave}
               disabled={saving || loading || !selectedRoleId}
-              className="flex items-center gap-1.5 rounded-md bg-[#23a55a] px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-[#1a8a48] disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-5 py-2 text-sm font-semibold text-white shadow-lg transition hover:brightness-110 disabled:opacity-50"
             >
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}
               Lưu phân quyền

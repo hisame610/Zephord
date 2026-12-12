@@ -15,7 +15,6 @@ use crate::{
 
 pub mod perm {
     pub const ADMINISTRATOR: i64 = 1 << 0;
-    #[allow(dead_code)]
     pub const MANAGE_SERVER: i64 = 1 << 1;
     pub const MANAGE_ROLES: i64 = 1 << 2;
     pub const MANAGE_CHANNELS: i64 = 1 << 3;
@@ -24,16 +23,35 @@ pub mod perm {
     pub const TIMEOUT_MEMBERS: i64 = 1 << 6;
     pub const MANAGE_MESSAGES: i64 = 1 << 7;
     pub const VIEW_CHANNEL: i64 = 1 << 8;
+    #[allow(dead_code)]
+    pub const VIEW_CHANNELS: i64 = VIEW_CHANNEL;
     pub const SEND_MESSAGES: i64 = 1 << 9;
     pub const ATTACH_FILES: i64 = 1 << 10;
     pub const CONNECT_VOICE: i64 = 1 << 11;
     pub const SPEAK_VOICE: i64 = 1 << 12;
     pub const MUTE_MEMBERS: i64 = 1 << 13;
     pub const MOVE_MEMBERS: i64 = 1 << 14;
+    pub const CREATE_INVITE: i64 = 1 << 15;
+    pub const MANAGE_SOUNDBOARD: i64 = 1 << 16;
+    pub const ADD_REACTIONS: i64 = 1 << 17;
+    pub const READ_MESSAGE_HISTORY: i64 = 1 << 18;
+    pub const MENTION_EVERYONE: i64 = 1 << 19;
+    pub const STREAM_VIDEO: i64 = 1 << 20;
+    pub const USE_SOUNDBOARD: i64 = 1 << 21;
+    pub const DEAFEN_MEMBERS: i64 = 1 << 22;
 
-    pub const DEFAULT_EVERYONE: i64 =
-        VIEW_CHANNEL | SEND_MESSAGES | ATTACH_FILES | CONNECT_VOICE | SPEAK_VOICE;
-    pub const ALL: i64 = (1 << 15) - 1;
+    pub const DEFAULT_EVERYONE: i64 = VIEW_CHANNEL
+        | CREATE_INVITE
+        | SEND_MESSAGES
+        | ATTACH_FILES
+        | ADD_REACTIONS
+        | READ_MESSAGE_HISTORY
+        | MENTION_EVERYONE
+        | CONNECT_VOICE
+        | SPEAK_VOICE
+        | STREAM_VIDEO
+        | USE_SOUNDBOARD;
+    pub const ALL: i64 = (1 << 23) - 1;
 }
 
 #[derive(Debug, Clone)]
@@ -241,7 +259,7 @@ pub async fn load_member_perm_context(
 
     let roles_fut = sqlx::query_as::<_, Role>(
         r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, created_at
+        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
         FROM roles
         WHERE server_id = $1
         ORDER BY position ASC, created_at ASC
@@ -340,7 +358,7 @@ pub async fn fetch_member_role_colors(
 
     let roles_fut = sqlx::query_as::<_, Role>(
         r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, created_at
+        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
         FROM roles
         WHERE server_id = $1
         "#,
@@ -405,7 +423,7 @@ pub async fn build_member_response(
 
     let roles_fut = sqlx::query_as::<_, Role>(
         r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, created_at
+        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
         FROM roles
         WHERE server_id = $1
         ORDER BY position ASC, created_at ASC

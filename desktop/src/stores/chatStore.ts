@@ -3,6 +3,12 @@ import { api } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { hasMentionForUser } from "../lib/mentions";
 import {
+  computeRolePreviewChannelPermissions,
+  hasPermission,
+  PERM,
+  type RolePreviewState,
+} from "../lib/permissions";
+import {
   playNotificationBeep,
   playSoundboardAudio,
   preloadSoundboardBuffers,
@@ -12,6 +18,7 @@ import type {
   Attachment,
   Channel,
   ChannelKind,
+  ChannelPermissionOverwrite,
   Invite,
   Message,
   Role,
@@ -43,6 +50,8 @@ interface ChatState {
   servers: ServerWithChannels[];
   membersByServer: Record<string, ServerMember[]>;
   rolesByServer: Record<string, Role[]>;
+  overwritesByServer: Record<string, ChannelPermissionOverwrite[]>;
+  rolePreview: RolePreviewState | null;
   soundsByServer: Record<string, ServerSound[]>;
   activeSoundToast: {
     id: string;
@@ -91,6 +100,21 @@ interface ChatState {
   pruneInactiveChannelCaches: () => void;
   loadServerMembers: (token: string, serverId: string) => Promise<void>;
   loadServerRoles: (token: string, serverId: string) => Promise<void>;
+  loadServerOverwrites: (
+    token: string,
+    serverId: string,
+  ) => Promise<ChannelPermissionOverwrite[]>;
+  setOverwritesForChannel: (
+    serverId: string,
+    channelId: string,
+    overwrite: ChannelPermissionOverwrite,
+  ) => void;
+  startRolePreview: (
+    token: string,
+    serverId: string,
+    roleId: string,
+  ) => Promise<void>;
+  stopRolePreview: () => void;
   loadServerSounds: (token: string, serverId: string) => Promise<void>;
   setRolesForServer: (serverId: string, roles: Role[]) => void;
   selectServer: (token: string, serverId: string) => Promise<void>;
@@ -106,6 +130,7 @@ interface ChatState {
     serverId: string,
     payload: { name: string; kind: ChannelKind },
   ) => Promise<Channel>;
+  getServerInvite: (token: string, serverId: string) => Promise<Invite>;
   createInvite: (
     token: string,
     serverId: string,
@@ -320,6 +345,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   servers: [],
   membersByServer: {},
   rolesByServer: {},
+  overwritesByServer: {},
+  rolePreview: null,
   soundsByServer: {},
   activeSoundToast: null,
   inspectedMemberUserId: null,
@@ -380,6 +407,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       servers: [],
       membersByServer: {},
       rolesByServer: {},
+      overwritesByServer: {},
+      rolePreview: null,
       soundsByServer: {},
       activeSoundToast: null,
       inspectedMemberUserId: null,
@@ -642,6 +671,114 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
+  loadServerOverwrites: async (token, serverId) => {
+    try {
+      const overwrites = await api.listServerOverwrites(token, serverId);
+      set((state) => ({
+        overwritesByServer: {
+          ...state.overwritesByServer,
+          [serverId]: overwrites,
+        },
+      }));
+      return overwrites;
+    } catch (err) {
+      console.warn("Failed to load server overwrites:", err);
+      return get().overwritesByServer[serverId] ?? [];
+    }
+  },
+
+  setOverwritesForChannel: (serverId, channelId, overwrite) => {
+    set((state) => {
+      const existing = state.overwritesByServer[serverId] ?? [];
+      const found = existing.some(
+        (o) => o.channel_id === channelId && o.role_id === overwrite.role_id,
+      );
+      const next = found
+        ? existing.map((o) =>
+            o.channel_id === channelId && o.role_id === overwrite.role_id
+              ? overwrite
+              : o,
+          )
+        : [...existing, overwrite];
+      return {
+        overwritesByServer: {
+          ...state.overwritesByServer,
+          [serverId]: next,
+        },
+      };
+    });
+  },
+
+  startRolePreview: async (token, serverId, roleId) => {
+    await Promise.all([
+      get().loadServerRoles(token, serverId),
+      get().loadServerOverwrites(token, serverId),
+    ]);
+
+    const state = get();
+    const server = state.servers.find((s) => s.id === serverId);
+    const roles = state.rolesByServer[serverId] ?? [];
+    const overwrites = state.overwritesByServer[serverId] ?? [];
+    const activeChannelId = state.activeChannelId;
+
+    let nextChannelId = activeChannelId;
+    if (server) {
+      const currentCh = server.channels.find((c) => c.id === activeChannelId);
+      const currentVisible = currentCh
+        ? hasPermission(
+            computeRolePreviewChannelPermissions(
+              roles,
+              overwrites,
+              roleId,
+              currentCh.id,
+            ),
+            PERM.VIEW_CHANNEL,
+          )
+        : false;
+      if (!currentVisible) {
+        const firstVisible = server.channels.find(
+          (c) =>
+            c.kind === "text" &&
+            hasPermission(
+              computeRolePreviewChannelPermissions(
+                roles,
+                overwrites,
+                roleId,
+                c.id,
+              ),
+              PERM.VIEW_CHANNEL,
+            ),
+        );
+        nextChannelId = firstVisible?.id ?? null;
+      }
+    }
+
+    set({
+      rolePreview: { serverId, roleId },
+      activeChannelId: nextChannelId,
+    });
+
+    if (nextChannelId && nextChannelId !== activeChannelId) {
+      await get().selectChannel(token, nextChannelId);
+    }
+  },
+
+  stopRolePreview: () => {
+    const state = get();
+    const server = state.servers.find((s) => s.id === state.activeServerId);
+    let nextChannelId = state.activeChannelId;
+    if (!nextChannelId && server) {
+      nextChannelId = pickDefaultTextChannel(server);
+    }
+    set({
+      rolePreview: null,
+      activeChannelId: nextChannelId,
+    });
+    if (nextChannelId && state.currentToken && nextChannelId !== state.activeChannelId) {
+      void get().selectChannel(state.currentToken, nextChannelId);
+    }
+  },
+
   setRolesForServer: (serverId, roles) => {
     set((state) => ({
       rolesByServer: {
@@ -655,7 +792,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const server = get().servers.find((s) => s.id === serverId);
     if (!server) return;
     const defaultChannelId = pickDefaultTextChannel(server);
-    set({ activeServerId: serverId, activeChannelId: defaultChannelId });
+    const prevPreview = get().rolePreview;
+    set({
+      activeServerId: serverId,
+      activeChannelId: defaultChannelId,
+      rolePreview:
+        prevPreview && prevPreview.serverId === serverId ? prevPreview : null,
+    });
     void get().loadServerMembers(token, serverId);
     void get().loadServerRoles(token, serverId);
     if (defaultChannelId) {
@@ -935,6 +1078,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return channel;
   },
 
+  getServerInvite: (token, serverId) => {
+    return api.getServerInvite(token, serverId);
+  },
+
   createInvite: (token, serverId, payload) => {
     return api.createInvite(token, serverId, payload);
   },
@@ -1092,7 +1239,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       voiceState.connectionState !== "connected" ||
       voiceState.activeChannelId !== channelId ||
       voiceState.serverMuted ||
-      !voiceState.canSpeak
+      voiceState.serverDeafened ||
+      !voiceState.canUseSoundboard
     ) {
       return wsClient.send({
         type: "play_sound",
@@ -1632,8 +1780,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       case "channel_created":
       case "channel_permissions_updated": {
-        const { currentToken } = get();
+        const { currentToken, overwritesByServer } = get();
         if (currentToken) {
+          if (
+            event.type === "channel_permissions_updated" &&
+            overwritesByServer[event.server_id] !== undefined
+          ) {
+            void get().loadServerOverwrites(currentToken, event.server_id);
+          }
           if (serversSyncTimer !== null) {
             window.clearTimeout(serversSyncTimer);
           }

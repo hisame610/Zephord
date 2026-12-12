@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Loader2, RefreshCw, X } from "lucide-react";
+import { Check, Copy, Sparkles, X } from "lucide-react";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
@@ -11,43 +11,62 @@ interface InviteModalProps {
   onClose: () => void;
 }
 
+function formatRemaining24h(expiresAt: string | null): string {
+  if (!expiresAt) return "Có hiệu lực trong 24 giờ";
+  const diffMs = Date.parse(expiresAt) - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) {
+    return "Mã mời sắp hết hạn và sẽ tự làm mới khi mở lại";
+  }
+  const totalMinutes = Math.max(1, Math.ceil(diffMs / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours > 0 && mins > 0) {
+    return `Có hiệu lực trong 24 giờ (còn ${hours} giờ ${mins} phút)`;
+  }
+  if (hours > 0) {
+    return `Có hiệu lực trong 24 giờ (còn ${hours} giờ)`;
+  }
+  return `Có hiệu lực trong 24 giờ (còn ${mins} phút)`;
+}
+
 export function InviteModal({
   serverId,
   serverName,
   onClose,
 }: InviteModalProps) {
   const token = useAuthStore((s) => s.token);
-  const createInvite = useChatStore((s) => s.createInvite);
+  const getServerInvite = useChatStore((s) => s.getServerInvite);
 
   const [invite, setInvite] = useState<Invite | null>(null);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const generateInvite = async () => {
-    if (!token || !serverId) return;
+  useEffect(() => {
+    if (!serverId || !token) return;
+    let cancelled = false;
+    setInvite(null);
+    setCopied(false);
     setLoading(true);
     setError(null);
-    try {
-      const created = await createInvite(token, serverId, {
-        expires_in_hours: 24,
-      });
-      setInvite(created);
-    } catch (err) {
-      setError(formatVietnameseError(err, "Không thể tạo mã mời."));
-    } finally {
-      setLoading(false);
-    }
-  };
 
-  useEffect(() => {
-    if (serverId) {
-      setInvite(null);
-      setCopied(false);
-      void generateInvite();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverId]);
+    getServerInvite(token, serverId)
+      .then((res) => {
+        if (!cancelled) setInvite(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(formatVietnameseError(err, "Không thể tải mã mời."));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [serverId, token, getServerInvite]);
 
   if (!serverId) return null;
 
@@ -65,10 +84,18 @@ export function InviteModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
       <div className="w-full max-w-md rounded-xl border border-[#1e1f22] bg-[#313338] p-6 shadow-2xl">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-base font-bold text-white">
-            Mời bạn bè vào {serverName}
-          </h2>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="truncate text-base font-bold text-white">
+              Mời bạn bè vào {serverName}
+            </h2>
+            {invite?.is_permanent && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#b545f0]/45 bg-[#b545f0]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#e879f9]">
+                <Sparkles className="h-3 w-3" />
+                Mã mời vĩnh viễn
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -79,8 +106,9 @@ export function InviteModal({
         </div>
 
         <p className="mb-4 text-sm text-[#b5bac1]">
-          Chia sẻ mã mời dưới đây để người khác tham gia server (có hiệu lực 24
-          giờ):
+          {invite?.is_permanent
+            ? "Chia sẻ mã mời cố định bên dưới để bạn bè tham gia máy chủ bất cứ lúc nào."
+            : "Chia sẻ mã mời dưới đây để bạn bè tham gia máy chủ:"}
         </p>
 
         {error && (
@@ -93,7 +121,7 @@ export function InviteModal({
           <input
             type="text"
             readOnly
-            value={loading ? "Đang tạo mã mời..." : (invite?.code ?? "")}
+            value={loading ? "Đang tải mã mời..." : (invite?.code ?? "")}
             className="flex-1 bg-transparent px-2 text-sm font-mono text-white outline-none"
           />
           <button
@@ -116,21 +144,23 @@ export function InviteModal({
           </button>
         </div>
 
-        <div className="mt-4 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => void generateInvite()}
-            disabled={loading}
-            className="flex items-center gap-1.5 text-xs font-medium text-[#949ba4] hover:text-white disabled:opacity-50"
-          >
-            {loading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
-            )}
-            Tạo mã mới
-          </button>
+        {invite && !invite.is_permanent && (
+          <div className="mt-3 space-y-1 rounded-lg border border-[#3f4147]/70 bg-[#2b2d31] px-3 py-2 text-xs">
+            <div className="font-medium text-[#dbdee1]">
+              {formatRemaining24h(invite.expires_at)}
+            </div>
+            <p className="text-[11px] leading-relaxed text-[#949ba4]">
+              Máy chủ hoạt động trên 100 giờ sẽ tự động mở khóa mã mời vĩnh viễn
+              (còn{" "}
+              <strong className="text-[#dbdee1]">
+                {invite.hours_until_permanent} giờ
+              </strong>
+              ).
+            </p>
+          </div>
+        )}
 
+        <div className="mt-4 flex items-center justify-end">
           <button
             type="button"
             onClick={onClose}

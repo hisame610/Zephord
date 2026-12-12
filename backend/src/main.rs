@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod email;
 mod error;
 mod models;
 mod permissions;
@@ -51,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
         ws_hub: Arc::new(WsHub::new()),
         http_client: reqwest::Client::new(),
         qr_sessions: Arc::new(RwLock::new(HashMap::new())),
+        pending_registrations: Arc::new(RwLock::new(HashMap::new())),
     };
 
     let cors_layer = build_cors_layer(config.cors_origins.as_deref());

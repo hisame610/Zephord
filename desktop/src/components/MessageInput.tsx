@@ -11,14 +11,20 @@ import {
   useState,
 } from "react";
 import {
+  Bold,
   Clock,
+  Code,
+  EyeOff,
   FileText,
+  Italic,
   Loader2,
   Lock,
   Paperclip,
   Reply,
   Send,
   Smile,
+  Strikethrough,
+  Underline,
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
@@ -139,6 +145,10 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
 
     const [draft, setDraft] = useState("");
     const [cursorPos, setCursorPos] = useState(0);
+    const [selectionRange, setSelectionRange] = useState<{
+      start: number;
+      end: number;
+    } | null>(null);
     const [mentionIndex, setMentionIndex] = useState(0);
     const [showComposerEmoji, setShowComposerEmoji] = useState(false);
     const [pendingFiles, setPendingFiles] = useState<PendingUploadFile[]>([]);
@@ -174,6 +184,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
 
     useEffect(() => {
       setShowComposerEmoji(false);
+      setSelectionRange(null);
     }, [channelId]);
 
     useEffect(() => {
@@ -351,9 +362,76 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       const nextCursor = start + emoji.length;
       setDraft(nextDraft);
       setCursorPos(nextCursor);
+      setSelectionRange(null);
       requestAnimationFrame(() => {
         textareaRef.current?.focus();
         textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+      });
+    };
+
+    const syncSelectionFromEl = (el: HTMLTextAreaElement) => {
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? 0;
+      setCursorPos(start);
+      if (end > start) {
+        setSelectionRange({ start, end });
+      } else {
+        setSelectionRange(null);
+      }
+    };
+
+    const applyFormatMarker = (marker: string) => {
+      const el = textareaRef.current;
+      const range = selectionRange;
+      if (!el || !range || range.end <= range.start) return;
+
+      const { start, end } = range;
+      const selected = draft.slice(start, end);
+      const mLen = marker.length;
+
+      let nextDraft: string;
+      let nextStart: number;
+      let nextEnd: number;
+
+      const hasOuterMarkers =
+        start >= mLen &&
+        draft.slice(start - mLen, start) === marker &&
+        draft.slice(end, end + mLen) === marker;
+
+      const hasInnerMarkers =
+        selected.length >= mLen * 2 &&
+        selected.startsWith(marker) &&
+        selected.endsWith(marker);
+
+      if (hasOuterMarkers) {
+        nextDraft =
+          draft.slice(0, start - mLen) +
+          selected +
+          draft.slice(end + mLen);
+        nextStart = start - mLen;
+        nextEnd = end - mLen;
+      } else if (hasInnerMarkers) {
+        const unwrapped = selected.slice(mLen, selected.length - mLen);
+        nextDraft = draft.slice(0, start) + unwrapped + draft.slice(end);
+        nextStart = start;
+        nextEnd = start + unwrapped.length;
+      } else {
+        nextDraft =
+          draft.slice(0, start) +
+          marker +
+          selected +
+          marker +
+          draft.slice(end);
+        nextStart = start + mLen;
+        nextEnd = end + mLen;
+      }
+
+      setDraft(nextDraft);
+      setCursorPos(nextEnd);
+      setSelectionRange(nextEnd > nextStart ? { start: nextStart, end: nextEnd } : null);
+      requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(nextStart, nextEnd);
       });
     };
 
@@ -384,6 +462,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       if (sendMessage(channelId, content, replyTo, uploadedAttachments)) {
         setDraft("");
         setCursorPos(0);
+        setSelectionRange(null);
         onCancelReply();
         clearPendingFiles();
       }
@@ -473,6 +552,39 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     return (
       <div className="relative shrink-0 px-4 pb-4">
         <TypingIndicator channelId={channelId} currentUserId={currentUserId} />
+
+        {selectionRange &&
+          selectionRange.end > selectionRange.start &&
+          !(mentionOptions.length > 0 && activeMentionMatch) && (
+            <div className="mb-1.5 inline-flex items-center gap-0.5 rounded-lg border border-[#3f4147] bg-[#161122] p-1 shadow-xl">
+              {(
+                [
+                  { marker: "**", label: "In đậm", icon: Bold },
+                  { marker: "*", label: "In nghiêng", icon: Italic },
+                  { marker: "__", label: "Gạch dưới", icon: Underline },
+                  { marker: "~~", label: "Gạch ngang", icon: Strikethrough },
+                  { marker: "`", label: "Mã lệnh", icon: Code },
+                  { marker: "||", label: "Ẩn nội dung", icon: EyeOff },
+                ] as const
+              ).map((tool) => {
+                const Icon = tool.icon;
+                return (
+                  <button
+                    key={tool.marker}
+                    type="button"
+                    title={`${tool.label} (${tool.marker}...${tool.marker})`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyFormatMarker(tool.marker);
+                    }}
+                    className="rounded-md p-1.5 text-[#c4b5fd] transition hover:bg-[#5865f2] hover:text-white"
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
         {mentionOptions.length > 0 && activeMentionMatch && (
           <div className="absolute bottom-full left-4 right-4 z-30 mb-1 max-h-56 overflow-y-auto rounded-lg border border-[#1e1f22] bg-[#1e1f22] p-1.5 shadow-2xl">
@@ -615,27 +727,30 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);
-              setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              syncSelectionFromEl(e.target);
               if (e.target.value.trim()) {
                 sendTyping(channelId);
               }
             }}
             onPaste={handlePaste}
+            onSelect={(e) =>
+              syncSelectionFromEl(e.target as HTMLTextAreaElement)
+            }
             onClick={(e) =>
-              setCursorPos(
-                (e.target as HTMLTextAreaElement).selectionStart ?? 0,
-              )
+              syncSelectionFromEl(e.target as HTMLTextAreaElement)
+            }
+            onMouseUp={(e) =>
+              syncSelectionFromEl(e.target as HTMLTextAreaElement)
             }
             onKeyUp={(e) =>
-              setCursorPos(
-                (e.target as HTMLTextAreaElement).selectionStart ?? 0,
-              )
+              syncSelectionFromEl(e.target as HTMLTextAreaElement)
             }
+            onBlur={() => setSelectionRange(null)}
             onKeyDown={handleComposerKeyDown}
             placeholder={
               channelKind === "voice"
                 ? `Nhắn tin vào phòng thoại ${channelName}...`
-                : `Nhắn tin vào #${channelName} (Markdown, ||spoiler||, @mention, Ctrl+V dán ảnh)`
+                : `Nhắn tin vào #${channelName} (bôi đen để định dạng, @nhắc tên, Ctrl+V dán ảnh)`
             }
             className="max-h-32 flex-1 resize-none bg-transparent py-1 text-sm text-white placeholder-[#80848e] outline-none"
           />
@@ -643,7 +758,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
           <div className="relative flex shrink-0 items-center gap-1">
             <button
               type="button"
-              title="Chèn Emoji"
+              title="Chèn biểu cảm"
               onClick={() => setShowComposerEmoji((prev) => !prev)}
               className="rounded-md p-2 text-[#b5bac1] transition hover:bg-[#4e5058] hover:text-white"
             >

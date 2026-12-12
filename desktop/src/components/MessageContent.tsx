@@ -15,9 +15,33 @@ import remarkGfm from "remark-gfm";
 interface MessageContentProps {
   content: string;
   currentUsername?: string | null;
+  isSelf?: boolean;
 }
 
-function SpoilerSpan({ text }: { text: string }) {
+const UNDERLINE_START = "\uE000";
+const UNDERLINE_END = "\uE001";
+
+function preprocessUnderlineOutsideCode(raw: string): string {
+  // Split out fenced code blocks and inline code spans so __ inside code stays literal
+  const codeSegments = raw.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return codeSegments
+    .map((segment, idx) => {
+      if (idx % 2 === 1) return segment;
+      return segment.replace(
+        /__([^_\n](?:.*?[^_\n])?)__/g,
+        `${UNDERLINE_START}$1${UNDERLINE_END}`,
+      );
+    })
+    .join("");
+}
+
+function SpoilerSpan({
+  text,
+  isSelf,
+}: {
+  text: string;
+  isSelf?: boolean;
+}) {
   const [revealed, setRevealed] = useState(false);
 
   return (
@@ -27,11 +51,13 @@ function SpoilerSpan({ text }: { text: string }) {
         e.stopPropagation();
         setRevealed((prev) => !prev);
       }}
-      title={revealed ? "Bấm để ẩn spoiler" : "Spoiler — bấm để xem"}
+      title={revealed ? "Bấm để ẩn nội dung" : "Nội dung bị che — bấm để xem"}
       className={`inline rounded px-1 py-0.5 text-left transition ${
         revealed
-          ? "bg-[#3f4147] text-[#dbdee1]"
-          : "cursor-pointer select-none bg-[#1a1b1e] text-transparent hover:bg-[#232428]"
+          ? isSelf
+            ? "bg-black/30 text-white"
+            : "bg-[#3b2d59] text-white"
+          : "cursor-pointer select-none bg-[#0f0b16] text-transparent hover:bg-[#161122]"
       }`}
     >
       <span className={revealed ? "" : "blur-[3px]"}>{text}</span>
@@ -59,13 +85,13 @@ function CodeBlock({
   };
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-md border border-[#1e1f22] bg-[#1e1f22]">
-      <div className="flex items-center justify-between border-b border-[#2b2d31] bg-[#18191c] px-3 py-1 text-[11px] text-[#949ba4]">
-        <span className="font-mono uppercase">{language || "text"}</span>
+    <div className="my-1.5 overflow-hidden rounded-lg border border-[#1e1f22] bg-[#0f0b16]">
+      <div className="flex items-center justify-between border-b border-[#2b2d31] bg-[#161122] px-3 py-1 text-[11px] text-[#c4b5fd]">
+        <span className="font-mono uppercase">{language || "mã"}</span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[#b5bac1] transition hover:bg-[#2b2d31] hover:text-white"
+          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
         >
           {copied ? (
             <>
@@ -75,12 +101,12 @@ function CodeBlock({
           ) : (
             <>
               <Copy className="h-3 w-3" />
-              <span>Copy</span>
+              <span>Sao chép</span>
             </>
           )}
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-[#dbdee1]">
+      <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-[#ede9fe]">
         <code>{code}</code>
       </pre>
     </div>
@@ -96,7 +122,7 @@ function MarkdownCode({
     return <code className={className}>{children}</code>;
   }
   return (
-    <code className="rounded bg-[#1e1f22] px-1.5 py-0.5 font-mono text-[12px] text-[#e3e5e8]">
+    <code className="rounded bg-[#0f0b16]/65 px-1.5 py-0.5 font-mono text-[12px] text-[#f3e8ff]">
       {children}
     </code>
   );
@@ -116,17 +142,21 @@ function MarkdownPre({ children }: ComponentPropsWithoutRef<"pre">) {
     return <CodeBlock language={langMatch?.[1]} code={rawCode} />;
   }
   return (
-    <pre className="my-1.5 overflow-x-auto rounded-md bg-[#1e1f22] p-3 font-mono text-xs">
+    <pre className="my-1.5 overflow-x-auto rounded-lg bg-[#0f0b16] p-3 font-mono text-xs">
       {children}
     </pre>
   );
 }
 
-function formatTextWithSpoilersAndMentions(
+function formatTextWithRichTokens(
   text: string,
   currentUsername?: string | null,
+  isSelf?: boolean,
 ): ReactNode[] {
-  const tokenRegex = /(\|\|.+?\|\||(?<![a-zA-Z0-9_])@[a-zA-Z0-9_]+)/g;
+  const tokenRegex = new RegExp(
+    `(${UNDERLINE_START}.+?${UNDERLINE_END}|\\|\\|.+?\\|\\||(?<![a-zA-Z0-9_])@[a-zA-Z0-9_]+)`,
+    "g",
+  );
   const parts: ReactNode[] = [];
   let lastIndex = 0;
 
@@ -137,9 +167,27 @@ function formatTextWithSpoilersAndMentions(
     }
 
     const token = match[0];
-    if (token.startsWith("||") && token.endsWith("||") && token.length > 4) {
+    if (token.startsWith(UNDERLINE_START) && token.endsWith(UNDERLINE_END)) {
+      const inner = token.slice(1, -1);
       parts.push(
-        <SpoilerSpan key={`${matchIndex}-sp`} text={token.slice(2, -2)} />,
+        <u
+          key={`${matchIndex}-u`}
+          className="underline decoration-current underline-offset-2"
+        >
+          {formatTextWithRichTokens(inner, currentUsername, isSelf)}
+        </u>,
+      );
+    } else if (
+      token.startsWith("||") &&
+      token.endsWith("||") &&
+      token.length > 4
+    ) {
+      parts.push(
+        <SpoilerSpan
+          key={`${matchIndex}-sp`}
+          text={token.slice(2, -2)}
+          isSelf={isSelf}
+        />,
       );
     } else if (token.startsWith("@")) {
       const target = token.slice(1).toLowerCase();
@@ -152,8 +200,10 @@ function formatTextWithSpoilersAndMentions(
           key={`${matchIndex}-mn`}
           className={`rounded px-1 py-0.5 font-medium ${
             isMeOrEveryone
-              ? "bg-amber-500/25 text-amber-200"
-              : "bg-[#5865f2]/25 text-[#c9cdfb]"
+              ? "bg-amber-400/25 text-amber-200"
+              : isSelf
+                ? "bg-white/20 text-white"
+                : "bg-[#5865f2]/25 text-[#e9d5ff]"
           }`}
         >
           {token}
@@ -176,10 +226,11 @@ function formatTextWithSpoilersAndMentions(
 function decorateChildren(
   children: ReactNode,
   currentUsername?: string | null,
+  isSelf?: boolean,
 ): ReactNode {
   return Children.map(children, (child) => {
     if (typeof child === "string") {
-      return formatTextWithSpoilersAndMentions(child, currentUsername);
+      return formatTextWithRichTokens(child, currentUsername, isSelf);
     }
     if (
       isValidElement<{ children?: ReactNode }>(child) &&
@@ -192,7 +243,11 @@ function decorateChildren(
     ) {
       return cloneElement(child, {
         ...child.props,
-        children: decorateChildren(child.props.children, currentUsername),
+        children: decorateChildren(
+          child.props.children,
+          currentUsername,
+          isSelf,
+        ),
       });
     }
     return child;
@@ -202,30 +257,38 @@ function decorateChildren(
 export const MessageContent = memo(function MessageContent({
   content,
   currentUsername,
+  isSelf = false,
 }: MessageContentProps) {
+  const preparedContent = useMemo(
+    () => preprocessUnderlineOutsideCode(content),
+    [content],
+  );
+
   const components = useMemo(
     () => ({
       p: ({ children }: ComponentPropsWithoutRef<"p">) => (
         <p className="whitespace-pre-wrap break-words [&:not(:last-child)]:mb-1.5">
-          {decorateChildren(children, currentUsername)}
+          {decorateChildren(children, currentUsername, isSelf)}
         </p>
       ),
       strong: ({ children }: ComponentPropsWithoutRef<"strong">) => (
-        <strong className="font-semibold text-white">
-          {decorateChildren(children, currentUsername)}
+        <strong className="font-bold text-white">
+          {decorateChildren(children, currentUsername, isSelf)}
         </strong>
       ),
       em: ({ children }: ComponentPropsWithoutRef<"em">) => (
-        <em className="italic">{decorateChildren(children, currentUsername)}</em>
+        <em className="italic">
+          {decorateChildren(children, currentUsername, isSelf)}
+        </em>
       ),
       del: ({ children }: ComponentPropsWithoutRef<"del">) => (
-        <del className="text-[#949ba4] line-through">
-          {decorateChildren(children, currentUsername)}
+        <del className="line-through opacity-75">
+          {decorateChildren(children, currentUsername, isSelf)}
         </del>
       ),
       blockquote: ({ children }: ComponentPropsWithoutRef<"blockquote">) => (
-        <blockquote className="my-1 border-l-4 border-[#4e5058] pl-3 text-[#b5bac1]">
-          {decorateChildren(children, currentUsername)}
+        <blockquote className="my-1 border-l-4 border-white/30 pl-3 opacity-90">
+          {decorateChildren(children, currentUsername, isSelf)}
         </blockquote>
       ),
       ul: ({ children }: ComponentPropsWithoutRef<"ul">) => (
@@ -235,14 +298,16 @@ export const MessageContent = memo(function MessageContent({
         <ol className="my-1 list-decimal space-y-0.5 pl-5">{children}</ol>
       ),
       li: ({ children }: ComponentPropsWithoutRef<"li">) => (
-        <li>{decorateChildren(children, currentUsername)}</li>
+        <li>{decorateChildren(children, currentUsername, isSelf)}</li>
       ),
       a: ({ href, children }: ComponentPropsWithoutRef<"a">) => (
         <a
           href={href}
           target="_blank"
           rel="noreferrer noopener"
-          className="text-[#00a8fc] hover:underline"
+          className={`underline underline-offset-2 ${
+            isSelf ? "text-white hover:text-white/85" : "text-[#e879f9] hover:text-[#f0abfc]"
+          }`}
         >
           {children}
         </a>
@@ -250,13 +315,17 @@ export const MessageContent = memo(function MessageContent({
       pre: MarkdownPre,
       code: MarkdownCode,
     }),
-    [currentUsername],
+    [currentUsername, isSelf],
   );
 
   return (
-    <div className="markdown-body break-words text-sm leading-relaxed text-[#dbdee1]">
+    <div
+      className={`markdown-body break-words text-sm leading-relaxed ${
+        isSelf ? "text-white" : "text-[#ede9fe]"
+      }`}
+    >
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {content}
+        {preparedContent}
       </ReactMarkdown>
     </div>
   );

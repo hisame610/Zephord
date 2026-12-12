@@ -8,6 +8,7 @@ import type {
   ChannelReadStateResponse,
   Invite,
   Message,
+  OtpActionResponse,
   QrInitResponse,
   QrScanResponse,
   QrStatusResponse,
@@ -116,6 +117,35 @@ export const api = {
     display_name?: string;
   }): Promise<AuthResponse> {
     return request<AuthResponse>("/api/v1/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  requestRegisterOtp(payload: {
+    username: string;
+    email: string;
+    password: string;
+    display_name?: string;
+  }): Promise<OtpActionResponse> {
+    return request<OtpActionResponse>("/api/v1/auth/register/request-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  verifyRegisterOtp(payload: {
+    email: string;
+    code: string;
+  }): Promise<AuthResponse> {
+    return request<AuthResponse>("/api/v1/auth/register/verify-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  resendRegisterOtp(payload: { email: string }): Promise<OtpActionResponse> {
+    return request<OtpActionResponse>("/api/v1/auth/register/resend-otp", {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -245,6 +275,14 @@ export const api = {
     );
   },
 
+  getServerInvite(token: string, serverId: string): Promise<Invite> {
+    return request<Invite>(
+      `/api/v1/servers/${serverId}/invites`,
+      { method: "GET" },
+      token,
+    );
+  },
+
   createInvite(
     token: string,
     serverId: string,
@@ -366,6 +404,7 @@ export const api = {
       color?: string | null;
       permissions?: number;
       position?: number;
+      hoist?: boolean;
     },
   ): Promise<Role> {
     return request<Role>(
@@ -388,6 +427,7 @@ export const api = {
       clear_color?: boolean;
       permissions?: number;
       position?: number;
+      hoist?: boolean;
     },
   ): Promise<Role> {
     return request<Role>(
@@ -395,6 +435,21 @@ export const api = {
       {
         method: "PATCH",
         body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  reorderRoles(
+    token: string,
+    serverId: string,
+    roleIds: string[],
+  ): Promise<Role[]> {
+    return request<Role[]>(
+      `/api/v1/servers/${serverId}/roles/reorder`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ role_ids: roleIds }),
       },
       token,
     );
@@ -434,6 +489,17 @@ export const api = {
   ): Promise<ChannelPermissionOverwrite[]> {
     return request<ChannelPermissionOverwrite[]>(
       `/api/v1/channels/${channelId}/overwrites`,
+      {},
+      token,
+    );
+  },
+
+  listServerOverwrites(
+    token: string,
+    serverId: string,
+  ): Promise<ChannelPermissionOverwrite[]> {
+    return request<ChannelPermissionOverwrite[]>(
+      `/api/v1/servers/${serverId}/overwrites`,
       {},
       token,
     );

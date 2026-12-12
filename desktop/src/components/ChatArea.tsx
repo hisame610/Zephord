@@ -1,11 +1,20 @@
 import { DragEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Hash, Loader2, Pin, Tv, Upload, Users, Volume2 } from "lucide-react";
-import { hasPermission, PERM } from "../lib/permissions";
+import {
+  hasPermission,
+  PERM,
+  resolveEffectiveChannelPermissions,
+} from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
-import type { Message, ServerMember } from "../types/api";
+import type {
+  ChannelPermissionOverwrite,
+  Message,
+  Role,
+  ServerMember,
+} from "../types/api";
 import { MembersSidebar } from "./MembersSidebar";
 import { MessageInput, type MessageInputHandle } from "./MessageInput";
 import { MessageItem } from "./MessageItem";
@@ -14,6 +23,8 @@ import { VoiceStage } from "./VoiceStage";
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
+const EMPTY_ROLES: Role[] = [];
+const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 
 export function ChatArea() {
   const token = useAuthStore((s) => s.token);
@@ -47,7 +58,6 @@ export function ChatArea() {
       Boolean(s.activeChannelId) &&
       s.loadingMessagesChannelId === s.activeChannelId,
   );
-  const wsStatus = useChatStore((s) => s.wsStatus);
   const wsError = useChatStore((s) => s.wsError);
 
   const loadOlderMessages = useChatStore((s) => s.loadOlderMessages);
@@ -67,6 +77,17 @@ export function ChatArea() {
       ? (s.membersByServer[s.activeServerId] ?? EMPTY_MEMBERS)
       : EMPTY_MEMBERS,
   );
+  const activeRoles = useChatStore((s) =>
+    s.activeServerId
+      ? (s.rolesByServer[s.activeServerId] ?? EMPTY_ROLES)
+      : EMPTY_ROLES,
+  );
+  const activeOverwrites = useChatStore((s) =>
+    s.activeServerId
+      ? (s.overwritesByServer[s.activeServerId] ?? EMPTY_OVERWRITES)
+      : EMPTY_OVERWRITES,
+  );
+  const rolePreview = useChatStore((s) => s.rolePreview);
 
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [showPins, setShowPins] = useState(false);
@@ -170,23 +191,39 @@ export function ChatArea() {
     setStageLayout("side");
   }, [token, voiceActiveChannelId, selectChannel]);
 
-  const isServerOwner = Boolean(
-    currentUserId && activeServer?.owner_id === currentUserId,
+  const { isEffectiveOwner, channelPerms } =
+    resolveEffectiveChannelPermissions(
+      activeServer,
+      activeChannel,
+      currentUserId,
+      activeRoles,
+      activeOverwrites,
+      rolePreview,
+    );
+  const canViewChannel = Boolean(
+    activeChannel &&
+      (isEffectiveOwner || hasPermission(channelPerms, PERM.VIEW_CHANNEL)),
+  );
+  const canReadHistory = Boolean(
+    activeChannel &&
+      (isEffectiveOwner ||
+        hasPermission(channelPerms, PERM.READ_MESSAGE_HISTORY)),
   );
   const canManageMessages = Boolean(
     activeChannel &&
-      (isServerOwner ||
-        hasPermission(activeChannel.my_permissions, PERM.MANAGE_MESSAGES)),
+      (isEffectiveOwner || hasPermission(channelPerms, PERM.MANAGE_MESSAGES)),
   );
   const canSendMessages = Boolean(
     activeChannel &&
-      (isServerOwner ||
-        hasPermission(activeChannel.my_permissions, PERM.SEND_MESSAGES)),
+      (isEffectiveOwner || hasPermission(channelPerms, PERM.SEND_MESSAGES)),
   );
   const canAttachFiles = Boolean(
     activeChannel &&
-      (isServerOwner ||
-        hasPermission(activeChannel.my_permissions, PERM.ATTACH_FILES)),
+      (isEffectiveOwner || hasPermission(channelPerms, PERM.ATTACH_FILES)),
+  );
+  const canAddReactions = Boolean(
+    activeChannel &&
+      (isEffectiveOwner || hasPermission(channelPerms, PERM.ADD_REACTIONS)),
   );
   const myMember = currentUserId
     ? activeMembers.find((m) => m.user_id === currentUserId)
@@ -240,7 +277,9 @@ export function ChatArea() {
           {voiceConnectionState === "connected" && (
             <button
               type="button"
-              title={showVoiceStage ? "Ẩn Voice Stage" : "Xem Voice Stage"}
+              title={
+                showVoiceStage ? "Ẩn Sân khấu phát" : "Xem Sân khấu phát"
+              }
               onClick={() => setShowVoiceStage(!showVoiceStage)}
               className={`inline-flex items-center gap-1.5 rounded px-2 py-1 font-semibold transition ${
                 showVoiceStage
@@ -249,10 +288,10 @@ export function ChatArea() {
               }`}
             >
               <Tv className="h-3.5 w-3.5" />
-              <span>Stage</span>
+              <span>Sân khấu phát</span>
               {voiceVideoCount > 0 && (
                 <span className="rounded bg-rose-600 px-1 py-0.2 text-[9px] font-bold text-white">
-                  LIVE {voiceVideoCount}
+                  TRỰC TIẾP {voiceVideoCount}
                 </span>
               )}
             </button>
@@ -296,25 +335,6 @@ export function ChatArea() {
               </button>
             </>
           )}
-
-          <div className="ml-1 flex items-center gap-2">
-            <span
-              className={`inline-block h-2 w-2 rounded-full ${
-                wsStatus === "connected"
-                  ? "bg-[#23a55a]"
-                  : wsStatus === "connecting"
-                    ? "bg-amber-400"
-                    : "bg-rose-500"
-              }`}
-            />
-            <span className="text-[#949ba4]">
-              {wsStatus === "connected"
-                ? "Trực tuyến"
-                : wsStatus === "connecting"
-                  ? "Đang kết nối..."
-                  : "Mất kết nối"}
-            </span>
-          </div>
         </div>
       </header>
 
@@ -346,7 +366,7 @@ export function ChatArea() {
         const chatPane = !activeChannel ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-[#949ba4]">
             <span>
-              Hãy chọn hoặc tạo một Server và kênh văn bản / phòng thoại để bắt đầu trò chuyện.
+              Hãy chọn hoặc tạo một Máy chủ và kênh văn bản / phòng thoại để bắt đầu trò chuyện.
             </span>
             {voiceConnectionState === "connected" &&
               voiceActiveChannelId &&
@@ -381,7 +401,15 @@ export function ChatArea() {
                 </div>
               )}
 
-              {isLoadingMessages && messages.length === 0 ? (
+              {!canViewChannel ? (
+                <div className="flex h-full items-center justify-center text-center text-sm text-[#9A8EC2]">
+                  Vai trò đang xem trước không có quyền xem kênh này.
+                </div>
+              ) : !canReadHistory ? (
+                <div className="flex h-full items-center justify-center text-center text-sm text-[#9A8EC2]">
+                  Bạn không có quyền đọc lịch sử tin nhắn trong kênh này.
+                </div>
+              ) : isLoadingMessages && messages.length === 0 ? (
                 <div className="flex h-full items-center justify-center text-[#949ba4]">
                   <Loader2 className="h-6 w-6 animate-spin" />
                 </div>
@@ -396,24 +424,54 @@ export function ChatArea() {
                   . Hãy gửi lời chào đầu tiên!
                 </div>
               ) : (
-                <div className="space-y-3">
-                  {messages.map((msg) => (
-                    <MessageItem
-                      key={msg.id}
-                      message={msg}
-                      channelId={activeChannel.id}
-                      token={token}
-                      currentUserId={currentUserId}
-                      currentUsername={currentUsername}
-                      currentDisplayName={currentDisplayName}
-                      currentAvatarUrl={currentAvatarUrl}
-                      canManageMessages={canManageMessages}
-                      isHighlighted={highlightedMessageId === msg.id}
-                      onReply={handleReply}
-                      onJumpToMessage={scrollToMessage}
-                      registerRef={registerRef}
-                    />
-                  ))}
+                <div className="space-y-1">
+                  {messages.map((msg, idx) => {
+                    const prev = idx > 0 ? messages[idx - 1] : null;
+                    const next =
+                      idx + 1 < messages.length ? messages[idx + 1] : null;
+                    const msgTime = Date.parse(msg.created_at);
+                    const prevTime = prev ? Date.parse(prev.created_at) : NaN;
+                    const nextTime = next ? Date.parse(next.created_at) : NaN;
+
+                    const isGroupedWithPrev = Boolean(
+                      prev &&
+                        prev.author_id === msg.author_id &&
+                        !msg.reply_to &&
+                        Number.isFinite(msgTime) &&
+                        Number.isFinite(prevTime) &&
+                        msgTime - prevTime < 3 * 60 * 1000,
+                    );
+
+                    const isGroupedWithNext = Boolean(
+                      next &&
+                        next.author_id === msg.author_id &&
+                        !next.reply_to &&
+                        Number.isFinite(msgTime) &&
+                        Number.isFinite(nextTime) &&
+                        nextTime - msgTime < 3 * 60 * 1000,
+                    );
+
+                    return (
+                      <MessageItem
+                        key={msg.id}
+                        message={msg}
+                        channelId={activeChannel.id}
+                        token={token}
+                        currentUserId={currentUserId}
+                        currentUsername={currentUsername}
+                        currentDisplayName={currentDisplayName}
+                        currentAvatarUrl={currentAvatarUrl}
+                        canManageMessages={canManageMessages}
+                        canAddReactions={canAddReactions}
+                        isHighlighted={highlightedMessageId === msg.id}
+                        isGroupedWithPrev={isGroupedWithPrev}
+                        isGroupedWithNext={isGroupedWithNext}
+                        onReply={handleReply}
+                        onJumpToMessage={scrollToMessage}
+                        registerRef={registerRef}
+                      />
+                    );
+                  })}
                 </div>
               )}
 

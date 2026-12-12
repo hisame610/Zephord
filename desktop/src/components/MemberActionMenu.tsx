@@ -115,6 +115,9 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
   const canMuteMembers =
     !targetIsOwner &&
     hasPermission(server.my_permissions, PERM.MUTE_MEMBERS);
+  const canDeafenMembers =
+    !targetIsOwner &&
+    hasPermission(server.my_permissions, PERM.DEAFEN_MEMBERS);
   const canMoveMembers =
     !targetIsOwner &&
     targetVoiceChannelId !== null &&
@@ -245,19 +248,19 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                 {targetTimedOut && (
                   <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
                     <Clock className="h-3 w-3" />
-                    Đang bị Timeout
+                    Đang bị tạm khóa
                   </span>
                 )}
                 {target.server_muted && (
                   <span className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
                     <MicOff className="h-3 w-3" />
-                    Server Mute
+                    Tắt mic máy chủ
                   </span>
                 )}
                 {target.server_deafened && (
                   <span className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
                     <HeadphoneOff className="h-3 w-3" />
-                    Server Deafen
+                    Tắt loa máy chủ
                   </span>
                 )}
               </div>
@@ -378,7 +381,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
             <div className="border-t border-[#3f4147]/70 pt-3">
               <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
                 <Clock className="h-3.5 w-3.5" />
-                Cấm tạm thời (Timeout)
+                Tạm khóa thành viên
               </p>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -412,7 +415,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                     onClick={() => handleTimeout(null)}
                     className="rounded-md bg-[#23a55a]/20 px-2.5 py-1.5 text-xs font-semibold text-[#23a55a] hover:bg-[#23a55a]/30"
                   >
-                    Gỡ timeout
+                    Gỡ tạm khóa
                   </button>
                 )}
               </div>
@@ -420,57 +423,63 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
           )}
 
           {/* Voice Moderation */}
-          {(canMuteMembers || canMoveMembers) && (
+          {(canMuteMembers || canDeafenMembers || canMoveMembers) && (
             <div className="space-y-2.5 border-t border-[#3f4147]/70 pt-3">
               <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
                 <Volume2 className="h-3.5 w-3.5" />
-                Kiểm duyệt Voice
+                Kiểm duyệt phòng thoại
               </p>
 
-              {canMuteMembers && (
+              {(canMuteMembers || canDeafenMembers) && (
                 <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      handleVoiceMod({ server_muted: !target.server_muted })
-                    }
-                    className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                      target.server_muted
-                        ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
-                        : "bg-[#383a40] text-[#dcddde] hover:bg-[#4e5058]"
-                    }`}
-                  >
-                    {target.server_muted ? (
-                      <>
-                        <Mic className="h-3.5 w-3.5" />
-                        Bỏ Server Mute
-                      </>
-                    ) : (
-                      <>
-                        <MicOff className="h-3.5 w-3.5" />
-                        Tắt mic Server
-                      </>
-                    )}
-                  </button>
+                  {canMuteMembers && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        handleVoiceMod({ server_muted: !target.server_muted })
+                      }
+                      className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                        target.server_muted
+                          ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
+                          : "bg-[#383a40] text-[#dcddde] hover:bg-[#4e5058]"
+                      }`}
+                    >
+                      {target.server_muted ? (
+                        <>
+                          <Mic className="h-3.5 w-3.5" />
+                          Bỏ tắt mic máy chủ
+                        </>
+                      ) : (
+                        <>
+                          <MicOff className="h-3.5 w-3.5" />
+                          Tắt mic máy chủ
+                        </>
+                      )}
+                    </button>
+                  )}
 
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      handleVoiceMod({
-                        server_deafened: !target.server_deafened,
-                      })
-                    }
-                    className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                      target.server_deafened
-                        ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
-                        : "bg-[#383a40] text-[#dcddde] hover:bg-[#4e5058]"
-                    }`}
-                  >
-                    <HeadphoneOff className="h-3.5 w-3.5" />
-                    {target.server_deafened ? "Bỏ Server Deafen" : "Tắt loa Server"}
-                  </button>
+                  {canDeafenMembers && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        handleVoiceMod({
+                          server_deafened: !target.server_deafened,
+                        })
+                      }
+                      className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                        target.server_deafened
+                          ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
+                          : "bg-[#383a40] text-[#dcddde] hover:bg-[#4e5058]"
+                      }`}
+                    >
+                      <HeadphoneOff className="h-3.5 w-3.5" />
+                      {target.server_deafened
+                        ? "Bỏ tắt loa máy chủ"
+                        : "Tắt loa máy chủ"}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -513,7 +522,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                 type="text"
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="Lý do Kick / Ban (không bắt buộc)..."
+                placeholder="Lý do đuổi / cấm (không bắt buộc)..."
                 className="w-full rounded-md border border-[#1f2023] bg-[#1e1f22] px-3 py-1.5 text-xs text-white placeholder-[#72767d] outline-none focus:border-rose-500"
               />
               <div className="flex gap-2">
@@ -529,7 +538,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                     ) : (
                       <UserMinus className="h-3.5 w-3.5" />
                     )}
-                    Kick khỏi Server
+                    Đuổi khỏi máy chủ
                   </button>
                 )}
                 {canBan && (
@@ -544,7 +553,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                     ) : (
                       <Ban className="h-3.5 w-3.5" />
                     )}
-                    Ban vĩnh viễn
+                    Cấm vĩnh viễn
                   </button>
                 )}
               </div>

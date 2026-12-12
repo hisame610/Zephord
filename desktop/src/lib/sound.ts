@@ -71,6 +71,29 @@ export function playPttBeep(active: boolean): void {
   }
 }
 
+export function playVoiceCue(
+  kind: "join" | "leave" | "mute" | "unmute",
+): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (kind === "join") {
+      playTone(ctx, now, 523.25, 0.06, 0.04);
+      playTone(ctx, now + 0.065, 659.25, 0.08, 0.045);
+    } else if (kind === "leave") {
+      playTone(ctx, now, 587.33, 0.06, 0.04);
+      playTone(ctx, now + 0.065, 440, 0.08, 0.035);
+    } else if (kind === "unmute") {
+      playTone(ctx, now, 620, 0.045, 0.035);
+    } else {
+      playTone(ctx, now, 420, 0.045, 0.03);
+    }
+  } catch {
+    // Ignore audio context errors
+  }
+}
+
 const activeSoundboardPlayers = new Set<HTMLAudioElement>();
 const soundBufferCache = new Map<string, AudioBuffer>();
 const inflightSoundLoads = new Map<string, Promise<AudioBuffer | null>>();

@@ -118,6 +118,14 @@ pub async fn create_sound(
 ) -> AppResult<(StatusCode, Json<ServerSound>)> {
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
     ctx.ensure_not_timed_out()?;
+    if !ctx.is_owner()
+        && !has_permission(ctx.base_permissions, perm::MANAGE_SOUNDBOARD)
+        && !has_permission(ctx.base_permissions, perm::MANAGE_SERVER)
+    {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền thêm âm thanh vào Soundboard của máy chủ này.".to_string(),
+        ));
+    }
 
     let supabase_url = state
         .config
@@ -290,6 +298,7 @@ pub async fn delete_sound(
     let is_uploader = sound.uploaded_by == Some(auth_user.user_id);
     let can_manage = ctx.is_owner()
         || has_permission(ctx.base_permissions, perm::ADMINISTRATOR)
+        || has_permission(ctx.base_permissions, perm::MANAGE_SOUNDBOARD)
         || has_permission(ctx.base_permissions, perm::MANAGE_SERVER);
 
     if !is_uploader && !can_manage {

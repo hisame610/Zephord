@@ -46,6 +46,8 @@ struct LiveKitVideoGrant {
     room_join: bool,
     room: String,
     can_publish: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_publish_sources: Option<Vec<String>>,
     can_subscribe: bool,
     can_publish_data: bool,
 }
@@ -93,6 +95,9 @@ pub async fn get_messages(
             "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
+    if !has_permission(ch_perms, perm::READ_MESSAGE_HISTORY) {
+        return Ok(Json(Vec::new()));
+    }
 
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let sql = format!(
@@ -130,6 +135,9 @@ pub async fn list_pins(
         return Err(AppError::Forbidden(
             "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
+    }
+    if !has_permission(ch_perms, perm::READ_MESSAGE_HISTORY) {
+        return Ok(Json(Vec::new()));
     }
 
     let sql = format!(
@@ -468,7 +476,21 @@ pub async fn create_voice_token(
         ));
     }
 
-    let can_publish = !row.server_muted && has_permission(ch_perms, perm::SPEAK_VOICE);
+    let can_speak = !row.server_muted && has_permission(ch_perms, perm::SPEAK_VOICE);
+    let can_stream = !row.server_muted && has_permission(ch_perms, perm::STREAM_VIDEO);
+    let (can_publish, can_publish_sources) = match (can_speak, can_stream) {
+        (true, true) => (true, None),
+        (true, false) => (true, Some(vec!["microphone".to_string()])),
+        (false, true) => (
+            true,
+            Some(vec![
+                "camera".to_string(),
+                "screen_share".to_string(),
+                "screen_share_audio".to_string(),
+            ]),
+        ),
+        (false, false) => (false, None),
+    };
     let username = row
         .username
         .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
@@ -492,6 +514,7 @@ pub async fn create_voice_token(
             room_join: true,
             room: row.channel_id.to_string(),
             can_publish,
+            can_publish_sources,
             can_subscribe: true,
             can_publish_data: true,
         },

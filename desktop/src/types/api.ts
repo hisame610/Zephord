@@ -18,6 +18,12 @@ export interface AuthResponse {
   livekit_url?: string;
 }
 
+export interface OtpActionResponse {
+  message: string;
+  expires_in: number;
+  resend_after: number;
+}
+
 export interface QrInitResponse {
   ticket: string;
   expires_in: number;
@@ -97,6 +103,7 @@ export interface Role {
   permissions: number;
   position: number;
   is_default: boolean;
+  hoist: boolean;
   created_at: string;
 }
 
@@ -136,6 +143,8 @@ export interface Invite {
   uses: number;
   expires_at: string | null;
   created_at: string;
+  is_permanent: boolean;
+  hours_until_permanent: number;
 }
 
 export interface MessageAuthor {

@@ -36,11 +36,11 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
     if (tab === "create") {
       const trimmed = serverName.trim();
       if (!trimmed) {
-        setError("Vui lòng nhập tên server.");
+        setError("Vui lòng nhập tên máy chủ.");
         return;
       }
       if (trimmed.length > 100) {
-        setError("Tên server không được vượt quá 100 ký tự.");
+        setError("Tên máy chủ không được vượt quá 100 ký tự.");
         return;
       }
     } else {
@@ -74,7 +74,7 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
       <div className="w-full max-w-md rounded-xl border border-[#1e1f22] bg-[#313338] p-6 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold text-white">
-            {tab === "create" ? "Tạo Server mới" : "Tham gia Server"}
+            {tab === "create" ? "Tạo Máy chủ mới" : "Tham gia Máy chủ"}
           </h2>
           <button
             type="button"
@@ -126,7 +126,7 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
           {tab === "create" ? (
             <div>
               <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[#b5bac1]">
-                Tên Server
+                Tên Máy chủ
               </label>
               <input
                 type="text"
@@ -149,7 +149,7 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
           ) : (
             <div>
               <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[#b5bac1]">
-                Mã mời (Invite Code)
+                Mã mời
               </label>
               <input
                 type="text"
@@ -182,7 +182,7 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
               className="flex items-center gap-2 rounded-md bg-[#5865f2] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#4752c4] disabled:opacity-60"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {tab === "create" ? "Tạo Server" : "Tham gia"}
+              {tab === "create" ? "Tạo Máy chủ" : "Tham gia"}
             </button>
           </div>
         </form>

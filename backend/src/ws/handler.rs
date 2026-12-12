@@ -51,6 +51,30 @@ struct VoiceUserRow {
     avatar_url: Option<String>,
 }
 
+fn contains_mass_mention(content: &str) -> bool {
+    let lower = content.to_ascii_lowercase();
+    for needle in ["@everyone", "@here"] {
+        let mut search_from = 0;
+        while let Some(rel_idx) = lower[search_from..].find(needle) {
+            let start = search_from + rel_idx;
+            let end = start + needle.len();
+            let valid_prev = content[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            let valid_next = content[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-');
+            if valid_prev && valid_next {
+                return true;
+            }
+            search_from = end;
+        }
+    }
+    false
+}
+
 pub async fn ws_handler(
     Query(query): Query<WsQuery>,
     ws: WebSocketUpgrade,
@@ -244,6 +268,13 @@ async fn handle_client_event(
             if !unique_attachment_ids.is_empty() && !has_permission(ch_perms, perm::ATTACH_FILES) {
                 return Err(AppError::Forbidden(
                     "Bạn không có quyền đính kèm tệp trong kênh này.".to_string(),
+                ));
+            }
+
+            if contains_mass_mention(&content) && !has_permission(ch_perms, perm::MENTION_EVERYONE)
+            {
+                return Err(AppError::Forbidden(
+                    "Bạn không có quyền nhắc đến @everyone trong kênh này.".to_string(),
                 ));
             }
 
@@ -506,6 +537,11 @@ async fn handle_client_event(
             .await?;
 
             if deleted.rows_affected() == 0 {
+                if !has_permission(ch_perms, perm::ADD_REACTIONS) {
+                    return Err(AppError::Forbidden(
+                        "Bạn không có quyền thả cảm xúc trong kênh này.".to_string(),
+                    ));
+                }
                 sqlx::query(
                     r#"
                     INSERT INTO message_reactions (message_id, user_id, emoji)
@@ -694,9 +730,19 @@ async fn handle_client_event(
                 ));
             }
 
-            if voice_state.server_muted || !voice_state.can_speak {
+            let (_channel, ctx, ch_perms) =
+                load_channel_perm_context(&state.pool, channel_id, user_id).await?;
+            ctx.ensure_not_timed_out()?;
+
+            if ctx.server_muted || ctx.server_deafened {
                 return Err(AppError::Forbidden(
-                    "Bạn không có quyền phát âm thanh trong phòng thoại này.".to_string(),
+                    "Bạn đang bị tắt mic hoặc loa bởi quản trị viên.".to_string(),
+                ));
+            }
+
+            if !has_permission(ch_perms, perm::USE_SOUNDBOARD) {
+                return Err(AppError::Forbidden(
+                    "Bạn không có quyền sử dụng Soundboard trong kênh thoại này.".to_string(),
                 ));
             }
 

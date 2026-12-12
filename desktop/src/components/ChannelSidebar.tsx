@@ -13,7 +13,13 @@ import {
   UserPlus,
   Volume2,
 } from "lucide-react";
-import { hasPermission, isTimedOut, PERM } from "../lib/permissions";
+import {
+  hasPermission,
+  isTimedOut,
+  PERM,
+  resolveEffectiveChannelPermissions,
+  resolveEffectiveServerPermissions,
+} from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -21,6 +27,8 @@ import { useVoiceStore } from "../stores/voiceStore";
 import type {
   Channel,
   ChannelKind,
+  ChannelPermissionOverwrite,
+  Role,
   ServerMember,
   VoiceParticipantState,
 } from "../types/api";
@@ -33,6 +41,9 @@ interface ChannelSidebarProps {
   onOpenServerSettings: () => void;
   onOpenChannelPermissions: (channel: Channel) => void;
 }
+
+const EMPTY_ROLES: Role[] = [];
+const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 
 interface MergedVoiceMember {
   userId: string;
@@ -60,6 +71,9 @@ export function ChannelSidebar({
 
   const servers = useChatStore((s) => s.servers);
   const membersByServer = useChatStore((s) => s.membersByServer);
+  const rolesByServer = useChatStore((s) => s.rolesByServer);
+  const overwritesByServer = useChatStore((s) => s.overwritesByServer);
+  const rolePreview = useChatStore((s) => s.rolePreview);
   const activeServerId = useChatStore((s) => s.activeServerId);
   const activeChannelId = useChatStore((s) => s.activeChannelId);
   const mentionCountByChannel = useChatStore((s) => s.mentionCountByChannel);
@@ -97,29 +111,64 @@ export function ChannelSidebar({
   }, [voiceContextMenu]);
 
   const activeServer = servers.find((s) => s.id === activeServerId) ?? null;
-  const textChannels =
-    activeServer?.channels.filter((c) => c.kind === "text") ?? [];
-  const voiceChannels =
-    activeServer?.channels.filter((c) => c.kind === "voice") ?? [];
+  const activeRoles = activeServer
+    ? (rolesByServer[activeServer.id] ?? EMPTY_ROLES)
+    : EMPTY_ROLES;
+  const activeOverwrites = activeServer
+    ? (overwritesByServer[activeServer.id] ?? EMPTY_OVERWRITES)
+    : EMPTY_OVERWRITES;
 
-  const isOwner = Boolean(
-    currentUserId && activeServer?.owner_id === currentUserId,
-  );
+  const { isEffectiveOwner: isOwner, basePerms } =
+    resolveEffectiveServerPermissions(
+      activeServer,
+      currentUserId,
+      activeRoles,
+      rolePreview,
+    );
+
+  const channelPermMap = new Map<string, number>();
+  if (activeServer) {
+    for (const ch of activeServer.channels) {
+      const { channelPerms } = resolveEffectiveChannelPermissions(
+        activeServer,
+        ch,
+        currentUserId,
+        activeRoles,
+        activeOverwrites,
+        rolePreview,
+      );
+      channelPermMap.set(ch.id, channelPerms);
+    }
+  }
+
+  const visibleChannels =
+    activeServer?.channels.filter((ch) => {
+      if (isOwner) return true;
+      const perms = channelPermMap.get(ch.id) ?? ch.my_permissions;
+      return hasPermission(perms, PERM.VIEW_CHANNEL);
+    }) ?? [];
+
+  const textChannels = visibleChannels.filter((c) => c.kind === "text");
+  const voiceChannels = visibleChannels.filter((c) => c.kind === "voice");
+
   const canManageChannels = Boolean(
     activeServer &&
-      (isOwner ||
-        hasPermission(activeServer.my_permissions, PERM.MANAGE_CHANNELS)),
+      (isOwner || hasPermission(basePerms, PERM.MANAGE_CHANNELS)),
   );
   const canOpenServerSettings = Boolean(
     activeServer &&
       (isOwner ||
-        hasPermission(activeServer.my_permissions, PERM.MANAGE_ROLES) ||
-        hasPermission(activeServer.my_permissions, PERM.BAN_MEMBERS)),
+        hasPermission(basePerms, PERM.MANAGE_ROLES) ||
+        hasPermission(basePerms, PERM.MANAGE_SERVER) ||
+        hasPermission(basePerms, PERM.BAN_MEMBERS)),
   );
   const canManageChannelPerms = Boolean(
     activeServer &&
-      (canManageChannels ||
-        hasPermission(activeServer.my_permissions, PERM.MANAGE_ROLES)),
+      (canManageChannels || hasPermission(basePerms, PERM.MANAGE_ROLES)),
+  );
+  const canCreateInvite = Boolean(
+    activeServer &&
+      (isOwner || hasPermission(basePerms, PERM.CREATE_INVITE)),
   );
 
   const serverMemberMap = new Map<string, ServerMember>();
@@ -159,21 +208,23 @@ export function ChannelSidebar({
             {canOpenServerSettings && (
               <button
                 type="button"
-                title="Cài đặt Server (Vai trò & Danh sách cấm)"
+                title="Cài đặt Máy chủ"
                 onClick={onOpenServerSettings}
                 className="rounded p-1 text-[#b5bac1] transition hover:bg-[#35373c] hover:text-white"
               >
                 <Settings className="h-4 w-4" />
               </button>
             )}
-            <button
-              type="button"
-              title="Tạo mã mời"
-              onClick={onOpenInvite}
-              className="rounded p-1 text-[#b5bac1] transition hover:bg-[#35373c] hover:text-white"
-            >
-              <UserPlus className="h-4 w-4" />
-            </button>
+            {canCreateInvite && (
+              <button
+                type="button"
+                title="Mời bạn bè"
+                onClick={onOpenInvite}
+                className="rounded p-1 text-[#b5bac1] transition hover:bg-[#35373c] hover:text-white"
+              >
+                <UserPlus className="h-4 w-4" />
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -181,7 +232,7 @@ export function ChannelSidebar({
       <div className="flex-1 overflow-y-auto px-2 py-3">
         {!activeServer ? (
           <div className="px-2 py-6 text-center text-xs text-[#949ba4]">
-            Chưa có Server nào. Bấm dấu + ở cột trái để tạo hoặc tham gia.
+            Chưa có Máy chủ nào. Bấm dấu + ở cột trái để tạo hoặc tham gia.
           </div>
         ) : (
           <div className="space-y-5">
@@ -331,16 +382,21 @@ export function ChannelSidebar({
                   const isConnectedHere =
                     voiceChannelId === channel.id &&
                     voiceConnectionState !== "disconnected";
+                  const effChannelPerms =
+                    channelPermMap.get(channel.id) ?? channel.my_permissions;
                   const canConnectVoice =
                     !selfTimedOut &&
                     (isOwner ||
-                      hasPermission(
-                        channel.my_permissions,
-                        PERM.CONNECT_VOICE,
-                      ));
+                      hasPermission(effChannelPerms, PERM.CONNECT_VOICE));
                   const canSpeakVoice =
                     isOwner ||
-                    hasPermission(channel.my_permissions, PERM.SPEAK_VOICE);
+                    hasPermission(effChannelPerms, PERM.SPEAK_VOICE);
+                  const canStreamVideo =
+                    isOwner ||
+                    hasPermission(effChannelPerms, PERM.STREAM_VIDEO);
+                  const canUseSoundboard =
+                    isOwner ||
+                    hasPermission(effChannelPerms, PERM.USE_SOUNDBOARD);
                   const isChatActive = channel.id === activeChannelId;
                   const unreadCount = isChatActive ? 0 : channel.unread_count;
                   const mentionCount = isChatActive
@@ -432,6 +488,8 @@ export function ChannelSidebar({
                                 serverMuted: myMember?.server_muted,
                                 serverDeafened: myMember?.server_deafened,
                                 canSpeak: canSpeakVoice,
+                                canStream: canStreamVideo,
+                                canUseSoundboard,
                               },
                             );
                           }}

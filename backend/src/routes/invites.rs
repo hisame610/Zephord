@@ -1,29 +1,35 @@
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
     Json,
 };
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
     auth::extractor::AuthUser,
     error::{AppError, AppResult},
-    models::{invite::Invite, server::ServerWithChannels},
-    permissions::build_member_response,
+    models::{
+        invite::{Invite, InviteResponse},
+        server::ServerWithChannels,
+    },
+    permissions::{build_member_response, load_member_perm_context, perm},
     routes::{
-        permissions::{ensure_server_member, get_server_member_ids},
+        permissions::get_server_member_ids,
         servers::load_server_with_channels,
     },
     state::AppState,
     ws::protocol::ServerWsEvent,
 };
 
+const PERMANENT_THRESHOLD_SECS: i64 = 100 * 3600;
+
 #[derive(Debug, Deserialize, Default)]
 pub struct CreateInviteRequest {
+    #[allow(dead_code)]
     pub max_uses: Option<i32>,
+    #[allow(dead_code)]
     pub expires_in_hours: Option<i64>,
 }
 
@@ -37,54 +43,156 @@ fn generate_invite_code(length: usize) -> String {
         .collect()
 }
 
-pub async fn create_invite(
+pub async fn get_or_create_invite(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path(server_id): Path<Uuid>,
-    payload: Option<Json<CreateInviteRequest>>,
-) -> AppResult<(StatusCode, Json<Invite>)> {
-    ensure_server_member(&state.pool, server_id, auth_user.user_id).await?;
+    _payload: Option<Json<CreateInviteRequest>>,
+) -> AppResult<Json<InviteResponse>> {
+    let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_base_perm(
+        perm::CREATE_INVITE,
+        "Bạn không có quyền xem hoặc tạo mã mời cho máy chủ này.",
+    )?;
+    ctx.ensure_not_timed_out()?;
 
-    let req = payload.map(|Json(v)| v).unwrap_or_default();
+    let mut tx = state.pool.begin().await?;
 
-    if let Some(max_uses) = req.max_uses {
-        if max_uses <= 0 {
-            return Err(AppError::BadRequest(
-                "Số lượt sử dụng tối đa phải lớn hơn 0.".to_string(),
-            ));
+    let server_created_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+        "SELECT created_at FROM servers WHERE id = $1 FOR UPDATE",
+    )
+    .bind(server_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy máy chủ yêu cầu.".to_string()))?;
+
+    let elapsed_secs = (Utc::now() - server_created_at).num_seconds().max(0);
+
+    if elapsed_secs >= PERMANENT_THRESHOLD_SECS {
+        let existing_permanent = sqlx::query_as::<_, Invite>(
+            r#"
+            SELECT code, server_id, creator_id, max_uses, uses, expires_at, created_at
+            FROM invites
+            WHERE server_id = $1 AND expires_at IS NULL
+            ORDER BY created_at ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(server_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(invite) = existing_permanent {
+            tx.commit().await?;
+            return Ok(Json(InviteResponse::from_invite(invite, 0)));
         }
+
+        let latest_invite = sqlx::query_as::<_, Invite>(
+            r#"
+            SELECT code, server_id, creator_id, max_uses, uses, expires_at, created_at
+            FROM invites
+            WHERE server_id = $1
+            ORDER BY created_at DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(server_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let permanent_invite = if let Some(existing) = latest_invite {
+            let upgraded = sqlx::query_as::<_, Invite>(
+                r#"
+                UPDATE invites
+                SET expires_at = NULL, max_uses = NULL
+                WHERE code = $1
+                RETURNING code, server_id, creator_id, max_uses, uses, expires_at, created_at
+                "#,
+            )
+            .bind(&existing.code)
+            .fetch_one(&mut *tx)
+            .await?;
+
+            sqlx::query("DELETE FROM invites WHERE server_id = $1 AND code <> $2")
+                .bind(server_id)
+                .bind(&upgraded.code)
+                .execute(&mut *tx)
+                .await?;
+
+            upgraded
+        } else {
+            let code = generate_invite_code(8);
+            sqlx::query_as::<_, Invite>(
+                r#"
+                INSERT INTO invites (code, server_id, creator_id, max_uses, expires_at)
+                VALUES ($1, $2, $3, NULL, NULL)
+                RETURNING code, server_id, creator_id, max_uses, uses, expires_at, created_at
+                "#,
+            )
+            .bind(&code)
+            .bind(server_id)
+            .bind(auth_user.user_id)
+            .fetch_one(&mut *tx)
+            .await?
+        };
+
+        tx.commit().await?;
+        return Ok(Json(InviteResponse::from_invite(permanent_invite, 0)));
     }
 
-    let expires_at = match req.expires_in_hours {
-        Some(hours) => {
-            if hours <= 0 {
-                return Err(AppError::BadRequest(
-                    "Thời hạn mã mời phải lớn hơn 0 giờ.".to_string(),
-                ));
-            }
-            Some(Utc::now() + Duration::hours(hours))
-        }
-        None => None,
-    };
+    let remaining_secs = PERMANENT_THRESHOLD_SECS - elapsed_secs;
+    let hours_until_permanent = ((remaining_secs + 3599) / 3600).max(1);
+
+    let active_invite = sqlx::query_as::<_, Invite>(
+        r#"
+        SELECT code, server_id, creator_id, max_uses, uses, expires_at, created_at
+        FROM invites
+        WHERE server_id = $1
+          AND expires_at IS NOT NULL
+          AND expires_at > NOW()
+          AND (max_uses IS NULL OR uses < max_uses)
+        ORDER BY expires_at DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(server_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(invite) = active_invite {
+        tx.commit().await?;
+        return Ok(Json(InviteResponse::from_invite(
+            invite,
+            hours_until_permanent,
+        )));
+    }
+
+    sqlx::query("DELETE FROM invites WHERE server_id = $1 AND expires_at IS NOT NULL AND expires_at <= NOW()")
+        .bind(server_id)
+        .execute(&mut *tx)
+        .await?;
 
     let code = generate_invite_code(8);
-
-    let invite = sqlx::query_as::<_, Invite>(
+    let expires_at = Utc::now() + Duration::hours(24);
+    let created = sqlx::query_as::<_, Invite>(
         r#"
         INSERT INTO invites (code, server_id, creator_id, max_uses, expires_at)
-        VALUES ($1, $2, $3, $4, $5)
+        VALUES ($1, $2, $3, NULL, $4)
         RETURNING code, server_id, creator_id, max_uses, uses, expires_at, created_at
         "#,
     )
     .bind(&code)
     .bind(server_id)
     .bind(auth_user.user_id)
-    .bind(req.max_uses)
     .bind(expires_at)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
 
-    Ok((StatusCode::CREATED, Json(invite)))
+    tx.commit().await?;
+    Ok(Json(InviteResponse::from_invite(
+        created,
+        hours_until_permanent,
+    )))
 }
 
 pub async fn join_invite(

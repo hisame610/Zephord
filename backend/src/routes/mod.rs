@@ -32,6 +32,18 @@ pub fn router() -> Router<AppState> {
         .route("/health", get(health::health_check))
         .route("/ws", get(ws::handler::ws_handler))
         .route("/api/v1/auth/register", post(auth::register))
+        .route(
+            "/api/v1/auth/register/request-otp",
+            post(auth::request_register_otp),
+        )
+        .route(
+            "/api/v1/auth/register/verify-otp",
+            post(auth::verify_register_otp),
+        )
+        .route(
+            "/api/v1/auth/register/resend-otp",
+            post(auth::resend_register_otp),
+        )
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/me", get(auth::me))
         .route("/api/v1/auth/qr/init", post(qr_auth::init_qr))
@@ -54,8 +66,16 @@ pub fn router() -> Router<AppState> {
             get(roles::list_roles).post(roles::create_role),
         )
         .route(
+            "/api/v1/servers/{id}/roles/reorder",
+            patch(roles::reorder_roles),
+        )
+        .route(
             "/api/v1/servers/{id}/roles/{role_id}",
             patch(roles::update_role).delete(roles::delete_role),
+        )
+        .route(
+            "/api/v1/servers/{id}/overwrites",
+            get(roles::list_server_overwrites),
         )
         .route(
             "/api/v1/servers/{id}/members/{user_id}/roles",
@@ -80,7 +100,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/v1/servers/{id}/invites",
-            post(invites::create_invite),
+            get(invites::get_or_create_invite).post(invites::get_or_create_invite),
         )
         .route("/api/v1/invites/{code}/join", post(invites::join_invite))
         .route(

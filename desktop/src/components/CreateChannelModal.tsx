@@ -92,9 +92,9 @@ export function CreateChannelModal({
               >
                 <Hash className="h-5 w-5 text-[#949ba4]" />
                 <div>
-                  <div className="text-sm font-medium">Kênh Văn bản (Text)</div>
+                  <div className="text-sm font-medium">Kênh văn bản</div>
                   <div className="text-xs text-[#949ba4]">
-                    Gửi tin nhắn, trò chuyện real-time
+                    Gửi tin nhắn, hình ảnh và trò chuyện trực tiếp
                   </div>
                 </div>
               </button>
@@ -110,9 +110,9 @@ export function CreateChannelModal({
               >
                 <Volume2 className="h-5 w-5 text-[#949ba4]" />
                 <div>
-                  <div className="text-sm font-medium">Kênh Thoại (Voice)</div>
+                  <div className="text-sm font-medium">Kênh thoại</div>
                   <div className="text-xs text-[#949ba4]">
-                    Trò chuyện bằng giọng nói qua LiveKit
+                    Trò chuyện bằng giọng nói, camera và chia sẻ màn hình
                   </div>
                 </div>
               </button>

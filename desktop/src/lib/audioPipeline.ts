@@ -9,6 +9,9 @@ export interface MicProcessorConfig {
   highPassFilter: boolean;
   noiseGateEnabled: boolean;
   voiceThresholdDb: number;
+  micGainPercent: number;
+  limiterEnabled: boolean;
+  onSpeakingChange?: (speaking: boolean) => void;
 }
 
 export function computeRmsDb(samples: Float32Array): number {
@@ -33,34 +36,59 @@ export class ZephordMicProcessor
   private audioCtx: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private highPassNode: BiquadFilterNode | null = null;
+  private micGainNode: GainNode | null = null;
   private analyserNode: AnalyserNode | null = null;
   private gateGainNode: GainNode | null = null;
+  private limiterNode: DynamicsCompressorNode | null = null;
   private destinationNode: MediaStreamAudioDestinationNode | null = null;
   private timerId: number | null = null;
   private sampleBuffer: Float32Array<ArrayBuffer> | null = null;
   private lastAboveThresholdAt = 0;
   private gateOpen = true;
+  private lastReportedSpeaking = false;
   private config: MicProcessorConfig;
 
   constructor(config: MicProcessorConfig) {
     this.config = { ...config };
   }
 
+  private applyGainAndLimiter(ctx: AudioContext): void {
+    const gainVal = Math.max(50, Math.min(200, this.config.micGainPercent)) / 100;
+    if (this.micGainNode) {
+      this.micGainNode.gain.setTargetAtTime(gainVal, ctx.currentTime, 0.015);
+    }
+    if (this.limiterNode) {
+      if (this.config.limiterEnabled) {
+        this.limiterNode.threshold.setValueAtTime(-6, ctx.currentTime);
+        this.limiterNode.knee.setValueAtTime(6, ctx.currentTime);
+        this.limiterNode.ratio.setValueAtTime(12, ctx.currentTime);
+        this.limiterNode.attack.setValueAtTime(0.003, ctx.currentTime);
+        this.limiterNode.release.setValueAtTime(0.15, ctx.currentTime);
+      } else {
+        this.limiterNode.threshold.setValueAtTime(0, ctx.currentTime);
+        this.limiterNode.ratio.setValueAtTime(1, ctx.currentTime);
+      }
+    }
+  }
+
   updateConfig(next: Partial<MicProcessorConfig>): void {
     this.config = { ...this.config, ...next };
-    if (this.audioCtx && this.highPassNode) {
-      this.highPassNode.frequency.setValueAtTime(
-        this.config.highPassFilter ? 85 : 10,
-        this.audioCtx.currentTime,
-      );
-    }
-    if (!this.config.noiseGateEnabled && this.audioCtx && this.gateGainNode) {
-      this.gateOpen = true;
-      this.gateGainNode.gain.setTargetAtTime(
-        1,
-        this.audioCtx.currentTime,
-        0.015,
-      );
+    if (this.audioCtx) {
+      if (this.highPassNode) {
+        this.highPassNode.frequency.setValueAtTime(
+          this.config.highPassFilter ? 85 : 10,
+          this.audioCtx.currentTime,
+        );
+      }
+      this.applyGainAndLimiter(this.audioCtx);
+      if (!this.config.noiseGateEnabled && this.gateGainNode) {
+        this.gateOpen = true;
+        this.gateGainNode.gain.setTargetAtTime(
+          1,
+          this.audioCtx.currentTime,
+          0.015,
+        );
+      }
     }
   }
 
@@ -81,30 +109,42 @@ export class ZephordMicProcessor
     highPass.frequency.value = this.config.highPassFilter ? 85 : 10;
     highPass.Q.value = 0.707;
 
+    const micGain = ctx.createGain();
+    micGain.gain.value =
+      Math.max(50, Math.min(200, this.config.micGainPercent)) / 100;
+
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
 
     const gateGain = ctx.createGain();
     gateGain.gain.value = 1;
 
+    const limiter = ctx.createDynamicsCompressor();
     const destination = ctx.createMediaStreamDestination();
 
     source.connect(highPass);
-    highPass.connect(analyser);
+    highPass.connect(micGain);
+    micGain.connect(analyser);
     analyser.connect(gateGain);
-    gateGain.connect(destination);
+    gateGain.connect(limiter);
+    limiter.connect(destination);
 
     this.sourceNode = source;
     this.highPassNode = highPass;
+    this.micGainNode = micGain;
     this.analyserNode = analyser;
     this.gateGainNode = gateGain;
+    this.limiterNode = limiter;
     this.destinationNode = destination;
+    this.applyGainAndLimiter(ctx);
+
     this.processedTrack = destination.stream.getAudioTracks()[0];
     this.sampleBuffer = new Float32Array(
       new ArrayBuffer(analyser.fftSize * 4),
     );
     this.lastAboveThresholdAt = performance.now();
     this.gateOpen = !this.config.noiseGateEnabled;
+    this.lastReportedSpeaking = false;
 
     // Interval keeps working cleanly even when window is minimized to tray
     this.timerId = window.setInterval(() => {
@@ -121,19 +161,27 @@ export class ZephordMicProcessor
       window.clearInterval(this.timerId);
       this.timerId = null;
     }
+    if (this.lastReportedSpeaking) {
+      this.lastReportedSpeaking = false;
+      this.config.onSpeakingChange?.(false);
+    }
     try {
       this.sourceNode?.disconnect();
       this.highPassNode?.disconnect();
+      this.micGainNode?.disconnect();
       this.analyserNode?.disconnect();
       this.gateGainNode?.disconnect();
+      this.limiterNode?.disconnect();
       this.destinationNode?.disconnect();
     } catch {
       // Ignore already disconnected nodes
     }
     this.sourceNode = null;
     this.highPassNode = null;
+    this.micGainNode = null;
     this.analyserNode = null;
     this.gateGainNode = null;
+    this.limiterNode = null;
     this.destinationNode = null;
     this.processedTrack = undefined;
     this.sampleBuffer = null;
@@ -150,6 +198,22 @@ export class ZephordMicProcessor
       return;
     }
 
+    this.analyserNode.getFloatTimeDomainData(this.sampleBuffer);
+    const db = computeRmsDb(this.sampleBuffer);
+    const now = performance.now();
+    const threshold = this.config.voiceThresholdDb;
+    const closeThreshold = threshold - 3;
+
+    const isSpeakingNow = db >= threshold;
+    if (isSpeakingNow) {
+      this.lastAboveThresholdAt = now;
+    }
+    const speakingHold = isSpeakingNow || now - this.lastAboveThresholdAt <= 250;
+    if (speakingHold !== this.lastReportedSpeaking) {
+      this.lastReportedSpeaking = speakingHold;
+      this.config.onSpeakingChange?.(speakingHold);
+    }
+
     if (!this.config.noiseGateEnabled) {
       if (!this.gateOpen) {
         this.gateOpen = true;
@@ -161,12 +225,6 @@ export class ZephordMicProcessor
       }
       return;
     }
-
-    this.analyserNode.getFloatTimeDomainData(this.sampleBuffer);
-    const db = computeRmsDb(this.sampleBuffer);
-    const now = performance.now();
-    const threshold = this.config.voiceThresholdDb;
-    const closeThreshold = threshold - 3;
 
     if (db >= threshold || (this.gateOpen && db >= closeThreshold)) {
       this.lastAboveThresholdAt = now;
@@ -217,15 +275,30 @@ export function getSharedAudioContext(): AudioContext {
 
 export class RemoteAudioController {
   private audioCtx: AudioContext | null = null;
+  private duckingGain: GainNode | null = null;
+  private masterGain: GainNode | null = null;
+  private masterVolumePercent = 100;
+  private isAttenuated = false;
   private entries = new Map<string, RemoteAudioEntry>();
   private outputDeviceId = "";
 
   private ensureContext(): AudioContext {
     const ctx = getSharedAudioContext();
-    const isNewRef = this.audioCtx !== ctx;
+    const isNewRef = this.audioCtx !== ctx || !this.masterGain || !this.duckingGain;
     this.audioCtx = ctx;
-    if (isNewRef && this.outputDeviceId) {
-      void this.applySinkId(ctx, this.outputDeviceId);
+    if (isNewRef) {
+      const ducking = ctx.createGain();
+      ducking.gain.value = this.isAttenuated ? 0.5 : 1;
+      const master = ctx.createGain();
+      master.gain.value =
+        Math.max(0, Math.min(200, this.masterVolumePercent)) / 100;
+      ducking.connect(master);
+      master.connect(ctx.destination);
+      this.duckingGain = ducking;
+      this.masterGain = master;
+      if (this.outputDeviceId) {
+        void this.applySinkId(ctx, this.outputDeviceId);
+      }
     }
     return ctx;
   }
@@ -237,6 +310,29 @@ export class RemoteAudioController {
       await sinkCtx.setSinkId(deviceId || "default");
     } catch (err) {
       console.warn("Could not switch AudioContext sinkId:", err);
+    }
+  }
+
+  setMasterVolume(volumePercent: number): void {
+    this.masterVolumePercent = Math.max(0, Math.min(200, volumePercent));
+    if (this.audioCtx && this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(
+        this.masterVolumePercent / 100,
+        this.audioCtx.currentTime,
+        0.02,
+      );
+    }
+  }
+
+  setAttenuated(active: boolean): void {
+    if (this.isAttenuated === active) return;
+    this.isAttenuated = active;
+    if (this.audioCtx && this.duckingGain) {
+      this.duckingGain.gain.setTargetAtTime(
+        active ? 0.5 : 1,
+        this.audioCtx.currentTime,
+        active ? 0.04 : 0.22,
+      );
     }
   }
 
@@ -287,7 +383,7 @@ export class RemoteAudioController {
     gain.gain.value = isDeafened ? 0 : clamped / 100;
 
     source.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.duckingGain ?? ctx.destination);
 
     this.entries.set(identity, {
       elements: new Set([el]),
@@ -356,6 +452,7 @@ export class RemoteAudioController {
   }
 
   cleanupAll(): void {
+    this.setAttenuated(false);
     for (const identity of Array.from(this.entries.keys())) {
       this.detach(identity);
     }

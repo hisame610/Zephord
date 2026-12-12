@@ -14,7 +14,7 @@ import { api } from "../lib/api";
 import { RemoteAudioController, ZephordMicProcessor } from "../lib/audioPipeline";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { hasPermission, PERM } from "../lib/permissions";
-import { playPttBeep } from "../lib/sound";
+import { playPttBeep, playVoiceCue } from "../lib/sound";
 import { wsClient } from "../lib/ws";
 import type {
   Channel,
@@ -293,10 +293,17 @@ function buildVideoTrackList(room: Room): VoiceVideoTrackItem[] {
 
 function ensureMicProcessorConfig(): ZephordMicProcessor {
   const settings = useSettingsStore.getState();
+  remoteAudioController.setMasterVolume(settings.masterOutputVolume);
   const cfg = {
-    highPassFilter: settings.highPassFilter,
+    highPassFilter: true,
     noiseGateEnabled: settings.inputMode === "voice_activity",
     voiceThresholdDb: settings.voiceThresholdDb,
+    micGainPercent: settings.micGain,
+    limiterEnabled: settings.micLimiterEnabled,
+    onSpeakingChange: (speaking: boolean) => {
+      const duckEnabled = useSettingsStore.getState().voiceAttenuationEnabled;
+      remoteAudioController.setAttenuated(speaking && duckEnabled);
+    },
   };
   if (!activeMicProcessor) {
     activeMicProcessor = new ZephordMicProcessor(cfg);
@@ -332,6 +339,8 @@ interface VoiceState {
   serverMuted: boolean;
   serverDeafened: boolean;
   canSpeak: boolean;
+  canStream: boolean;
+  canUseSoundboard: boolean;
   wasMutedBeforeDeafen: boolean;
   isPttActive: boolean;
   voicePingMs: number | null;
@@ -353,6 +362,8 @@ interface VoiceState {
       serverMuted?: boolean;
       serverDeafened?: boolean;
       canSpeak?: boolean;
+      canStream?: boolean;
+      canUseSoundboard?: boolean;
     },
   ) => Promise<void>;
   applyServerVoiceModeration: (
@@ -478,6 +489,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     serverMuted: false,
     serverDeafened: false,
     canSpeak: true,
+    canStream: true,
+    canUseSoundboard: true,
     wasMutedBeforeDeafen: false,
     isPttActive: false,
     voicePingMs: null,
@@ -536,6 +549,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         livekitUrl = url.trim();
 
         const settings = useSettingsStore.getState();
+        remoteAudioController.setMasterVolume(settings.masterOutputVolume);
         if (settings.audioOutputId) {
           void remoteAudioController.setOutputDevice(settings.audioOutputId);
         }
@@ -545,9 +559,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           dynacast: true,
           audioCaptureDefaults: {
             ...(settings.audioInputId ? { deviceId: settings.audioInputId } : {}),
-            noiseSuppression: settings.noiseSuppression,
-            echoCancellation: settings.echoCancellation,
-            autoGainControl: settings.autoGainControl,
+            noiseSuppression: true,
+            echoCancellation: true,
+            autoGainControl: true,
           },
           videoCaptureDefaults: {
             ...(settings.videoInputId ? { deviceId: settings.videoInputId } : {}),
@@ -650,6 +664,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             serverMuted: false,
             serverDeafened: false,
             canSpeak: true,
+            canStream: true,
+            canUseSoundboard: true,
             isPttActive: false,
             voicePingMs: null,
           });
@@ -668,6 +684,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         const serverMuted = Boolean(options?.serverMuted);
         const serverDeafened = Boolean(options?.serverDeafened);
         const canSpeak = options?.canSpeak !== false;
+        const canStream = options?.canStream !== false;
+        const canUseSoundboard = options?.canUseSoundboard !== false;
         const effectiveDeafened = serverDeafened || isDeafened;
         const shouldEnableMic =
           micMode === "voice_activity" &&
@@ -687,6 +705,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           serverMuted,
           serverDeafened,
           canSpeak,
+          canStream,
+          canUseSoundboard,
           isPttActive: false,
         });
         syncParticipants();
@@ -696,6 +716,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           muted: finalMuted,
           deafened: effectiveDeafened,
         });
+        if (settings.voiceSoundsEnabled) {
+          playVoiceCue("join");
+        }
 
         // Open hardware microphone asynchronously in background so incoming audio plays immediately
         if (shouldEnableMic) {
@@ -789,6 +812,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           serverMuted: false,
           serverDeafened: false,
           canSpeak: true,
+          canStream: true,
+          canUseSoundboard: true,
           isPttActive: false,
           voicePingMs: null,
           error: errorMessage,
@@ -802,6 +827,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       await detachCurrentRoom();
       if (wasConnected) {
         wsClient.send({ type: "voice_leave" });
+        if (useSettingsStore.getState().voiceSoundsEnabled) {
+          playVoiceCue("leave");
+        }
       }
       set({
         connectionState: "disconnected",
@@ -817,6 +845,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         serverMuted: false,
         serverDeafened: false,
         canSpeak: true,
+        canStream: true,
+        canUseSoundboard: true,
         isPttActive: false,
         voicePingMs: null,
       });
@@ -845,6 +875,22 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
       const nextCanSpeak =
         isOwner || hasPermission(channel!.my_permissions, PERM.SPEAK_VOICE);
+      const nextCanStream =
+        isOwner || hasPermission(channel!.my_permissions, PERM.STREAM_VIDEO);
+      const nextCanUseSoundboard =
+        isOwner || hasPermission(channel!.my_permissions, PERM.USE_SOUNDBOARD);
+
+      if (!nextCanStream && (state.isScreenSharing || state.isCameraOn)) {
+        if (state.isScreenSharing) {
+          void get().stopScreenShare();
+        }
+        if (state.isCameraOn && activeRoom) {
+          void activeRoom.localParticipant
+            .setCameraEnabled(false)
+            .catch(() => {});
+        }
+      }
+
       if (!nextCanSpeak && (state.canSpeak || !state.isMuted)) {
         clearPttReleaseTimer();
         if (activeRoom) {
@@ -856,14 +902,24 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         }
         set({
           canSpeak: false,
+          canStream: nextCanStream,
+          canUseSoundboard: nextCanUseSoundboard,
           isMuted: true,
           isPttActive: false,
           error: "Bạn không còn quyền nói trong phòng Voice này.",
         });
         syncParticipants();
         notifyWsVoiceStateChange(true, state.isDeafened);
-      } else if (nextCanSpeak !== state.canSpeak) {
-        set({ canSpeak: nextCanSpeak });
+      } else if (
+        nextCanSpeak !== state.canSpeak ||
+        nextCanStream !== state.canStream ||
+        nextCanUseSoundboard !== state.canUseSoundboard
+      ) {
+        set({
+          canSpeak: nextCanSpeak,
+          canStream: nextCanStream,
+          canUseSoundboard: nextCanUseSoundboard,
+        });
       }
     },
 
@@ -961,6 +1017,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         });
         syncParticipants();
         notifyWsVoiceStateChange(!canOpenMic, false);
+        if (useSettingsStore.getState().voiceSoundsEnabled) {
+          playVoiceCue("unmute");
+        }
         return;
       }
 
@@ -986,6 +1045,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       set({ isMuted: nextMuted });
       syncParticipants();
       notifyWsVoiceStateChange(nextMuted, state.isDeafened);
+      if (useSettingsStore.getState().voiceSoundsEnabled) {
+        playVoiceCue(nextMuted ? "mute" : "unmute");
+      }
     },
 
     toggleDeafen: async () => {
@@ -1017,6 +1079,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           isPttActive: false,
         });
         notifyWsVoiceStateChange(true, true);
+        if (settings.voiceSoundsEnabled) {
+          playVoiceCue("mute");
+        }
       } else {
         const shouldOpenMic =
           !state.serverMuted &&
@@ -1040,6 +1105,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           isMuted: !shouldOpenMic,
         });
         notifyWsVoiceStateChange(!shouldOpenMic, false);
+        if (settings.voiceSoundsEnabled) {
+          playVoiceCue("unmute");
+        }
       }
       syncParticipants();
     },
@@ -1130,7 +1198,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         clearPttReleaseTimer();
         if (state.isPttActive) return;
 
-        if (settings.pttSoundEnabled) {
+        if (settings.voiceSoundsEnabled && settings.pttSoundEnabled) {
           playPttBeep(true);
         }
         try {
@@ -1156,7 +1224,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           ) {
             return;
           }
-          if (latestSettings.pttSoundEnabled) {
+          if (
+            latestSettings.voiceSoundsEnabled &&
+            latestSettings.pttSoundEnabled
+          ) {
             playPttBeep(false);
           }
           void activeRoom.localParticipant
@@ -1176,9 +1247,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     startScreenShare: async (options) => {
       if (!activeRoom || get().connectionState !== "connected") return;
       const state = get();
-      if (!state.canSpeak || state.serverMuted) {
+      if (!state.canStream || state.serverMuted) {
         set({
-          error: "Bạn không có quyền phát hình / âm thanh trong kênh Voice này.",
+          error: "Bạn không có quyền chia sẻ màn hình trong kênh Voice này.",
         });
         return;
       }
@@ -1272,7 +1343,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const state = get();
       const nextEnabled = !state.isCameraOn;
 
-      if (nextEnabled && (!state.canSpeak || state.serverMuted)) {
+      if (nextEnabled && (!state.canStream || state.serverMuted)) {
         set({
           error: "Bạn không có quyền phát camera trong kênh Voice này.",
         });
@@ -1316,6 +1387,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     applyAudioDeviceChanges: async () => {
       const settings = useSettingsStore.getState();
+      remoteAudioController.setMasterVolume(settings.masterOutputVolume);
       await remoteAudioController.setOutputDevice(settings.audioOutputId);
       if (!activeRoom) return;
 
@@ -1358,6 +1430,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (!activeRoom) return;
 
       const settings = useSettingsStore.getState();
+      remoteAudioController.setMasterVolume(settings.masterOutputVolume);
       const pub = activeRoom.localParticipant.getTrackPublication(
         Track.Source.Microphone,
       );
@@ -1366,9 +1439,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         try {
           await track.restartTrack({
             ...(settings.audioInputId ? { deviceId: settings.audioInputId } : {}),
-            noiseSuppression: settings.noiseSuppression,
-            echoCancellation: settings.echoCancellation,
-            autoGainControl: settings.autoGainControl,
+            noiseSuppression: true,
+            echoCancellation: true,
+            autoGainControl: true,
           });
           await attachMicProcessorIfPresent(activeRoom);
         } catch (err) {

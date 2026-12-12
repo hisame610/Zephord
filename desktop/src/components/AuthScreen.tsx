@@ -1,9 +1,19 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
+  ClipboardEvent,
+  FormEvent,
+  KeyboardEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  ArrowLeft,
   CheckCircle2,
   Eye,
   EyeOff,
   Loader2,
+  MailCheck,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -40,6 +50,7 @@ function formatCountdown(seconds: number): string {
 
 export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
+  const [registerStep, setRegisterStep] = useState<"form" | "otp">("form");
   const [identifier, setIdentifier] = useState("");
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -47,6 +58,20 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<AuthFieldErrors>({});
+
+  const [otpDigits, setOtpDigits] = useState<string[]>([
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+  ]);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpNotice, setOtpNotice] = useState<string | null>(null);
+  const [otpExpiresLeft, setOtpExpiresLeft] = useState(300);
+  const [otpResendLeft, setOtpResendLeft] = useState(45);
+  const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   const [qrTicket, setQrTicket] = useState<string | null>(null);
   const [qrStatus, setQrStatus] = useState<QrStatus | "loading">("loading");
@@ -58,7 +83,9 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
   const [qrError, setQrError] = useState<string | null>(null);
 
   const login = useAuthStore((s) => s.login);
-  const register = useAuthStore((s) => s.register);
+  const requestRegisterOtp = useAuthStore((s) => s.requestRegisterOtp);
+  const verifyRegisterOtp = useAuthStore((s) => s.verifyRegisterOtp);
+  const resendRegisterOtp = useAuthStore((s) => s.resendRegisterOtp);
   const completeAuth = useAuthStore((s) => s.completeAuth);
   const isSubmitting = useAuthStore((s) => s.isSubmitting);
   const error = useAuthStore((s) => s.error);
@@ -161,6 +188,25 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
     };
   }, [showQrColumn, qrTicket, qrStatus, completeAuth]);
 
+  useEffect(() => {
+    if (mode !== "register" || registerStep !== "otp") {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setOtpExpiresLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      setOtpResendLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [mode, registerStep]);
+
+  useEffect(() => {
+    if (mode === "register" && registerStep === "otp") {
+      requestAnimationFrame(() => {
+        otpInputRefs.current[0]?.focus();
+      });
+    }
+  }, [mode, registerStep]);
+
   const validateForm = (): boolean => {
     const next: AuthFieldErrors = {};
 
@@ -194,6 +240,22 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
     return Object.keys(next).length === 0;
   };
 
+  const submitOtpCode = useCallback(
+    async (code: string) => {
+      clearError();
+      setOtpError(null);
+      if (code.length !== 6 || !/^\d{6}$/.test(code)) {
+        setOtpError("Vui lòng nhập đủ 6 chữ số của mã xác thực.");
+        return;
+      }
+      await verifyRegisterOtp({
+        email: email.trim().toLowerCase(),
+        code,
+      });
+    },
+    [clearError, email, verifyRegisterOtp],
+  );
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     clearError();
@@ -202,18 +264,147 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
     if (mode === "login") {
       await login(identifier.trim(), password);
     } else {
-      await register({
+      const res = await requestRegisterOtp({
         username: username.trim(),
         email: email.trim(),
         password,
         display_name: displayName.trim() || undefined,
       });
+      if (res) {
+        setOtpDigits(["", "", "", "", "", ""]);
+        setOtpError(null);
+        setOtpNotice(res.message);
+        setOtpExpiresLeft(res.expires_in);
+        setOtpResendLeft(res.resend_after);
+        setRegisterStep("otp");
+      }
+    }
+  };
+
+  const handleOtpSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await submitOtpCode(otpDigits.join(""));
+  };
+
+  const handleOtpDigitChange = (index: number, rawValue: string) => {
+    const digitsOnly = rawValue.replace(/\D/g, "");
+    setOtpError(null);
+    if (error) clearError();
+
+    if (!digitsOnly) {
+      setOtpDigits((prev) => {
+        const next = [...prev];
+        next[index] = "";
+        return next;
+      });
+      return;
+    }
+
+    if (digitsOnly.length > 1) {
+      const next = [...otpDigits];
+      let cursor = index;
+      for (const ch of digitsOnly) {
+        if (cursor >= 6) break;
+        next[cursor] = ch;
+        cursor += 1;
+      }
+      setOtpDigits(next);
+      const focusIdx = Math.min(cursor, 5);
+      otpInputRefs.current[focusIdx]?.focus();
+      const joined = next.join("");
+      if (joined.length === 6) {
+        void submitOtpCode(joined);
+      }
+      return;
+    }
+
+    const next = [...otpDigits];
+    next[index] = digitsOnly;
+    setOtpDigits(next);
+
+    if (index < 5) {
+      otpInputRefs.current[index + 1]?.focus();
+    } else {
+      const joined = next.join("");
+      if (joined.length === 6) {
+        void submitOtpCode(joined);
+      }
+    }
+  };
+
+  const handleOtpKeyDown = (index: number, e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Backspace") {
+      if (otpDigits[index]) {
+        e.preventDefault();
+        setOtpDigits((prev) => {
+          const next = [...prev];
+          next[index] = "";
+          return next;
+        });
+      } else if (index > 0) {
+        e.preventDefault();
+        setOtpDigits((prev) => {
+          const next = [...prev];
+          next[index - 1] = "";
+          return next;
+        });
+        otpInputRefs.current[index - 1]?.focus();
+      }
+      return;
+    }
+
+    if (e.key === "ArrowLeft" && index > 0) {
+      e.preventDefault();
+      otpInputRefs.current[index - 1]?.focus();
+      return;
+    }
+
+    if (e.key === "ArrowRight" && index < 5) {
+      e.preventDefault();
+      otpInputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpPaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+    if (!pasted) return;
+    setOtpError(null);
+    if (error) clearError();
+
+    const next = ["", "", "", "", "", ""];
+    for (let i = 0; i < pasted.length; i += 1) {
+      next[i] = pasted[i];
+    }
+    setOtpDigits(next);
+    const focusIdx = Math.min(pasted.length - 1, 5);
+    otpInputRefs.current[focusIdx]?.focus();
+
+    if (pasted.length === 6) {
+      void submitOtpCode(pasted);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (otpResendLeft > 0 || isSubmitting) return;
+    clearError();
+    setOtpError(null);
+    const res = await resendRegisterOtp(email.trim());
+    if (res) {
+      setOtpDigits(["", "", "", "", "", ""]);
+      setOtpNotice(res.message);
+      setOtpExpiresLeft(res.expires_in);
+      setOtpResendLeft(res.resend_after);
+      otpInputRefs.current[0]?.focus();
     }
   };
 
   const switchMode = (nextMode: "login" | "register") => {
     clearError();
     setFieldErrors({});
+    setOtpError(null);
+    setOtpNotice(null);
+    setRegisterStep("form");
     setMode(nextMode);
   };
 
@@ -303,7 +494,125 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
               </div>
             )}
 
-            <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
+            {mode === "register" && registerStep === "otp" ? (
+              <form
+                onSubmit={handleOtpSubmit}
+                noValidate
+                className="space-y-4"
+              >
+                <div className="rounded-xl border border-[#b545f0]/35 bg-[#b545f0]/12 p-3.5">
+                  <div className="flex items-start gap-2.5">
+                    <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#e879f9]" />
+                    <div className="min-w-0 text-xs leading-relaxed text-[#dbdee1]">
+                      <div className="font-semibold text-white">
+                        Xác thực email
+                      </div>
+                      <p className="mt-0.5">
+                        Chúng tôi đã gửi mã 6 chữ số tới{" "}
+                        <strong className="break-all text-[#f0abfc]">
+                          {email.trim().toLowerCase()}
+                        </strong>
+                        .
+                      </p>
+                      {otpNotice && (
+                        <p className="mt-1 text-[11px] text-[#b5bac1]">
+                          {otpNotice}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-2 block text-center text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                    Nhập mã OTP (6 chữ số)
+                  </label>
+                  <div className="flex items-center justify-center gap-2">
+                    {otpDigits.map((digit, index) => (
+                      <input
+                        key={index}
+                        ref={(el) => {
+                          otpInputRefs.current[index] = el;
+                        }}
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={1}
+                        value={digit}
+                        onChange={(e) =>
+                          handleOtpDigitChange(index, e.target.value)
+                        }
+                        onKeyDown={(e) => handleOtpKeyDown(index, e)}
+                        onPaste={handleOtpPaste}
+                        disabled={isSubmitting}
+                        aria-label={`Chữ số OTP thứ ${index + 1}`}
+                        className={`h-12 w-11 rounded-xl border bg-[#0e1017]/90 text-center font-mono text-lg font-bold text-white outline-none transition ${
+                          otpError || error
+                            ? "border-rose-500/80 focus:border-rose-500 focus:shadow-[0_0_0_3px_rgba(244,63,94,0.2)]"
+                            : "border-white/15 focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.25)]"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  {otpError && (
+                    <p className="mt-2 text-center text-xs text-rose-400">
+                      {otpError}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between text-xs text-[#949ba4]">
+                  <span>
+                    {otpExpiresLeft > 0 ? (
+                      <>
+                        Mã hết hạn sau:{" "}
+                        <strong className="font-mono text-[#dbdee1]">
+                          {formatCountdown(otpExpiresLeft)}
+                        </strong>
+                      </>
+                    ) : (
+                      <span className="text-rose-300">
+                        Mã xác thực đã hết hạn
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleResendOtp()}
+                    disabled={otpResendLeft > 0 || isSubmitting}
+                    className="font-semibold text-[#e879f9] transition hover:text-[#f0abfc] disabled:cursor-not-allowed disabled:text-[#6d6f78]"
+                  >
+                    {otpResendLeft > 0
+                      ? `Gửi lại mã (${otpResendLeft}s)`
+                      : "Gửi lại mã"}
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting || otpDigits.join("").length !== 6}
+                  className="btn-accent-gradient flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  Xác nhận đăng ký
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    clearError();
+                    setOtpError(null);
+                    setRegisterStep("form");
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 py-2 text-xs font-medium text-[#b5bac1] transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Quay lại sửa thông tin
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
               {mode === "login" ? (
                 <div>
                   <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
@@ -464,9 +773,10 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                 className="btn-accent-gradient mt-2 flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                {mode === "login" ? "Đăng nhập" : "Tạo tài khoản"}
+                {mode === "login" ? "Đăng nhập" : "Đăng ký"}
               </button>
             </form>
+            )}
 
             {mode === "register" && (
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2 border-t border-white/10 pt-4 text-[11px] text-[#b5bac1]">

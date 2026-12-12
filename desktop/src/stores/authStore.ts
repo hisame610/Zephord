@@ -1,7 +1,12 @@
 import { create } from "zustand";
 import { api, ApiError } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
-import type { AuthResponse, User, UserStatus } from "../types/api";
+import type {
+  AuthResponse,
+  OtpActionResponse,
+  User,
+  UserStatus,
+} from "../types/api";
 import { useChatStore } from "./chatStore";
 import { useVoiceStore } from "./voiceStore";
 
@@ -21,6 +26,17 @@ interface AuthState {
     password: string;
     display_name?: string;
   }) => Promise<boolean>;
+  requestRegisterOtp: (payload: {
+    username: string;
+    email: string;
+    password: string;
+    display_name?: string;
+  }) => Promise<OtpActionResponse | null>;
+  verifyRegisterOtp: (payload: {
+    email: string;
+    code: string;
+  }) => Promise<boolean>;
+  resendRegisterOtp: (email: string) => Promise<OtpActionResponse | null>;
   completeAuth: (res: AuthResponse) => void;
   logout: () => Promise<void>;
   updateProfile: (payload: {
@@ -102,6 +118,62 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         error: formatVietnameseError(err, "Đăng ký thất bại."),
       });
       return false;
+    }
+  },
+
+  requestRegisterOtp: async (payload) => {
+    set({ isSubmitting: true, error: null });
+    try {
+      const res = await api.requestRegisterOtp(payload);
+      set({ isSubmitting: false, error: null });
+      return res;
+    } catch (err) {
+      set({
+        isSubmitting: false,
+        error: formatVietnameseError(
+          err,
+          "Không thể gửi mã xác thực tới email.",
+        ),
+      });
+      return null;
+    }
+  },
+
+  verifyRegisterOtp: async (payload) => {
+    set({ isSubmitting: true, error: null });
+    try {
+      const res = await api.verifyRegisterOtp(payload);
+      localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
+      set({ token: res.token, user: res.user, isSubmitting: false, error: null });
+      useVoiceStore.getState().prewarmLiveKit(res.livekit_url);
+      return true;
+    } catch (err) {
+      set({
+        isSubmitting: false,
+        error: formatVietnameseError(
+          err,
+          "Xác thực mã OTP thất bại. Vui lòng thử lại.",
+        ),
+      });
+      return false;
+    }
+  },
+
+  resendRegisterOtp: async (email) => {
+    set({ isSubmitting: true, error: null });
+    try {
+      const res = await api.resendRegisterOtp({ email });
+      set({ isSubmitting: false, error: null });
+      return res;
+    } catch (err) {
+      set({
+        isSubmitting: false,
+        error: formatVietnameseError(
+          err,
+          "Không thể gửi lại mã xác thực.",
+        ),
+      });
+      return null;
     }
   },
 

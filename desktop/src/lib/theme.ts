@@ -1,33 +1,22 @@
-export type ThemePreset =
-  | "zephord_dark"
-  | "amoled"
-  | "midnight_blue"
-  | "carbon_slate";
+export type ThemePreset = "zephord_purple";
 
 export type AccentColorKey =
   | "zephord_magenta"
+  | "neon_pink"
+  | "violet"
   | "indigo"
-  | "cyan"
-  | "neon_green"
-  | "rose"
-  | "amber";
-
-export interface ThemePalette {
-  id: ThemePreset;
-  name: string;
-  description: string;
-  bgRail: string;
-  bgSidebar: string;
-  bgPanel: string;
-  bgMain: string;
-  bgInput: string;
-  bgHover: string;
-  bgActive: string;
-  border: string;
-}
+  | "sky_blue"
+  | "teal_cyan"
+  | "emerald"
+  | "sunset_orange"
+  | "amber_gold"
+  | "ruby_red"
+  | "rose_crimson"
+  | "platinum"
+  | "custom";
 
 export interface AccentPalette {
-  id: AccentColorKey;
+  id: Exclude<AccentColorKey, "custom">;
   name: string;
   accent: string;
   accentHover: string;
@@ -35,60 +24,16 @@ export interface AccentPalette {
   glow: string;
 }
 
-export const THEME_PRESETS: ThemePalette[] = [
-  {
-    id: "zephord_dark",
-    name: "Zephord Dark",
-    description: "Giao diện tối cân bằng mặc định của Zephord.",
-    bgRail: "#1e1f22",
-    bgSidebar: "#2b2d31",
-    bgPanel: "#232428",
-    bgMain: "#313338",
-    bgInput: "#383a40",
-    bgHover: "#35373c",
-    bgActive: "#404249",
-    border: "#1e1f22",
-  },
-  {
-    id: "amoled",
-    name: "AMOLED Đen Tuyền",
-    description: "Nền đen #000000 tiết kiệm mắt và pin OLED.",
-    bgRail: "#000000",
-    bgSidebar: "#070709",
-    bgPanel: "#050507",
-    bgMain: "#0b0b0e",
-    bgInput: "#141419",
-    bgHover: "#18181f",
-    bgActive: "#22222c",
-    border: "#18181f",
-  },
-  {
-    id: "midnight_blue",
-    name: "Midnight Blue",
-    description: "Tông xanh đêm sâu dịu mắt khi chơi game khuya.",
-    bgRail: "#0d1321",
-    bgSidebar: "#141c2f",
-    bgPanel: "#101727",
-    bgMain: "#182238",
-    bgInput: "#202d47",
-    bgHover: "#22304d",
-    bgActive: "#2c3d61",
-    border: "#1c273d",
-  },
-  {
-    id: "carbon_slate",
-    name: "Carbon Slate",
-    description: "Xám đá lạnh tối giản độ tương phản cao.",
-    bgRail: "#141619",
-    bgSidebar: "#1c2024",
-    bgPanel: "#171a1e",
-    bgMain: "#22272c",
-    bgInput: "#2b3138",
-    bgHover: "#2d333b",
-    bgActive: "#373f49",
-    border: "#282d33",
-  },
-];
+export const ZEPHORD_PALETTE = {
+  bgRail: "#0f0b16",
+  bgSidebar: "#161122",
+  bgPanel: "#120d1d",
+  bgMain: "#1c152b",
+  bgInput: "#251c38",
+  bgHover: "#201832",
+  bgActive: "#2e2246",
+  border: "rgba(181, 69, 240, 0.14)",
+} as const;
 
 export const ACCENT_PRESETS: AccentPalette[] = [
   {
@@ -100,85 +45,183 @@ export const ACCENT_PRESETS: AccentPalette[] = [
     glow: "rgba(192, 68, 240, 0.35)",
   },
   {
+    id: "neon_pink",
+    name: "Hồng Neon",
+    accent: "#ec4899",
+    accentHover: "#f472b6",
+    gradient: "linear-gradient(135deg, #db2777 0%, #f472b6 100%)",
+    glow: "rgba(236, 72, 153, 0.35)",
+  },
+  {
+    id: "violet",
+    name: "Tím Thạch Anh",
+    accent: "#8b5cf6",
+    accentHover: "#a78bfa",
+    gradient: "linear-gradient(135deg, #6d28d9 0%, #a78bfa 100%)",
+    glow: "rgba(139, 92, 246, 0.35)",
+  },
+  {
     id: "indigo",
-    name: "Xanh Tím Cổ Điển",
-    accent: "#5865f2",
-    accentHover: "#4752c4",
-    gradient: "linear-gradient(135deg, #4f46e5 0%, #6366f1 100%)",
-    glow: "rgba(88, 101, 242, 0.35)",
+    name: "Xanh Tím",
+    accent: "#6366f1",
+    accentHover: "#818cf8",
+    gradient: "linear-gradient(135deg, #4338ca 0%, #818cf8 100%)",
+    glow: "rgba(99, 102, 241, 0.35)",
   },
   {
-    id: "cyan",
-    name: "Xanh Cyan",
+    id: "sky_blue",
+    name: "Xanh Dương",
+    accent: "#3b82f6",
+    accentHover: "#60a5fa",
+    gradient: "linear-gradient(135deg, #2563eb 0%, #60a5fa 100%)",
+    glow: "rgba(59, 130, 246, 0.35)",
+  },
+  {
+    id: "teal_cyan",
+    name: "Xanh Ngọc",
     accent: "#06b6d4",
-    accentHover: "#0891b2",
+    accentHover: "#22d3ee",
     gradient: "linear-gradient(135deg, #0891b2 0%, #22d3ee 100%)",
-    glow: "rgba(6, 182, 212, 0.32)",
+    glow: "rgba(6, 182, 212, 0.35)",
   },
   {
-    id: "neon_green",
-    name: "Xanh Lá Neon",
+    id: "emerald",
+    name: "Xanh Lá",
     accent: "#22c55e",
-    accentHover: "#16a34a",
+    accentHover: "#4ade80",
     gradient: "linear-gradient(135deg, #16a34a 0%, #4ade80 100%)",
     glow: "rgba(34, 197, 94, 0.32)",
   },
   {
-    id: "rose",
-    name: "Hồng Rose",
-    accent: "#f43f5e",
-    accentHover: "#e11d48",
-    gradient: "linear-gradient(135deg, #e11d48 0%, #fb7185 100%)",
-    glow: "rgba(244, 63, 94, 0.32)",
+    id: "sunset_orange",
+    name: "Cam Hoàng Hôn",
+    accent: "#f97316",
+    accentHover: "#fb923c",
+    gradient: "linear-gradient(135deg, #ea580c 0%, #fb923c 100%)",
+    glow: "rgba(249, 115, 22, 0.34)",
   },
   {
-    id: "amber",
-    name: "Cam Hổ Phách",
+    id: "amber_gold",
+    name: "Vàng Hổ Phách",
     accent: "#f59e0b",
-    accentHover: "#d97706",
+    accentHover: "#fbbf24",
     gradient: "linear-gradient(135deg, #d97706 0%, #fbbf24 100%)",
     glow: "rgba(245, 158, 11, 0.32)",
   },
+  {
+    id: "ruby_red",
+    name: "Đỏ Ruby",
+    accent: "#ef4444",
+    accentHover: "#f87171",
+    gradient: "linear-gradient(135deg, #dc2626 0%, #f87171 100%)",
+    glow: "rgba(239, 68, 68, 0.34)",
+  },
+  {
+    id: "rose_crimson",
+    name: "Đỏ Hoa Hồng",
+    accent: "#f43f5e",
+    accentHover: "#fb7185",
+    gradient: "linear-gradient(135deg, #e11d48 0%, #fb7185 100%)",
+    glow: "rgba(244, 63, 94, 0.34)",
+  },
+  {
+    id: "platinum",
+    name: "Bạch Kim",
+    accent: "#94a3b8",
+    accentHover: "#cbd5e1",
+    gradient: "linear-gradient(135deg, #64748b 0%, #cbd5e1 100%)",
+    glow: "rgba(148, 163, 184, 0.28)",
+  },
 ];
 
+export function normalizeHexColor(raw: unknown, fallback = "#b545f0"): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  return fallback;
+}
+
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+function toHex(r: number, g: number, b: number): string {
+  return `#${clampByte(r).toString(16).padStart(2, "0")}${clampByte(g)
+    .toString(16)
+    .padStart(2, "0")}${clampByte(b).toString(16).padStart(2, "0")}`;
+}
+
+export function buildCustomAccent(hex: string): {
+  accent: string;
+  accentHover: string;
+  gradient: string;
+  glow: string;
+} {
+  const safe = normalizeHexColor(hex);
+  const r = Number.parseInt(safe.slice(1, 3), 16);
+  const g = Number.parseInt(safe.slice(3, 5), 16);
+  const b = Number.parseInt(safe.slice(5, 7), 16);
+
+  const darker = toHex(r * 0.78, g * 0.78, b * 0.85);
+  const lighter = toHex(
+    r + (255 - r) * 0.2,
+    g + (255 - g) * 0.2,
+    b + (255 - b) * 0.2,
+  );
+
+  return {
+    accent: safe,
+    accentHover: lighter,
+    gradient: `linear-gradient(135deg, ${darker} 0%, ${lighter} 100%)`,
+    glow: `rgba(${r}, ${g}, ${b}, 0.35)`,
+  };
+}
+
 export function applyThemeToDocument(params: {
-  themePreset: ThemePreset;
   accentColor: AccentColorKey;
+  customAccentHex: string;
   customBackgroundUrl: string;
   backgroundDimming: number;
+  backgroundBlur: number;
   gamingMode: boolean;
 }): void {
   if (typeof document === "undefined") return;
 
-  const theme =
-    THEME_PRESETS.find((t) => t.id === params.themePreset) ?? THEME_PRESETS[0];
-  const accent =
-    ACCENT_PRESETS.find((a) => a.id === params.accentColor) ??
-    ACCENT_PRESETS[0];
+  const resolvedAccent =
+    params.accentColor === "custom"
+      ? buildCustomAccent(params.customAccentHex)
+      : (ACCENT_PRESETS.find((a) => a.id === params.accentColor) ??
+        ACCENT_PRESETS[0]);
 
   const root = document.documentElement;
-  root.setAttribute("data-theme", theme.id);
-  root.setAttribute("data-accent", accent.id);
+  root.setAttribute("data-theme", "zephord_purple");
+  root.setAttribute("data-accent", params.accentColor);
 
-  root.style.setProperty("--zp-bg-rail", theme.bgRail);
-  root.style.setProperty("--zp-bg-sidebar", theme.bgSidebar);
-  root.style.setProperty("--zp-bg-panel", theme.bgPanel);
-  root.style.setProperty("--zp-bg-main", theme.bgMain);
-  root.style.setProperty("--zp-bg-input", theme.bgInput);
-  root.style.setProperty("--zp-bg-hover", theme.bgHover);
-  root.style.setProperty("--zp-bg-active", theme.bgActive);
-  root.style.setProperty("--zp-border", theme.border);
-  root.style.setProperty("--zp-accent", accent.accent);
-  root.style.setProperty("--zp-accent-hover", accent.accentHover);
-  root.style.setProperty("--zp-accent-gradient", accent.gradient);
-  root.style.setProperty("--zp-accent-glow", accent.glow);
-  root.style.setProperty("--accent", accent.accent);
-  root.style.setProperty("--accent-gradient", accent.gradient);
+  root.style.setProperty("--zp-bg-rail", ZEPHORD_PALETTE.bgRail);
+  root.style.setProperty("--zp-bg-sidebar", ZEPHORD_PALETTE.bgSidebar);
+  root.style.setProperty("--zp-bg-panel", ZEPHORD_PALETTE.bgPanel);
+  root.style.setProperty("--zp-bg-main", ZEPHORD_PALETTE.bgMain);
+  root.style.setProperty("--zp-bg-input", ZEPHORD_PALETTE.bgInput);
+  root.style.setProperty("--zp-bg-hover", ZEPHORD_PALETTE.bgHover);
+  root.style.setProperty("--zp-bg-active", ZEPHORD_PALETTE.bgActive);
+  root.style.setProperty("--zp-border", ZEPHORD_PALETTE.border);
+  root.style.setProperty("--zp-accent", resolvedAccent.accent);
+  root.style.setProperty("--zp-accent-hover", resolvedAccent.accentHover);
+  root.style.setProperty("--zp-accent-gradient", resolvedAccent.gradient);
+  root.style.setProperty("--zp-accent-glow", resolvedAccent.glow);
+  root.style.setProperty("--accent", resolvedAccent.accent);
+  root.style.setProperty("--accent-gradient", resolvedAccent.gradient);
 
   const clampedDim = Math.max(20, Math.min(95, params.backgroundDimming));
   const sidebarDim = Math.min(96, clampedDim + 8);
+  const effectiveBlur = params.gamingMode
+    ? 0
+    : Math.max(0, Math.min(20, Math.round(params.backgroundBlur)));
   root.style.setProperty("--zp-bg-dim", `${clampedDim}%`);
   root.style.setProperty("--zp-sidebar-dim", `${sidebarDim}%`);
+  root.style.setProperty("--zp-bg-blur", `${effectiveBlur}px`);
 
   const hasActiveBackground =
     Boolean(params.customBackgroundUrl.trim()) && !params.gamingMode;

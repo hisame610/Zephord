@@ -29,6 +29,7 @@ pub struct CreateRoleRequest {
     pub color: Option<String>,
     pub permissions: Option<i64>,
     pub position: Option<i32>,
+    pub hoist: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,6 +39,12 @@ pub struct UpdateRoleRequest {
     pub clear_color: Option<bool>,
     pub permissions: Option<i64>,
     pub position: Option<i32>,
+    pub hoist: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReorderRolesRequest {
+    pub role_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,7 +85,7 @@ pub async fn list_roles(
 
     let roles = sqlx::query_as::<_, Role>(
         r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, created_at
+        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
         FROM roles
         WHERE server_id = $1
         ORDER BY position DESC, created_at ASC
@@ -115,7 +122,11 @@ pub async fn create_role(
         ));
     }
 
-    let color = validate_role_color(payload.color)?;
+    let color = match payload.color {
+        None => Some("#99AAB5".to_string()),
+        some_val => validate_role_color(some_val)?,
+    };
+    let hoist = payload.hoist.unwrap_or(false);
     let permissions = payload.permissions.unwrap_or(0) & perm::ALL;
     if !ctx.is_owner() && !has_permission(ctx.base_permissions, perm::ADMINISTRATOR) {
         let disallowed = permissions & !ctx.base_permissions;
@@ -140,9 +151,9 @@ pub async fn create_role(
 
     let role = sqlx::query_as::<_, Role>(
         r#"
-        INSERT INTO roles (server_id, name, color, permissions, position, is_default)
-        VALUES ($1, $2, $3, $4, $5, FALSE)
-        RETURNING id, server_id, name, color, permissions, position, is_default, created_at
+        INSERT INTO roles (server_id, name, color, permissions, position, is_default, hoist)
+        VALUES ($1, $2, $3, $4, $5, FALSE, $6)
+        RETURNING id, server_id, name, color, permissions, position, is_default, hoist, created_at
         "#,
     )
     .bind(server_id)
@@ -150,6 +161,7 @@ pub async fn create_role(
     .bind(&color)
     .bind(permissions)
     .bind(position)
+    .bind(hoist)
     .fetch_one(&state.pool)
     .await?;
 
@@ -175,7 +187,7 @@ pub async fn update_role(
 
     let existing = sqlx::query_as::<_, Role>(
         r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, created_at
+        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
         FROM roles
         WHERE id = $1 AND server_id = $2
         "#,
@@ -227,7 +239,7 @@ pub async fn update_role(
             let added = masked & !existing.permissions;
             if (added & !ctx.base_permissions) != 0 {
                 return Err(AppError::Forbidden(
-                    "You cannot grant permissions that you do not possess".to_string(),
+                    "Bạn không thể cấp quyền mà chính bạn không có.".to_string(),
                 ));
             }
         }
@@ -254,21 +266,29 @@ pub async fn update_role(
         existing.position
     };
 
+    let next_hoist = if existing.is_default {
+        false
+    } else {
+        payload.hoist.unwrap_or(existing.hoist)
+    };
+
     let updated = sqlx::query_as::<_, Role>(
         r#"
         UPDATE roles
         SET name = $1,
             color = $2,
             permissions = $3,
-            position = $4
-        WHERE id = $5 AND server_id = $6
-        RETURNING id, server_id, name, color, permissions, position, is_default, created_at
+            position = $4,
+            hoist = $5
+        WHERE id = $6 AND server_id = $7
+        RETURNING id, server_id, name, color, permissions, position, is_default, hoist, created_at
         "#,
     )
     .bind(&next_name)
     .bind(&next_color)
     .bind(next_permissions)
     .bind(next_position)
+    .bind(next_hoist)
     .bind(role_id)
     .bind(server_id)
     .fetch_one(&state.pool)
@@ -280,6 +300,122 @@ pub async fn update_role(
         .broadcast_to_users(&member_ids, &ServerWsEvent::RolesUpdated { server_id });
 
     Ok(Json(updated))
+}
+
+pub async fn reorder_roles(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(payload): Json<ReorderRolesRequest>,
+) -> AppResult<Json<Vec<Role>>> {
+    let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_base_perm(
+        perm::MANAGE_ROLES,
+        "Bạn không có quyền thực hiện thao tác này.",
+    )?;
+
+    let server_roles = sqlx::query_as::<_, Role>(
+        r#"
+        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
+        FROM roles
+        WHERE server_id = $1
+        ORDER BY position DESC, created_at ASC
+        "#,
+    )
+    .bind(server_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut seen = HashSet::new();
+    for rid in &payload.role_ids {
+        if !seen.insert(*rid) {
+            return Err(AppError::BadRequest(
+                "Danh sách sắp xếp vai trò chứa mục bị trùng lặp.".to_string(),
+            ));
+        }
+    }
+
+    let role_map: std::collections::HashMap<Uuid, &Role> =
+        server_roles.iter().map(|r| (r.id, r)).collect();
+
+    let mut ordered_custom_ids: Vec<Uuid> = Vec::new();
+    for rid in &payload.role_ids {
+        let Some(role) = role_map.get(rid) else {
+            return Err(AppError::BadRequest(
+                "Một hoặc nhiều vai trò không thuộc máy chủ này.".to_string(),
+            ));
+        };
+        if !role.is_default {
+            ordered_custom_ids.push(*rid);
+        }
+    }
+
+    for role in &server_roles {
+        if !role.is_default && !ordered_custom_ids.contains(&role.id) {
+            ordered_custom_ids.push(role.id);
+        }
+    }
+
+    let custom_count = ordered_custom_ids.len() as i32;
+    let mut update_ids: Vec<Uuid> = Vec::with_capacity(server_roles.len());
+    let mut update_positions: Vec<i32> = Vec::with_capacity(server_roles.len());
+
+    for (idx, rid) in ordered_custom_ids.iter().enumerate() {
+        let new_pos = custom_count - (idx as i32);
+        let old_pos = role_map[rid].position;
+        if old_pos != new_pos
+            && (!ctx.can_manage_position(old_pos) || !ctx.can_manage_position(new_pos))
+        {
+            return Err(AppError::Forbidden(
+                "Bạn không thể thay đổi vị trí của vai trò ngang hoặc cao hơn vai trò của bạn."
+                    .to_string(),
+            ));
+        }
+        update_ids.push(*rid);
+        update_positions.push(new_pos);
+    }
+
+    if let Some(everyone) = server_roles.iter().find(|r| r.is_default) {
+        update_ids.push(everyone.id);
+        update_positions.push(0);
+    }
+
+    if !update_ids.is_empty() {
+        let mut tx = state.pool.begin().await?;
+        sqlx::query(
+            r#"
+            UPDATE roles AS r
+            SET position = v.pos
+            FROM UNNEST($1::uuid[], $2::int4[]) AS v(id, pos)
+            WHERE r.id = v.id AND r.server_id = $3
+            "#,
+        )
+        .bind(&update_ids)
+        .bind(&update_positions)
+        .bind(server_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+
+    let updated_roles = sqlx::query_as::<_, Role>(
+        r#"
+        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
+        FROM roles
+        WHERE server_id = $1
+        ORDER BY position DESC, created_at ASC
+        "#,
+    )
+    .bind(server_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let member_ids = get_server_member_ids(&state.pool, server_id).await?;
+    state
+        .ws_hub
+        .broadcast_to_users(&member_ids, &ServerWsEvent::RolesUpdated { server_id });
+
+    Ok(Json(updated_roles))
 }
 
 pub async fn delete_role(
@@ -295,7 +431,7 @@ pub async fn delete_role(
 
     let existing = sqlx::query_as::<_, Role>(
         r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, created_at
+        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
         FROM roles
         WHERE id = $1 AND server_id = $2
         "#,
@@ -346,7 +482,7 @@ pub async fn set_member_roles(
         load_member_perm_context(&state.pool, server_id, target_user_id),
         async {
             sqlx::query_as::<_, Role>(
-                "SELECT id, server_id, name, color, permissions, position, is_default, created_at FROM roles WHERE server_id = $1",
+                "SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at FROM roles WHERE server_id = $1",
             )
             .bind(server_id)
             .fetch_all(&state.pool)
@@ -449,6 +585,36 @@ pub async fn set_member_roles(
     );
 
     Ok(Json(member))
+}
+
+pub async fn list_server_overwrites(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> AppResult<Json<Vec<ChannelPermissionOverwrite>>> {
+    let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    if !ctx.is_owner()
+        && !has_permission(ctx.base_permissions, perm::MANAGE_ROLES)
+        && !has_permission(ctx.base_permissions, perm::ADMINISTRATOR)
+    {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
+        ));
+    }
+
+    let overwrites = sqlx::query_as::<_, ChannelPermissionOverwrite>(
+        r#"
+        SELECT cpo.channel_id, cpo.role_id, cpo.allow_bits, cpo.deny_bits
+        FROM channel_permission_overwrites cpo
+        INNER JOIN channels c ON c.id = cpo.channel_id
+        WHERE c.server_id = $1
+        "#,
+    )
+    .bind(server_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(overwrites))
 }
 
 pub async fn list_overwrites(

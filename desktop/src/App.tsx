@@ -8,9 +8,11 @@ import { CreateChannelModal } from "./components/CreateChannelModal";
 import { InviteModal } from "./components/InviteModal";
 import { MemberActionMenu } from "./components/MemberActionMenu";
 import { QrConfirmScreen } from "./components/QrConfirmScreen";
+import { RolePreviewBanner } from "./components/RolePreviewBanner";
 import { ServerActionModal } from "./components/ServerActionModal";
 import { ServerSettingsModal } from "./components/ServerSettingsModal";
 import { ServerSidebar } from "./components/ServerSidebar";
+import { SettingsModal } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { usePushToTalk } from "./hooks/usePushToTalk";
 import { isTauriRuntime } from "./lib/tauriBridge";
@@ -53,6 +55,7 @@ export function App() {
 
   const servers = useChatStore((s) => s.servers);
   const activeServerId = useChatStore((s) => s.activeServerId);
+  const rolesByServer = useChatStore((s) => s.rolesByServer);
   const wsStatus = useChatStore((s) => s.wsStatus);
   const moderationNotice = useChatStore((s) => s.moderationNotice);
   const pendingVoiceModeration = useChatStore((s) => s.pendingVoiceModeration);
@@ -61,6 +64,7 @@ export function App() {
   const connectWs = useChatStore((s) => s.connectWs);
   const disconnectWs = useChatStore((s) => s.disconnectWs);
   const loadServers = useChatStore((s) => s.loadServers);
+  const loadServerRoles = useChatStore((s) => s.loadServerRoles);
   const loadServerSounds = useChatStore((s) => s.loadServerSounds);
   const markActiveChannelRead = useChatStore((s) => s.markActiveChannelRead);
   const clearModerationNotice = useChatStore((s) => s.clearModerationNotice);
@@ -71,12 +75,13 @@ export function App() {
     (s) => s.pruneInactiveChannelCaches,
   );
   const gamingMode = useSettingsStore((s) => s.gamingMode);
-  const themePreset = useSettingsStore((s) => s.themePreset);
   const accentColor = useSettingsStore((s) => s.accentColor);
+  const customAccentHex = useSettingsStore((s) => s.customAccentHex);
   const customBackgroundUrl = useSettingsStore((s) => s.customBackgroundUrl);
   const hasLocalWallpaper = useSettingsStore((s) => s.hasLocalWallpaper);
   const wallpaperVersion = useSettingsStore((s) => s.wallpaperVersion);
   const backgroundDimming = useSettingsStore((s) => s.backgroundDimming);
+  const backgroundBlur = useSettingsStore((s) => s.backgroundBlur);
 
   const voiceActiveServerId = useVoiceStore((s) => s.activeServerId);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
@@ -92,6 +97,7 @@ export function App() {
 
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
+  const [userSettingsOpen, setUserSettingsOpen] = useState(false);
   const [permChannel, setPermChannel] = useState<Channel | null>(null);
   const [channelModalKind, setChannelModalKind] = useState<ChannelKind | null>(
     null,
@@ -227,17 +233,19 @@ export function App() {
 
   useEffect(() => {
     applyThemeToDocument({
-      themePreset,
       accentColor,
+      customAccentHex,
       customBackgroundUrl: effectiveBackgroundUrl,
       backgroundDimming,
+      backgroundBlur,
       gamingMode,
     });
   }, [
-    themePreset,
     accentColor,
+    customAccentHex,
     effectiveBackgroundUrl,
     backgroundDimming,
+    backgroundBlur,
     gamingMode,
   ]);
 
@@ -311,6 +319,13 @@ export function App() {
     setPermChannel(null);
   }, [activeServerId]);
 
+  useEffect(() => {
+    if (!token || !activeServerId) return;
+    if (!rolesByServer[activeServerId]) {
+      void loadServerRoles(token, activeServerId);
+    }
+  }, [token, activeServerId, rolesByServer, loadServerRoles]);
+
   if (isInitializing) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#1e1f22] text-[#b5bac1]">
@@ -354,11 +369,17 @@ export function App() {
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center"
-          style={{ backgroundImage: `url("${effectiveBackgroundUrl}")` }}
+          style={{
+            backgroundImage: `url("${effectiveBackgroundUrl}")`,
+            filter: backgroundBlur > 0 ? `blur(${backgroundBlur}px)` : undefined,
+            transform: backgroundBlur > 0 ? "scale(1.04)" : undefined,
+          }}
         />
       )}
 
-      <div className="relative z-10 flex h-full w-full overflow-hidden">
+      <div className="relative z-10 flex h-full w-full flex-col overflow-hidden">
+        <RolePreviewBanner />
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
       {moderationNotice && (
         <div className="fixed top-3 left-1/2 z-50 flex max-w-lg -translate-x-1/2 items-center gap-3 rounded-lg border border-rose-500/40 bg-[#232428] px-4 py-2.5 text-xs font-medium text-rose-200 shadow-2xl">
           <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
@@ -373,7 +394,10 @@ export function App() {
         </div>
       )}
 
-      <ServerSidebar onOpenServerModal={() => setServerModalOpen(true)} />
+      <ServerSidebar
+        onOpenServerModal={() => setServerModalOpen(true)}
+        onOpenUserSettings={() => setUserSettingsOpen(true)}
+      />
 
       <ChannelSidebar
         onOpenCreateChannel={(kind) => setChannelModalKind(kind)}
@@ -420,6 +444,13 @@ export function App() {
         />
       )}
 
+      {userSettingsOpen && (
+        <SettingsModal
+          isOpen
+          onClose={() => setUserSettingsOpen(false)}
+        />
+      )}
+
       {inviteModalOpen && activeServer && (
         <InviteModal
           serverId={activeServer.id}
@@ -427,6 +458,7 @@ export function App() {
           onClose={() => setInviteModalOpen(false)}
         />
       )}
+        </div>
       </div>
     </div>
   );

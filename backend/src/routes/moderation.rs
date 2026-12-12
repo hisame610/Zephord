@@ -344,10 +344,17 @@ pub async fn voice_moderation(
 
     actor.can_moderate_target(&target)?;
 
-    if payload.server_muted.is_some() || payload.server_deafened.is_some() {
+    if payload.server_muted.is_some() {
         actor.ensure_base_perm(
             perm::MUTE_MEMBERS,
-            "Bạn không có quyền thực hiện thao tác này.",
+            "Bạn không có quyền tắt mic thành viên.",
+        )?;
+    }
+
+    if payload.server_deafened.is_some() {
+        actor.ensure_base_perm(
+            perm::DEAFEN_MEMBERS,
+            "Bạn không có quyền tắt loa thành viên.",
         )?;
     }
 

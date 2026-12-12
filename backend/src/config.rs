@@ -14,6 +14,10 @@ pub struct Config {
     pub supabase_url: Option<String>,
     pub supabase_service_key: Option<String>,
     pub supabase_bucket: String,
+    pub brevo_api_key: Option<String>,
+    pub brevo_sender_email: String,
+    pub brevo_sender_name: String,
+    pub is_production: bool,
 }
 
 fn required_trimmed_env(name: &str) -> Result<String> {
@@ -119,6 +123,19 @@ impl Config {
         let supabase_bucket = optional_trimmed_env("SUPABASE_BUCKET")
             .unwrap_or_else(|| "attachments".to_string());
 
+        let brevo_api_key = optional_trimmed_env("BREVO_API_KEY");
+        if brevo_api_key.is_none() {
+            tracing::warn!("BREVO_API_KEY is not set; registration OTP emails will only log in dev mode");
+        }
+        let brevo_sender_email = optional_trimmed_env("BREVO_SENDER_EMAIL")
+            .unwrap_or_else(|| "noreply@zephord.app".to_string());
+        let brevo_sender_name = optional_trimmed_env("BREVO_SENDER_NAME")
+            .unwrap_or_else(|| "Zephord".to_string());
+
+        let is_production = optional_trimmed_env("APP_ENV")
+            .is_some_and(|v| v.eq_ignore_ascii_case("production"))
+            || env::var("RENDER").is_ok();
+
         Ok(Self {
             database_url,
             jwt_secret,
@@ -131,6 +148,10 @@ impl Config {
             supabase_url,
             supabase_service_key,
             supabase_bucket,
+            brevo_api_key,
+            brevo_sender_email,
+            brevo_sender_name,
+            is_production,
         })
     }
 }

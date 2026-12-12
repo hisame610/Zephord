@@ -11,6 +11,7 @@ pub struct Role {
     pub permissions: i64,
     pub position: i32,
     pub is_default: bool,
+    pub hoist: bool,
     pub created_at: DateTime<Utc>,
 }
 

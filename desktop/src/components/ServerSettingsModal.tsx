@@ -1,22 +1,25 @@
-import { useEffect, useMemo, useState } from "react";
+import { DragEvent, useEffect, useMemo, useState } from "react";
 import {
-  ArrowDown,
-  ArrowUp,
+  AlertTriangle,
   Ban,
   Check,
+  Eye,
+  GripVertical,
   Loader2,
   Plus,
+  Search,
   Shield,
   Trash2,
   Users,
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { formatVietnameseError } from "../lib/errorMessages";
 import {
-  ALL_PERMISSION_ITEMS,
   getHighestRolePosition,
   hasPermission,
   PERM,
+  PERMISSION_GROUPS,
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
@@ -34,13 +37,16 @@ interface ServerSettingsModalProps {
   server: ServerWithChannels;
 }
 
+const DEFAULT_ROLE_COLOR = "#99AAB5";
+
 const PRESET_COLORS = [
-  "#99aab5",
+  "#99AAB5",
+  "#b545f0",
+  "#ec4899",
   "#1abc9c",
   "#2ecc71",
   "#3498db",
   "#9b59b6",
-  "#e91e63",
   "#f1c40f",
   "#e67e22",
   "#e74c3c",
@@ -51,6 +57,13 @@ type RoleSubTab = "permissions" | "members";
 
 const EMPTY_ROLES: Role[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
+
+function normalizeSearchText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
 
 export function ServerSettingsModal({
   isOpen,
@@ -69,6 +82,7 @@ export function ServerSettingsModal({
   const loadServerRoles = useChatStore((s) => s.loadServerRoles);
   const loadServerMembers = useChatStore((s) => s.loadServerMembers);
   const loadServers = useChatStore((s) => s.loadServers);
+  const startRolePreview = useChatStore((s) => s.startRolePreview);
 
   const isOwner = currentUser?.id === server.owner_id;
   const canManageRoles =
@@ -81,12 +95,17 @@ export function ServerSettingsModal({
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
 
   const [editName, setEditName] = useState("");
-  const [editColor, setEditColor] = useState<string | null>(null);
+  const [editColor, setEditColor] = useState<string | null>(DEFAULT_ROLE_COLOR);
+  const [editHoist, setEditHoist] = useState(false);
   const [editPermissions, setEditPermissions] = useState(0);
+  const [permSearch, setPermSearch] = useState("");
   const [savingRole, setSavingRole] = useState(false);
   const [creatingRole, setCreatingRole] = useState(false);
-  const [movingRoleId, setMovingRoleId] = useState<string | null>(null);
+  const [reorderingRoles, setReorderingRoles] = useState(false);
+  const [draggingRoleId, setDraggingRoleId] = useState<string | null>(null);
+  const [dragOverRoleId, setDragOverRoleId] = useState<string | null>(null);
   const [togglingMemberId, setTogglingMemberId] = useState<string | null>(null);
+  const [startingPreview, setStartingPreview] = useState(false);
   const [roleError, setRoleError] = useState<string | null>(null);
   const [roleSaved, setRoleSaved] = useState(false);
 
@@ -111,6 +130,7 @@ export function ServerSettingsModal({
     setRoleError(null);
     setBansError(null);
     setRoleSaved(false);
+    setPermSearch("");
     if (canManageRoles) {
       setActiveTab("roles");
       void loadServerRoles(token, server.id);
@@ -129,6 +149,17 @@ export function ServerSettingsModal({
   ]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
     if (!isOpen || !token || activeTab !== "bans" || !canManageBans) return;
     let cancelled = false;
     setLoadingBans(true);
@@ -141,9 +172,7 @@ export function ServerSettingsModal({
       .catch((err) => {
         if (!cancelled) {
           setBansError(
-            err instanceof Error
-              ? err.message
-              : "Không thể tải danh sách bị cấm",
+            formatVietnameseError(err, "Không thể tải danh sách bị cấm."),
           );
         }
       })
@@ -174,10 +203,24 @@ export function ServerSettingsModal({
     if (!selectedRole) return;
     setEditName(selectedRole.name);
     setEditColor(selectedRole.color);
+    setEditHoist(Boolean(selectedRole.hoist));
     setEditPermissions(selectedRole.permissions);
     setRoleError(null);
     setRoleSaved(false);
   }, [selectedRole]);
+
+  const filteredPermissionGroups = useMemo(() => {
+    const q = normalizeSearchText(permSearch.trim());
+    if (!q) return PERMISSION_GROUPS;
+    return PERMISSION_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (item) =>
+          normalizeSearchText(item.label).includes(q) ||
+          normalizeSearchText(item.description).includes(q),
+      ),
+    })).filter((group) => group.items.length > 0);
+  }, [permSearch]);
 
   if (!isOpen || (!canManageRoles && !canManageBans)) return null;
 
@@ -199,16 +242,17 @@ export function ServerSettingsModal({
         : Math.max(1, Math.min(maxPos + 1, actorHighestPos - 1));
       const created = await api.createRole(token, server.id, {
         name: "Vai trò mới",
-        color: "#3498db",
+        color: DEFAULT_ROLE_COLOR,
         permissions: 0,
         position: nextPos,
+        hoist: false,
       });
       await loadServerRoles(token, server.id);
       setSelectedRoleId(created.id);
       setRoleSubTab("permissions");
     } catch (err) {
       setRoleError(
-        err instanceof Error ? err.message : "Không thể tạo vai trò mới",
+        formatVietnameseError(err, "Không thể tạo vai trò mới."),
       );
     } finally {
       setCreatingRole(false);
@@ -227,6 +271,7 @@ export function ServerSettingsModal({
             name: editName.trim() || selectedRole.name,
             ...(editColor ? { color: editColor } : { clear_color: true }),
             permissions: editPermissions,
+            hoist: editHoist,
           };
       const updated = await api.updateRole(
         token,
@@ -242,9 +287,7 @@ export function ServerSettingsModal({
       await loadServers(token);
       setRoleSaved(true);
     } catch (err) {
-      setRoleError(
-        err instanceof Error ? err.message : "Không thể lưu vai trò",
-      );
+      setRoleError(formatVietnameseError(err, "Không thể lưu vai trò."));
     } finally {
       setSavingRole(false);
     }
@@ -259,54 +302,117 @@ export function ServerSettingsModal({
       await loadServerMembers(token, server.id);
       await loadServers(token);
     } catch (err) {
-      setRoleError(
-        err instanceof Error ? err.message : "Không thể xóa vai trò",
-      );
+      setRoleError(formatVietnameseError(err, "Không thể xóa vai trò."));
     }
   };
 
-  const handleMoveRole = async (index: number, direction: -1 | 1) => {
-    if (!token || movingRoleId) return;
+  const handleRoleDragStart = (
+    e: DragEvent<HTMLDivElement>,
+    role: Role,
+  ) => {
+    if (role.is_default || !canEditRole(role) || reorderingRoles) {
+      e.preventDefault();
+      return;
+    }
+    setDraggingRoleId(role.id);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", role.id);
+  };
+
+  const handleRoleDragOver = (
+    e: DragEvent<HTMLDivElement>,
+    targetRole: Role,
+  ) => {
+    if (
+      !draggingRoleId ||
+      draggingRoleId === targetRole.id ||
+      targetRole.is_default ||
+      !canEditRole(targetRole)
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (dragOverRoleId !== targetRole.id) {
+      setDragOverRoleId(targetRole.id);
+    }
+  };
+
+  const handleRoleDrop = async (
+    e: DragEvent<HTMLDivElement>,
+    targetRole: Role,
+  ) => {
+    e.preventDefault();
+    const sourceId = draggingRoleId || e.dataTransfer.getData("text/plain");
+    setDraggingRoleId(null);
+    setDragOverRoleId(null);
+
+    if (
+      !token ||
+      !sourceId ||
+      sourceId === targetRole.id ||
+      targetRole.is_default ||
+      reorderingRoles
+    ) {
+      return;
+    }
+
     const customRoles = roles.filter((r) => !r.is_default);
-    const targetIdx = index + direction;
-    if (targetIdx < 0 || targetIdx >= customRoles.length) return;
+    const fromIdx = customRoles.findIndex((r) => r.id === sourceId);
+    const toIdx = customRoles.findIndex((r) => r.id === targetRole.id);
+    if (fromIdx === -1 || toIdx === -1) return;
 
-    const current = customRoles[index];
-    const neighbor = customRoles[targetIdx];
-    if (!canEditRole(current) || !canEditRole(neighbor)) return;
+    const sourceRole = customRoles[fromIdx];
+    if (!canEditRole(sourceRole) || !canEditRole(targetRole)) return;
 
-    setMovingRoleId(current.id);
+    const prevSnapshot = roles;
+    const reorderedCustom = [...customRoles];
+    const [moved] = reorderedCustom.splice(fromIdx, 1);
+    reorderedCustom.splice(toIdx, 0, moved);
+
+    const total = reorderedCustom.length;
+    const optimisticCustom = reorderedCustom.map((r, idx) => ({
+      ...r,
+      position: total - idx,
+    }));
+    const everyone = roles.find((r) => r.is_default);
+    const optimisticAll = everyone
+      ? [...optimisticCustom, everyone]
+      : optimisticCustom;
+
+    // Optimistic UI update before single bulk API call
+    setRolesForServer(server.id, optimisticAll);
+    setReorderingRoles(true);
     setRoleError(null);
+
     try {
-      let currentNextPos = neighbor.position;
-      let neighborNextPos = current.position;
-      if (currentNextPos === neighborNextPos) {
-        if (direction < 0) {
-          currentNextPos = neighbor.position + 1;
-          neighborNextPos = Math.max(1, neighbor.position);
-        } else {
-          currentNextPos = Math.max(1, neighbor.position - 1);
-          neighborNextPos = currentNextPos + 1;
-        }
-      }
-      await api.updateRole(token, server.id, current.id, {
-        position: currentNextPos,
-      });
-      await api.updateRole(token, server.id, neighbor.id, {
-        position: neighborNextPos,
-      });
-      await loadServerRoles(token, server.id);
+      const serverUpdated = await api.reorderRoles(
+        token,
+        server.id,
+        reorderedCustom.map((r) => r.id),
+      );
+      setRolesForServer(server.id, serverUpdated);
+      void loadServerMembers(token, server.id);
     } catch (err) {
+      setRolesForServer(server.id, prevSnapshot);
       setRoleError(
-        err instanceof Error ? err.message : "Không thể đổi thứ tự vai trò",
+        formatVietnameseError(err, "Không thể cập nhật thứ tự vai trò."),
       );
     } finally {
-      setMovingRoleId(null);
+      setReorderingRoles(false);
     }
   };
 
-  const handleToggleMemberRole = async (memberUserId: string, currentlyHas: boolean) => {
-    if (!token || !selectedRole || selectedRole.is_default || togglingMemberId) {
+  const handleToggleMemberRole = async (
+    memberUserId: string,
+    currentlyHas: boolean,
+  ) => {
+    if (
+      !token ||
+      !selectedRole ||
+      selectedRole.is_default ||
+      togglingMemberId
+    ) {
       return;
     }
     const member = members.find((m) => m.user_id === memberUserId);
@@ -325,11 +431,25 @@ export function ServerSettingsModal({
         await loadServers(token);
       }
     } catch (err) {
-      setRoleError(
-        err instanceof Error ? err.message : "Không thể gán vai trò",
-      );
+      setRoleError(formatVietnameseError(err, "Không thể gán vai trò."));
     } finally {
       setTogglingMemberId(null);
+    }
+  };
+
+  const handlePreviewRole = async () => {
+    if (!token || !selectedRole || startingPreview) return;
+    setStartingPreview(true);
+    setRoleError(null);
+    try {
+      await startRolePreview(token, server.id, selectedRole.id);
+      onClose();
+    } catch (err) {
+      setRoleError(
+        formatVietnameseError(err, "Không thể mở chế độ xem trước vai trò."),
+      );
+    } finally {
+      setStartingPreview(false);
     }
   };
 
@@ -342,7 +462,7 @@ export function ServerSettingsModal({
       setBans((prev) => prev.filter((b) => b.user_id !== userId));
     } catch (err) {
       setBansError(
-        err instanceof Error ? err.message : "Không thể gỡ cấm thành viên",
+        formatVietnameseError(err, "Không thể gỡ cấm thành viên."),
       );
     } finally {
       setUnbanningUserId(null);
@@ -354,51 +474,51 @@ export function ServerSettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f0b16]/95 p-3 sm:p-5"
       onClick={onClose}
     >
       <div
-        className="flex h-[82vh] w-full max-w-4xl overflow-hidden rounded-xl border border-[#3f4147] bg-[#313338] shadow-2xl"
+        className="flex h-[92vh] w-[94vw] max-w-6xl overflow-hidden rounded-2xl border border-[#1e1f22] bg-[#313338] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left Navigation */}
-        <div className="flex w-52 shrink-0 flex-col border-r border-[#1f2023] bg-[#2b2d31] p-3">
-          <div className="mb-3 px-2">
-            <p className="truncate text-xs font-bold uppercase tracking-wider text-[#949ba4]">
-              Cài đặt Server
+        <div className="flex w-60 shrink-0 flex-col border-r border-[#1e1f22] bg-[#2b2d31] p-4">
+          <div className="mb-4 px-2">
+            <p className="truncate text-[11px] font-bold uppercase tracking-wider text-[#e879f9]">
+              Cài đặt Máy chủ
             </p>
-            <p className="truncate text-sm font-semibold text-white">
+            <p className="mt-0.5 truncate text-sm font-bold text-white">
               {server.name}
             </p>
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             {canManageRoles && (
               <button
                 type="button"
                 onClick={() => setActiveTab("roles")}
-                className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition ${
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
                   activeTab === "roles"
-                    ? "bg-[#404249] text-white"
-                    : "text-[#b5bac1] hover:bg-[#35373c] hover:text-white"
+                    ? "btn-accent-gradient text-white"
+                    : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
                 }`}
               >
                 <Shield className="h-4 w-4" />
-                Vai trò (Roles)
+                Vai trò
               </button>
             )}
             {canManageBans && (
               <button
                 type="button"
                 onClick={() => setActiveTab("bans")}
-                className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition ${
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
                   activeTab === "bans"
-                    ? "bg-[#404249] text-white"
-                    : "text-[#b5bac1] hover:bg-[#35373c] hover:text-white"
+                    ? "btn-accent-gradient text-white"
+                    : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
                 }`}
               >
                 <Ban className="h-4 w-4" />
-                Danh sách cấm (Bans)
+                Danh sách cấm
               </button>
             )}
           </div>
@@ -406,28 +526,32 @@ export function ServerSettingsModal({
 
         {/* Main Content */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between border-b border-[#26272b] px-5 py-3.5">
-            <h2 className="text-base font-bold text-white">
+          <div className="flex items-center justify-between border-b border-[#1e1f22] px-6 py-4">
+            <h2 className="text-lg font-bold text-white">
               {activeTab === "roles" ? "Quản lý Vai trò" : "Danh sách bị cấm"}
             </h2>
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md p-1.5 text-[#949ba4] transition hover:bg-[#404249] hover:text-white"
+              className="flex items-center gap-1.5 rounded-lg border border-[#3f4147] bg-[#2b2d31] px-3 py-1.5 text-xs font-semibold text-[#ede9fe] transition hover:bg-[#404249] hover:text-white"
             >
-              <X className="h-5 w-5" />
+              <span>Đóng</span>
+              <span className="rounded bg-[#1e1f22] px-1.5 py-0.5 font-mono text-[10px] text-[#949ba4]">
+                ESC
+              </span>
+              <X className="h-4 w-4" />
             </button>
           </div>
 
           {activeTab === "roles" ? (
             <div className="flex min-h-0 flex-1">
-              {/* Role List Column */}
-              <div className="flex w-60 shrink-0 flex-col border-r border-[#26272b] bg-[#2b2d31]/60 p-3">
+              {/* Role List Column (Drag & Drop) */}
+              <div className="flex w-64 shrink-0 flex-col border-r border-[#1e1f22] bg-[#232428] p-3">
                 <button
                   type="button"
                   onClick={handleCreateRole}
                   disabled={creatingRole}
-                  className="mb-3 flex w-full items-center justify-center gap-1.5 rounded-md bg-[#5865f2] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#4752c4] disabled:opacity-50"
+                  className="btn-accent-gradient mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition disabled:opacity-50"
                 >
                   {creatingRole ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -437,22 +561,56 @@ export function ServerSettingsModal({
                   Tạo vai trò mới
                 </button>
 
+                <p className="mb-2 px-1 text-[11px] text-[#949ba4]">
+                  Kéo thả ⋮⋮ để sắp xếp thứ bậc vai trò.
+                </p>
+
                 <div className="flex-1 space-y-1 overflow-y-auto pr-0.5">
-                  {customRoles.map((role, idx) => {
+                  {customRoles.map((role) => {
                     const editable = canEditRole(role);
-                    const prevEditable = idx > 0 && canEditRole(customRoles[idx - 1]);
-                    const nextEditable =
-                      idx < customRoles.length - 1 &&
-                      canEditRole(customRoles[idx + 1]);
+                    const isDragging = draggingRoleId === role.id;
+                    const isDropTarget = dragOverRoleId === role.id;
                     return (
                       <div
                         key={role.id}
-                        className={`group flex items-center justify-between rounded-md px-2 py-1.5 text-sm transition ${
+                        draggable={editable && !reorderingRoles}
+                        onDragStart={(e) => handleRoleDragStart(e, role)}
+                        onDragOver={(e) => handleRoleDragOver(e, role)}
+                        onDragLeave={() => {
+                          if (dragOverRoleId === role.id) {
+                            setDragOverRoleId(null);
+                          }
+                        }}
+                        onDrop={(e) => void handleRoleDrop(e, role)}
+                        onDragEnd={() => {
+                          setDraggingRoleId(null);
+                          setDragOverRoleId(null);
+                        }}
+                        className={`group flex items-center gap-1.5 rounded-lg px-2 py-2 text-sm transition ${
                           selectedRoleId === role.id
                             ? "bg-[#404249] text-white"
-                            : "text-[#b5bac1] hover:bg-[#35373c] hover:text-white"
+                            : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
+                        } ${isDragging ? "opacity-45" : ""} ${
+                          isDropTarget
+                            ? "border-t-2 border-[#e879f9] bg-[#5865f2]/15"
+                            : ""
                         }`}
                       >
+                        <span
+                          title={
+                            editable
+                              ? "Nắm kéo để đổi thứ tự"
+                              : "Không thể kéo vai trò cao hơn"
+                          }
+                          className={`shrink-0 ${
+                            editable
+                              ? "cursor-grab text-[#949ba4] hover:text-white active:cursor-grabbing"
+                              : "cursor-not-allowed text-[#6d6f78]/40"
+                          }`}
+                        >
+                          <GripVertical className="h-4 w-4" />
+                        </span>
+
                         <button
                           type="button"
                           onClick={() => setSelectedRoleId(role.id)}
@@ -460,33 +618,14 @@ export function ServerSettingsModal({
                         >
                           <span
                             className="h-2.5 w-2.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: role.color ?? "#99aab5" }}
+                            style={{
+                              backgroundColor: role.color ?? DEFAULT_ROLE_COLOR,
+                            }}
                           />
-                          <span className="truncate font-medium">{role.name}</span>
+                          <span className="truncate font-medium">
+                            {role.name}
+                          </span>
                         </button>
-
-                        {editable && (
-                          <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-80">
-                            <button
-                              type="button"
-                              disabled={!prevEditable || movingRoleId !== null}
-                              onClick={() => handleMoveRole(idx, -1)}
-                              title="Đẩy lên"
-                              className="rounded p-0.5 hover:bg-[#4e5058] disabled:opacity-25"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!nextEditable || movingRoleId !== null}
-                              onClick={() => handleMoveRole(idx, 1)}
-                              title="Đẩy xuống"
-                              className="rounded p-0.5 hover:bg-[#4e5058] disabled:opacity-25"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        )}
                       </div>
                     );
                   })}
@@ -498,7 +637,7 @@ export function ServerSettingsModal({
                         setSelectedRoleId(everyoneRole.id);
                         setRoleSubTab("permissions");
                       }}
-                      className={`mt-2 flex w-full items-center gap-2 rounded-md border-t border-[#3f4147] px-2 pt-2.5 pb-1.5 text-left text-sm transition ${
+                      className={`mt-2 flex w-full items-center gap-2 rounded-lg border-t border-[#3f4147] px-2.5 pt-2.5 pb-2 text-left text-sm transition ${
                         selectedRoleId === everyoneRole.id
                           ? "bg-[#404249] text-white"
                           : "text-[#949ba4] hover:bg-[#35373c] hover:text-white"
@@ -515,15 +654,15 @@ export function ServerSettingsModal({
               <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
                 {selectedRole ? (
                   <>
-                    <div className="flex items-center justify-between border-b border-[#26272b] px-5 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1e1f22] px-6 py-3">
                       <div className="flex gap-2">
                         <button
                           type="button"
                           onClick={() => setRoleSubTab("permissions")}
-                          className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                             roleSubTab === "permissions"
                               ? "bg-[#404249] text-white"
-                              : "text-[#949ba4] hover:text-white"
+                              : "text-[#c4b5fd] hover:text-white"
                           }`}
                         >
                           Hiển thị & Quyền
@@ -532,10 +671,10 @@ export function ServerSettingsModal({
                           <button
                             type="button"
                             onClick={() => setRoleSubTab("members")}
-                            className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition ${
+                            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                               roleSubTab === "members"
                                 ? "bg-[#404249] text-white"
-                                : "text-[#949ba4] hover:text-white"
+                                : "text-[#c4b5fd] hover:text-white"
                             }`}
                           >
                             <Users className="h-3.5 w-3.5" />
@@ -544,154 +683,275 @@ export function ServerSettingsModal({
                         )}
                       </div>
 
-                      {!selectedRole.is_default && canEditRole(selectedRole) && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRole(selectedRole)}
-                          className="flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-rose-400 transition hover:bg-rose-500/15"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Xóa vai trò
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            disabled={startingPreview}
+                            onClick={() => void handlePreviewRole()}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#b545f0]/45 bg-[#b545f0]/15 px-3 py-1.5 text-xs font-semibold text-[#f0abfc] transition hover:bg-[#b545f0]/25 disabled:opacity-50"
+                          >
+                            {startingPreview ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                            Xem với vai trò này
+                          </button>
+                        )}
+
+                        {!selectedRole.is_default &&
+                          canEditRole(selectedRole) && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRole(selectedRole)}
+                              className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-400 transition hover:bg-rose-500/15"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Xóa vai trò
+                            </button>
+                          )}
+                      </div>
                     </div>
 
                     {roleError && (
-                      <div className="mx-5 mt-3 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                      <div className="mx-6 mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
                         {roleError}
                       </div>
                     )}
 
                     {roleSubTab === "permissions" ? (
-                      <div className="flex-1 space-y-5 overflow-y-auto p-5">
+                      <div className="flex-1 space-y-6 overflow-y-auto p-6">
                         {!selectedRole.is_default && (
-                          <div className="grid gap-4 rounded-lg border border-[#3f4147] bg-[#2b2d31] p-4 sm:grid-cols-2">
-                            <div>
-                              <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-[#b5bac1]">
-                                Tên vai trò
-                              </label>
-                              <input
-                                type="text"
-                                value={editName}
-                                disabled={!canEditRole(selectedRole)}
-                                onChange={(e) => {
-                                  setEditName(e.target.value);
-                                  setRoleSaved(false);
-                                }}
-                                maxLength={64}
-                                className="w-full rounded-md border border-[#1f2023] bg-[#1e1f22] px-3 py-2 text-sm text-white outline-none focus:border-[#5865f2] disabled:opacity-60"
-                              />
-                            </div>
-
-                            <div>
-                              <div className="mb-1.5 flex items-center justify-between">
-                                <label className="text-xs font-bold uppercase tracking-wider text-[#b5bac1]">
-                                  Màu vai trò
+                          <div className="space-y-4 rounded-xl border border-[#3f4147] bg-[#2b2d31] p-4">
+                            <div className="grid gap-4 sm:grid-cols-2">
+                              <div>
+                                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
+                                  Tên vai trò
                                 </label>
-                                {editColor && canEditRole(selectedRole) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditColor(null);
-                                      setRoleSaved(false);
-                                    }}
-                                    className="text-[11px] text-[#949ba4] hover:text-white"
-                                  >
-                                    Xóa màu
-                                  </button>
-                                )}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5">
                                 <input
-                                  type="color"
-                                  value={editColor ?? "#99aab5"}
+                                  type="text"
+                                  value={editName}
                                   disabled={!canEditRole(selectedRole)}
                                   onChange={(e) => {
-                                    setEditColor(e.target.value);
+                                    setEditName(e.target.value);
                                     setRoleSaved(false);
                                   }}
-                                  className="h-7 w-9 cursor-pointer rounded border border-[#1f2023] bg-[#1e1f22] p-0.5 disabled:opacity-50"
+                                  maxLength={64}
+                                  className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-2 text-sm text-white outline-none focus:border-[#5865f2] disabled:opacity-60"
                                 />
-                                {PRESET_COLORS.map((hex) => (
-                                  <button
-                                    key={hex}
-                                    type="button"
+                              </div>
+
+                              <div>
+                                <div className="mb-1.5 flex items-center justify-between">
+                                  <label className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
+                                    Màu vai trò
+                                  </label>
+                                  {editColor && canEditRole(selectedRole) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditColor(DEFAULT_ROLE_COLOR);
+                                        setRoleSaved(false);
+                                      }}
+                                      className="text-[11px] text-[#949ba4] hover:text-white"
+                                    >
+                                      Đặt về mặc định
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <input
+                                    type="color"
+                                    value={editColor ?? DEFAULT_ROLE_COLOR}
                                     disabled={!canEditRole(selectedRole)}
-                                    onClick={() => {
-                                      setEditColor(hex);
+                                    onChange={(e) => {
+                                      setEditColor(e.target.value);
                                       setRoleSaved(false);
                                     }}
-                                    className={`h-6 w-6 rounded-full border transition ${
-                                      editColor === hex
-                                        ? "scale-110 border-white"
-                                        : "border-transparent hover:scale-105"
-                                    }`}
-                                    style={{ backgroundColor: hex }}
-                                    title={hex}
+                                    className="h-7 w-9 cursor-pointer rounded border border-[#1e1f22] bg-[#1e1f22] p-0.5 disabled:opacity-50"
                                   />
-                                ))}
+                                  {PRESET_COLORS.map((hex) => (
+                                    <button
+                                      key={hex}
+                                      type="button"
+                                      disabled={!canEditRole(selectedRole)}
+                                      onClick={() => {
+                                        setEditColor(hex);
+                                        setRoleSaved(false);
+                                      }}
+                                      className={`h-6 w-6 rounded-full border transition ${
+                                        (editColor ?? "").toLowerCase() ===
+                                        hex.toLowerCase()
+                                          ? "scale-110 border-white"
+                                          : "border-transparent hover:scale-105"
+                                      }`}
+                                      style={{ backgroundColor: hex }}
+                                      title={hex}
+                                    />
+                                  ))}
+                                </div>
                               </div>
                             </div>
+
+                            <label
+                              className={`flex items-center justify-between gap-3 rounded-lg border border-[#1e1f22] bg-[#232428] px-3.5 py-2.5 ${
+                                canEditRole(selectedRole)
+                                  ? "cursor-pointer hover:bg-[#35373c]"
+                                  : "opacity-60"
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-white">
+                                  Hiển thị thành viên có vai trò này tách biệt với thành viên trực tuyến
+                                </div>
+                                <div className="text-[11px] text-[#949ba4]">
+                                  Thành viên trực tuyến mang vai trò này sẽ được gom thành nhóm riêng ở cột thành viên bên phải.
+                                </div>
+                              </div>
+                              <input
+                                type="checkbox"
+                                checked={editHoist}
+                                disabled={!canEditRole(selectedRole)}
+                                onChange={(e) => {
+                                  setEditHoist(e.target.checked);
+                                  setRoleSaved(false);
+                                }}
+                                className="h-4 w-4 shrink-0 accent-[#5865f2]"
+                              />
+                            </label>
                           </div>
                         )}
 
                         {!canEditRole(selectedRole) && (
-                          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
                             Vai trò này có thứ bậc bằng hoặc cao hơn vai trò cao nhất của bạn, chỉ có thể xem.
                           </div>
                         )}
 
-                        <div className="space-y-2">
-                          <h3 className="text-xs font-bold uppercase tracking-wider text-[#949ba4]">
-                            Quyền hạn (Bitmask)
-                          </h3>
-                          {ALL_PERMISSION_ITEMS.map((item) => {
-                            const checked = (editPermissions & item.bit) !== 0;
-                            const actorHasBit =
-                              isAdmin ||
-                              hasPermission(server.my_permissions, item.bit);
-                            const disabled =
-                              !canEditRole(selectedRole) || !actorHasBit;
-                            return (
-                              <label
-                                key={item.bit}
-                                className={`flex items-center justify-between gap-3 rounded-lg border border-[#3f4147]/70 bg-[#2b2d31]/70 px-3.5 py-2.5 ${
-                                  disabled ? "opacity-60" : "cursor-pointer hover:bg-[#2b2d31]"
-                                }`}
-                              >
-                                <div className="min-w-0">
-                                  <p
-                                    className={`text-sm font-medium ${
-                                      item.dangerous
-                                        ? "text-amber-300"
-                                        : "text-white"
-                                    }`}
-                                  >
-                                    {item.label}
-                                  </p>
-                                  <p className="text-xs text-[#949ba4]">
-                                    {item.description}
-                                  </p>
+                        {/* Search Bar for Permissions */}
+                        <div className="space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
+                              Bảng phân quyền chi tiết
+                            </h3>
+                            <div className="flex w-full items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-1.5 focus-within:border-[#5865f2] sm:w-72">
+                              <Search className="h-3.5 w-3.5 shrink-0 text-[#949ba4]" />
+                              <input
+                                type="text"
+                                value={permSearch}
+                                onChange={(e) => setPermSearch(e.target.value)}
+                                placeholder="Tìm kiếm quyền hạn..."
+                                className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder-[#6d6f78] outline-none"
+                              />
+                              {permSearch && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPermSearch("")}
+                                  className="text-[#949ba4] hover:text-white"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {filteredPermissionGroups.length === 0 ? (
+                            <div className="rounded-xl border border-dashed border-[#3f4147] py-8 text-center text-xs text-[#949ba4]">
+                              Không tìm thấy quyền hạn nào khớp với từ khóa.
+                            </div>
+                          ) : (
+                            <div className="space-y-6">
+                              {filteredPermissionGroups.map((group) => (
+                                <div key={group.id} className="space-y-2.5">
+                                  <div className="border-b border-[#1e1f22] pb-1.5 text-xs font-bold uppercase tracking-wider text-[#e879f9]">
+                                    {group.title}
+                                  </div>
+
+                                  <div className="space-y-2">
+                                    {group.items.map((item) => {
+                                      const checked =
+                                        (editPermissions & item.bit) !== 0;
+                                      const actorHasBit =
+                                        isAdmin ||
+                                        hasPermission(
+                                          server.my_permissions,
+                                          item.bit,
+                                        );
+                                      const disabled =
+                                        !canEditRole(selectedRole) ||
+                                        !actorHasBit;
+
+                                      return (
+                                        <label
+                                          key={item.bit}
+                                          className={`flex items-center justify-between gap-4 rounded-xl border px-4 py-3 transition ${
+                                            item.dangerous
+                                              ? "border-amber-500/45 bg-amber-500/10"
+                                              : "border-[#3f4147]/70 bg-[#2b2d31]/80"
+                                          } ${
+                                            disabled
+                                              ? "opacity-60"
+                                              : item.dangerous
+                                                ? "cursor-pointer hover:bg-amber-500/15"
+                                                : "cursor-pointer hover:bg-[#35373c]"
+                                          }`}
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5">
+                                              {item.dangerous && (
+                                                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                                              )}
+                                              <p
+                                                className={`text-sm font-semibold ${
+                                                  item.dangerous
+                                                    ? "text-amber-300"
+                                                    : "text-white"
+                                                }`}
+                                              >
+                                                {item.label}
+                                              </p>
+                                            </div>
+                                            <p
+                                              className={`mt-0.5 text-xs leading-relaxed ${
+                                                item.dangerous
+                                                  ? "text-amber-200/85"
+                                                  : "text-[#949ba4]"
+                                              }`}
+                                            >
+                                              {item.description}
+                                            </p>
+                                          </div>
+                                          <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            disabled={disabled}
+                                            onChange={() => {
+                                              setEditPermissions((prev) =>
+                                                checked
+                                                  ? prev & ~item.bit
+                                                  : prev | item.bit,
+                                              );
+                                              setRoleSaved(false);
+                                            }}
+                                            className={`h-4 w-4 shrink-0 ${
+                                              item.dangerous
+                                                ? "accent-amber-500"
+                                                : "accent-[#5865f2]"
+                                            }`}
+                                          />
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
                                 </div>
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={disabled}
-                                  onChange={() => {
-                                    setEditPermissions((prev) =>
-                                      checked ? prev & ~item.bit : prev | item.bit,
-                                    );
-                                    setRoleSaved(false);
-                                  }}
-                                  className="h-4 w-4 shrink-0 accent-[#5865f2]"
-                                />
-                              </label>
-                            );
-                          })}
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
                     ) : (
-                      <div className="flex-1 space-y-2 overflow-y-auto p-5">
+                      <div className="flex-1 space-y-2 overflow-y-auto p-6">
                         <p className="mb-2 text-xs text-[#949ba4]">
                           Chọn thành viên để gán hoặc gỡ vai trò{" "}
                           <span className="font-semibold text-white">
@@ -718,7 +978,7 @@ export function ServerSettingsModal({
                           return (
                             <div
                               key={member.user_id}
-                              className="flex items-center justify-between rounded-lg border border-[#3f4147]/70 bg-[#2b2d31]/70 px-3 py-2"
+                              className="flex items-center justify-between rounded-xl border border-[#3f4147]/70 bg-[#2b2d31]/80 px-3.5 py-2.5"
                             >
                               <div className="flex min-w-0 items-center gap-2.5">
                                 <Avatar
@@ -730,7 +990,7 @@ export function ServerSettingsModal({
                                   <p
                                     className="truncate text-sm font-medium"
                                     style={{
-                                      color: member.role_color ?? "#f2f3f5",
+                                      color: member.role_color ?? "#ede9fe",
                                     }}
                                   >
                                     {member.display_name || member.username}
@@ -748,12 +1008,15 @@ export function ServerSettingsModal({
                                   togglingMemberId === member.user_id
                                 }
                                 onClick={() =>
-                                  handleToggleMemberRole(member.user_id, hasRole)
+                                  handleToggleMemberRole(
+                                    member.user_id,
+                                    hasRole,
+                                  )
                                 }
-                                className={`rounded-md px-3 py-1 text-xs font-semibold transition disabled:opacity-40 ${
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-40 ${
                                   hasRole
                                     ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
-                                    : "bg-[#5865f2] text-white hover:bg-[#4752c4]"
+                                    : "btn-accent-gradient text-white"
                                 }`}
                               >
                                 {togglingMemberId === member.user_id
@@ -768,27 +1031,28 @@ export function ServerSettingsModal({
                       </div>
                     )}
 
-                    {roleSubTab === "permissions" && canEditRole(selectedRole) && (
-                      <div className="flex items-center justify-end gap-3 border-t border-[#26272b] bg-[#2b2d31] px-5 py-3">
-                        {roleSaved && (
-                          <span className="flex items-center gap-1 text-xs font-medium text-[#23a55a]">
-                            <Check className="h-3.5 w-3.5" />
-                            Đã lưu thay đổi
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleSaveRole}
-                          disabled={savingRole}
-                          className="flex items-center gap-1.5 rounded-md bg-[#23a55a] px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-[#1a8a48] disabled:opacity-50"
-                        >
-                          {savingRole && (
-                            <Loader2 className="h-4 w-4 animate-spin" />
+                    {roleSubTab === "permissions" &&
+                      canEditRole(selectedRole) && (
+                        <div className="flex items-center justify-end gap-3 border-t border-[#1e1f22] bg-[#2b2d31] px-6 py-3.5">
+                          {roleSaved && (
+                            <span className="flex items-center gap-1 text-xs font-medium text-[#23a55a]">
+                              <Check className="h-3.5 w-3.5" />
+                              Đã lưu thay đổi
+                            </span>
                           )}
-                          Lưu thay đổi
-                        </button>
-                      </div>
-                    )}
+                          <button
+                            type="button"
+                            onClick={handleSaveRole}
+                            disabled={savingRole}
+                            className="btn-accent-gradient flex items-center gap-1.5 rounded-lg px-5 py-2 text-xs font-semibold text-white transition disabled:opacity-50"
+                          >
+                            {savingRole && (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            )}
+                            Lưu thay đổi
+                          </button>
+                        </div>
+                      )}
                   </>
                 ) : (
                   <div className="flex flex-1 items-center justify-center text-sm text-[#949ba4]">
@@ -798,9 +1062,9 @@ export function ServerSettingsModal({
               </div>
             </div>
           ) : (
-            <div className="flex-1 overflow-y-auto p-5">
+            <div className="flex-1 overflow-y-auto p-6">
               {bansError && (
-                <div className="mb-3 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
                   {bansError}
                 </div>
               )}
@@ -811,15 +1075,15 @@ export function ServerSettingsModal({
                   Đang tải danh sách bị cấm...
                 </div>
               ) : bans.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[#3f4147] py-12 text-center text-sm text-[#949ba4]">
-                  Chưa có thành viên nào bị cấm khỏi server này.
+                <div className="rounded-xl border border-dashed border-[#3f4147] py-12 text-center text-sm text-[#949ba4]">
+                  Chưa có thành viên nào bị cấm khỏi máy chủ này.
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {bans.map((ban) => (
                     <div
                       key={ban.user_id}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-[#3f4147] bg-[#2b2d31] px-4 py-3"
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[#3f4147] bg-[#2b2d31] px-4 py-3"
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <Avatar
@@ -834,7 +1098,7 @@ export function ServerSettingsModal({
                               (@{ban.username})
                             </span>
                           </p>
-                          <p className="truncate text-xs text-[#b5bac1]">
+                          <p className="truncate text-xs text-[#c4b5fd]">
                             Lý do: {ban.reason || "Không có lý do"}
                           </p>
                         </div>
@@ -844,11 +1108,11 @@ export function ServerSettingsModal({
                         type="button"
                         disabled={unbanningUserId === ban.user_id}
                         onClick={() => handleUnban(ban.user_id)}
-                        className="shrink-0 rounded-md bg-[#404249] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#4e5058] disabled:opacity-50"
+                        className="shrink-0 rounded-lg bg-[#404249] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#5865f2] disabled:opacity-50"
                       >
                         {unbanningUserId === ban.user_id
                           ? "Đang gỡ..."
-                          : "Gỡ cấm (Unban)"}
+                          : "Gỡ cấm"}
                       </button>
                     </div>
                   ))}
