@@ -9,6 +9,7 @@ import {
 import {
   Camera,
   Check,
+  Download,
   Gamepad2,
   Image as ImageIcon,
   Keyboard,
@@ -42,6 +43,7 @@ import {
 } from "../lib/wallpaperDb";
 import { useAuthStore } from "../stores/authStore";
 import { useSettingsStore } from "../stores/settingsStore";
+import { useUpdaterStore } from "../stores/updaterStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { CameraQuality, UserStatus } from "../types/api";
 import { Avatar } from "./Avatar";
@@ -113,6 +115,14 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const applyMicProcessingSettings = useVoiceStore(
     (s) => s.applyMicProcessingSettings,
   );
+
+  const currentVersion = useUpdaterStore((s) => s.currentVersion);
+  const updaterStatus = useUpdaterStore((s) => s.status);
+  const availableVersion = useUpdaterStore((s) => s.availableVersion);
+  const downloadProgress = useUpdaterStore((s) => s.downloadProgress);
+  const updaterError = useUpdaterStore((s) => s.errorMessage);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
+  const installUpdate = useUpdaterStore((s) => s.installUpdate);
 
   const [activeTab, setActiveTab] = useState<"profile" | "voice" | "theme">(
     "profile",
@@ -527,17 +537,78 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              void logout();
-            }}
-            className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-xs font-semibold text-rose-400 transition hover:bg-rose-500/15 hover:text-rose-300"
-          >
-            <LogOut className="h-4 w-4" />
-            <span>Đăng xuất</span>
-          </button>
+          <div className="space-y-2 border-t border-[#1e1f22] pt-3">
+            <div className="px-2 text-[11px] font-medium text-[#949ba4]">
+              Zephord <span className="font-mono text-[#dbdee1]">v{currentVersion}</span>
+            </div>
+
+            {isTauriRuntime() && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  disabled={
+                    updaterStatus === "checking" ||
+                    updaterStatus === "downloading" ||
+                    updaterStatus === "installing"
+                  }
+                  onClick={() => {
+                    if (updaterStatus === "available") {
+                      void installUpdate();
+                    } else {
+                      void checkForUpdates({ silent: false });
+                    }
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-xs font-semibold transition disabled:opacity-60 ${
+                    updaterStatus === "available"
+                      ? "bg-[#5865f2] text-white hover:bg-[#4752c4]"
+                      : "bg-[#232428] text-[#dbdee1] hover:bg-[#35373c] hover:text-white"
+                  }`}
+                >
+                  {updaterStatus === "checking" ||
+                  updaterStatus === "downloading" ||
+                  updaterStatus === "installing" ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {updaterStatus === "checking"
+                      ? "Đang kiểm tra..."
+                      : updaterStatus === "available"
+                        ? `Cập nhật v${availableVersion}`
+                        : updaterStatus === "downloading"
+                          ? `Đang tải ${downloadProgress ?? 0}%`
+                          : updaterStatus === "installing"
+                            ? "Đang cài đặt..."
+                            : "Kiểm tra cập nhật"}
+                  </span>
+                </button>
+
+                {updaterStatus === "up_to_date" && (
+                  <div className="px-2 text-[11px] text-[#23a55a]">
+                    Bạn đang dùng bản mới nhất.
+                  </div>
+                )}
+                {updaterStatus === "error" && updaterError && (
+                  <div className="px-2 text-[11px] leading-snug text-rose-400 break-words">
+                    {updaterError}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                void logout();
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-xs font-semibold text-rose-400 transition hover:bg-rose-500/15 hover:text-rose-300"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Đăng xuất</span>
+            </button>
+          </div>
         </aside>
 
         {/* Main Content */}

@@ -1,6 +1,6 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
-import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { VoiceParticipantState } from "../types/api";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export const TAURI_EVENTS = {
   TRAY_TOGGLE_MUTE: "tray-toggle-mute",
@@ -9,25 +9,7 @@ export const TAURI_EVENTS = {
   GLOBAL_PTT_STATE: "global-ptt-state",
   GLOBAL_TOGGLE_MUTE: "global-toggle-mute",
   GLOBAL_TOGGLE_DEAFEN: "global-toggle-deafen",
-  OVERLAY_SYNC_STATE: "overlay-sync-state",
-  OVERLAY_READY: "overlay-ready",
-  OVERLAY_REQUEST_STATE: "overlay-request-state",
-  OVERLAY_ACTION: "overlay-action",
-  VOICE_OVERLAY_CLOSED: "voice-overlay-closed",
 } as const;
-
-export type OverlayActionType = "toggle_mute" | "toggle_deafen" | "disconnect";
-
-export interface OverlaySyncPayload {
-  connectionState: "disconnected" | "connecting" | "connected";
-  channelName: string | null;
-  isMuted: boolean;
-  isDeafened: boolean;
-  serverMuted: boolean;
-  serverDeafened: boolean;
-  voicePingMs: number | null;
-  participants: VoiceParticipantState[];
-}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -41,16 +23,6 @@ export async function invokeTauri<T = void>(
     return null;
   }
   return invoke<T>(command, args);
-}
-
-export async function emitTauri<T = unknown>(
-  eventName: string,
-  payload?: T,
-): Promise<void> {
-  if (!isTauriRuntime()) {
-    return;
-  }
-  await emit(eventName, payload);
 }
 
 export async function listenTauri<T = void>(
@@ -83,17 +55,13 @@ export async function updateGlobalShortcuts(payload: {
   });
 }
 
-export async function toggleVoiceOverlay(open: boolean): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  return invoke<boolean>("toggle_voice_overlay", { open });
-}
-
-export async function closeVoiceOverlay(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await invoke("close_voice_overlay");
-}
-
-export async function isVoiceOverlayOpen(): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  return invoke<boolean>("is_voice_overlay_open");
+export async function getDesktopAppVersion(
+  fallbackVersion: string,
+): Promise<string> {
+  if (!isTauriRuntime()) return fallbackVersion;
+  try {
+    return await getVersion();
+  } catch {
+    return fallbackVersion;
+  }
 }

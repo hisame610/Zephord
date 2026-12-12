@@ -15,6 +15,7 @@ target/
 node_modules/
 dist/
 dist-ssr/
+release-out/
 .vite/
 *.tsbuildinfo
 *.log

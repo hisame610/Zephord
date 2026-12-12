@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChannelPermissionsModal } from "./components/ChannelPermissionsModal";
@@ -10,21 +10,15 @@ import { MemberActionMenu } from "./components/MemberActionMenu";
 import { ServerActionModal } from "./components/ServerActionModal";
 import { ServerSettingsModal } from "./components/ServerSettingsModal";
 import { ServerSidebar } from "./components/ServerSidebar";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { usePushToTalk } from "./hooks/usePushToTalk";
-import {
-  emitTauri,
-  isTauriRuntime,
-  listenTauri,
-  TAURI_EVENTS,
-  toggleVoiceOverlay,
-  type OverlayActionType,
-  type OverlaySyncPayload,
-} from "./lib/tauriBridge";
+import { isTauriRuntime } from "./lib/tauriBridge";
 import { applyThemeToDocument } from "./lib/theme";
 import { loadWallpaperBlob } from "./lib/wallpaperDb";
 import { useAuthStore } from "./stores/authStore";
 import { useChatStore } from "./stores/chatStore";
 import { useSettingsStore } from "./stores/settingsStore";
+import { useUpdaterStore } from "./stores/updaterStore";
 import { useVoiceStore } from "./stores/voiceStore";
 import type { Channel, ChannelKind } from "./types/api";
 
@@ -63,14 +57,7 @@ export function App() {
 
   const voiceActiveServerId = useVoiceStore((s) => s.activeServerId);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
-  const voiceActiveChannelName = useVoiceStore((s) => s.activeChannelName);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
-  const voiceIsMuted = useVoiceStore((s) => s.isMuted);
-  const voiceIsDeafened = useVoiceStore((s) => s.isDeafened);
-  const voiceServerMuted = useVoiceStore((s) => s.serverMuted);
-  const voiceServerDeafened = useVoiceStore((s) => s.serverDeafened);
-  const voicePingMs = useVoiceStore((s) => s.voicePingMs);
-  const voiceParticipants = useVoiceStore((s) => s.participants);
   const syncVoicePresenceToWs = useVoiceStore((s) => s.syncVoicePresenceToWs);
   const applyServerVoiceModeration = useVoiceStore(
     (s) => s.applyServerVoiceModeration,
@@ -90,13 +77,21 @@ export function App() {
   const [localWallpaperUrl, setLocalWallpaperUrl] = useState<string | null>(
     null,
   );
-  const prevVoiceStateRef = useRef(voiceConnectionState);
 
   usePushToTalk();
 
   useEffect(() => {
     void initAuth();
   }, [initAuth]);
+
+  useEffect(() => {
+    void useUpdaterStore.getState().initVersion();
+    if (!isTauriRuntime()) return;
+    const timer = window.setTimeout(() => {
+      void useUpdaterStore.getState().checkForUpdates({ silent: true });
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     if (!token || !user) {
@@ -205,90 +200,6 @@ export function App() {
   ]);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    const payload: OverlaySyncPayload = {
-      connectionState: voiceConnectionState,
-      channelName: voiceActiveChannelName,
-      isMuted: voiceIsMuted,
-      isDeafened: voiceIsDeafened,
-      serverMuted: voiceServerMuted,
-      serverDeafened: voiceServerDeafened,
-      voicePingMs,
-      participants: voiceParticipants,
-    };
-    void emitTauri(TAURI_EVENTS.OVERLAY_SYNC_STATE, payload);
-  }, [
-    voiceConnectionState,
-    voiceActiveChannelName,
-    voiceIsMuted,
-    voiceIsDeafened,
-    voiceServerMuted,
-    voiceServerDeafened,
-    voicePingMs,
-    voiceParticipants,
-  ]);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let active = true;
-    const unlisteners: Array<() => void> = [];
-
-    const pushOverlayState = () => {
-      const vs = useVoiceStore.getState();
-      const payload: OverlaySyncPayload = {
-        connectionState: vs.connectionState,
-        channelName: vs.activeChannelName,
-        isMuted: vs.isMuted,
-        isDeafened: vs.isDeafened,
-        serverMuted: vs.serverMuted,
-        serverDeafened: vs.serverDeafened,
-        voicePingMs: vs.voicePingMs,
-        participants: vs.participants,
-      };
-      void emitTauri(TAURI_EVENTS.OVERLAY_SYNC_STATE, payload);
-    };
-
-    const setup = async () => {
-      const fns = await Promise.all([
-        listenTauri(TAURI_EVENTS.OVERLAY_READY, pushOverlayState),
-        listenTauri(TAURI_EVENTS.OVERLAY_REQUEST_STATE, pushOverlayState),
-        listenTauri<OverlayActionType>(
-          TAURI_EVENTS.OVERLAY_ACTION,
-          (action) => {
-            const vs = useVoiceStore.getState();
-            if (action === "toggle_mute") void vs.toggleMute();
-            else if (action === "toggle_deafen") void vs.toggleDeafen();
-            else if (action === "disconnect") void vs.disconnect();
-          },
-        ),
-      ]);
-      if (!active) {
-        for (const fn of fns) fn();
-        return;
-      }
-      unlisteners.push(...fns);
-    };
-
-    void setup();
-    return () => {
-      active = false;
-      for (const fn of unlisteners) fn();
-    };
-  }, []);
-
-  useEffect(() => {
-    const prev = prevVoiceStateRef.current;
-    prevVoiceStateRef.current = voiceConnectionState;
-    if (
-      isTauriRuntime() &&
-      prev !== "disconnected" &&
-      voiceConnectionState === "disconnected"
-    ) {
-      void toggleVoiceOverlay(false);
-    }
-  }, [voiceConnectionState]);
-
-  useEffect(() => {
     if (
       voiceConnectionState === "connected" &&
       voiceActiveServerId &&
@@ -368,7 +279,12 @@ export function App() {
   }
 
   if (!user || !token) {
-    return <AuthScreen />;
+    return (
+      <>
+        <UpdateBanner />
+        <AuthScreen />
+      </>
+    );
   }
 
   const activeServer = servers.find((s) => s.id === activeServerId) ?? null;
@@ -377,6 +293,7 @@ export function App() {
 
   return (
     <div className="relative flex h-full w-full overflow-hidden bg-[#1e1f22] text-[#dbdee1]">
+      <UpdateBanner />
       {showCustomWallpaper && (
         <div
           aria-hidden="true"

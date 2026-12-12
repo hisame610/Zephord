@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   ChevronDown,
   Gamepad2,
@@ -11,7 +11,6 @@ import {
   MonitorOff,
   Music,
   PhoneOff,
-  PictureInPicture2,
   Radio,
   Settings,
   Tv,
@@ -19,13 +18,6 @@ import {
   VideoOff,
 } from "lucide-react";
 import { formatKeyCode } from "../hooks/usePushToTalk";
-import {
-  isTauriRuntime,
-  isVoiceOverlayOpen,
-  listenTauri,
-  TAURI_EVENTS,
-  toggleVoiceOverlay,
-} from "../lib/tauriBridge";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -95,30 +87,6 @@ export function UserPanel() {
   const [showSettings, setShowSettings] = useState(false);
   const [showSharePicker, setShowSharePicker] = useState(false);
   const [showSoundboard, setShowSoundboard] = useState(false);
-  const [overlayOpen, setOverlayOpen] = useState(false);
-
-  const inTauri = isTauriRuntime();
-
-  useEffect(() => {
-    if (!inTauri) return;
-    let active = true;
-    let unlisten: (() => void) | null = null;
-
-    void isVoiceOverlayOpen().then((open) => {
-      if (active) setOverlayOpen(open);
-    });
-    void listenTauri(TAURI_EVENTS.VOICE_OVERLAY_CLOSED, () => {
-      if (active) setOverlayOpen(false);
-    }).then((fn) => {
-      if (active) unlisten = fn;
-      else fn();
-    });
-
-    return () => {
-      active = false;
-      if (unlisten) unlisten();
-    };
-  }, [inTauri]);
 
   if (!user) return null;
 
@@ -201,29 +169,6 @@ export function UserPanel() {
                   }`}
                 >
                   <MessageSquare className="h-4 w-4" />
-                </button>
-              )}
-
-              {inTauri && connectionState === "connected" && (
-                <button
-                  type="button"
-                  title={
-                    overlayOpen
-                      ? "Đóng Mini Voice Overlay"
-                      : "Mở Mini Voice Overlay nổi"
-                  }
-                  onClick={() => {
-                    void toggleVoiceOverlay(!overlayOpen).then((next) =>
-                      setOverlayOpen(next),
-                    );
-                  }}
-                  className={`rounded p-1.5 transition hover:bg-[#35373c] ${
-                    overlayOpen
-                      ? "bg-[#5865f2]/20 text-[#5865f2]"
-                      : "text-[#b5bac1] hover:text-white"
-                  }`}
-                >
-                  <PictureInPicture2 className="h-4 w-4" />
                 </button>
               )}
 
