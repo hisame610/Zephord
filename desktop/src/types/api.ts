@@ -18,6 +18,31 @@ export interface AuthResponse {
   livekit_url?: string;
 }
 
+export interface QrInitResponse {
+  ticket: string;
+  expires_in: number;
+}
+
+export type QrStatus =
+  | "pending"
+  | "scanned"
+  | "approved"
+  | "cancelled"
+  | "expired";
+
+export interface QrStatusResponse {
+  status: QrStatus;
+  scanned_username?: string | null;
+  scanned_avatar_url?: string | null;
+  auth?: AuthResponse | null;
+}
+
+export interface QrScanResponse {
+  status: string;
+  scanned_username: string;
+  scanned_avatar_url?: string | null;
+}
+
 export type ChannelKind = "text" | "voice";
 
 export interface Channel {

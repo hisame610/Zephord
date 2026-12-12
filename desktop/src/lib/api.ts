@@ -7,6 +7,9 @@ import type {
   ChannelReadStateResponse,
   Invite,
   Message,
+  QrInitResponse,
+  QrScanResponse,
+  QrStatusResponse,
   Role,
   ServerBan,
   ServerMember,
@@ -19,6 +22,7 @@ import type {
 
 const rawApiUrl = (import.meta.env.VITE_API_URL ?? "").trim();
 const rawWsUrl = (import.meta.env.VITE_WS_URL ?? "").trim();
+const rawWebUrl = (import.meta.env.VITE_WEB_URL ?? "").trim();
 
 export const API_BASE_URL = (rawApiUrl || "http://127.0.0.1:3000").replace(
   /\/+$/,
@@ -30,6 +34,13 @@ export const WS_BASE_URL = (
   (rawApiUrl
     ? `${API_BASE_URL.replace(/^http/i, "ws")}/ws`
     : "ws://127.0.0.1:3000/ws")
+).replace(/\/+$/, "");
+
+export const WEB_BASE_URL = (
+  rawWebUrl ||
+  (typeof window !== "undefined"
+    ? window.location.origin
+    : "https://zephord.onrender.com")
 ).replace(/\/+$/, "");
 
 console.info("[Zephord] API:", API_BASE_URL, "| WS:", WS_BASE_URL);
@@ -104,6 +115,43 @@ export const api = {
 
   me(token: string): Promise<User> {
     return request<User>("/api/v1/auth/me", { method: "GET" }, token);
+  },
+
+  initQrLogin(): Promise<QrInitResponse> {
+    return request<QrInitResponse>("/api/v1/auth/qr/init", {
+      method: "POST",
+    });
+  },
+
+  getQrLoginStatus(ticket: string): Promise<QrStatusResponse> {
+    return request<QrStatusResponse>(
+      `/api/v1/auth/qr/status/${encodeURIComponent(ticket)}`,
+      { method: "GET" },
+    );
+  },
+
+  scanQrLogin(token: string, ticket: string): Promise<QrScanResponse> {
+    return request<QrScanResponse>(
+      `/api/v1/auth/qr/scan/${encodeURIComponent(ticket)}`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  approveQrLogin(token: string, ticket: string): Promise<{ status: string }> {
+    return request<{ status: string }>(
+      `/api/v1/auth/qr/approve/${encodeURIComponent(ticket)}`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  cancelQrLogin(token: string, ticket: string): Promise<{ status: string }> {
+    return request<{ status: string }>(
+      `/api/v1/auth/qr/cancel/${encodeURIComponent(ticket)}`,
+      { method: "POST" },
+      token,
+    );
   },
 
   updateProfile(

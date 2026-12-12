@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { api, ApiError } from "../lib/api";
-import type { User, UserStatus } from "../types/api";
+import type { AuthResponse, User, UserStatus } from "../types/api";
 import { useChatStore } from "./chatStore";
 import { useVoiceStore } from "./voiceStore";
 
@@ -20,6 +20,7 @@ interface AuthState {
     password: string;
     display_name?: string;
   }) => Promise<boolean>;
+  completeAuth: (res: AuthResponse) => void;
   logout: () => Promise<void>;
   updateProfile: (payload: {
     display_name?: string | null;
@@ -98,6 +99,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       return false;
     }
+  },
+
+  completeAuth: (res) => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
+    set({
+      token: res.token,
+      user: res.user,
+      isSubmitting: false,
+      error: null,
+    });
+    useVoiceStore.getState().prewarmLiveKit(res.livekit_url);
   },
 
   logout: async () => {

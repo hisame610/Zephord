@@ -10,7 +10,8 @@ mod ws;
 use anyhow::Context;
 use axum::http::HeaderValue;
 use sqlx::postgres::PgPoolOptions;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::sync::RwLock;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
@@ -49,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
         config: Arc::clone(&config),
         ws_hub: Arc::new(WsHub::new()),
         http_client: reqwest::Client::new(),
+        qr_sessions: Arc::new(RwLock::new(HashMap::new())),
     };
 
     let cors_layer = build_cors_layer(config.cors_origins.as_deref());

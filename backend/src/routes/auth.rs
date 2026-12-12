@@ -22,7 +22,7 @@ pub struct LoginRequest {
     pub password: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AuthResponse {
     pub token: String,
     pub user: UserResponse,

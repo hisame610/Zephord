@@ -4,6 +4,7 @@ pub mod health;
 pub mod invites;
 pub mod moderation;
 pub mod permissions;
+pub mod qr_auth;
 pub mod roles;
 pub mod servers;
 pub mod sounds;
@@ -33,6 +34,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/register", post(auth::register))
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/me", get(auth::me))
+        .route("/api/v1/auth/qr/init", post(qr_auth::init_qr))
+        .route("/api/v1/auth/qr/status/{ticket}", get(qr_auth::qr_status))
+        .route("/api/v1/auth/qr/scan/{ticket}", post(qr_auth::scan_qr))
+        .route("/api/v1/auth/qr/approve/{ticket}", post(qr_auth::approve_qr))
+        .route("/api/v1/auth/qr/cancel/{ticket}", post(qr_auth::cancel_qr))
         .route("/api/v1/users/me", patch(users::update_me))
         .route(
             "/api/v1/servers",

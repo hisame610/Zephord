@@ -136,3 +136,40 @@ body.gaming-mode *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+
+.auth-aurora-bg {
+  position: relative;
+  background-color: #0b0d13;
+  background-image:
+    radial-gradient(
+      ellipse 60% 50% at 15% 15%,
+      color-mix(in srgb, var(--zp-accent) 26%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 55% 45% at 85% 20%,
+      rgba(6, 182, 212, 0.16),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 50% 45% at 65% 88%,
+      rgba(99, 102, 241, 0.18),
+      transparent 70%
+    ),
+    radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    24px 24px;
+}
+
+.auth-glass-card {
+  background: rgba(24, 26, 33, 0.72);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 25px 60px -15px rgba(0, 0, 0, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}

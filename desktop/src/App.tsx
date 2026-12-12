@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChannelPermissionsModal } from "./components/ChannelPermissionsModal";
@@ -7,6 +7,7 @@ import { ChatArea } from "./components/ChatArea";
 import { CreateChannelModal } from "./components/CreateChannelModal";
 import { InviteModal } from "./components/InviteModal";
 import { MemberActionMenu } from "./components/MemberActionMenu";
+import { QrConfirmScreen } from "./components/QrConfirmScreen";
 import { ServerActionModal } from "./components/ServerActionModal";
 import { ServerSettingsModal } from "./components/ServerSettingsModal";
 import { ServerSidebar } from "./components/ServerSidebar";
@@ -21,6 +22,28 @@ import { useSettingsStore } from "./stores/settingsStore";
 import { useUpdaterStore } from "./stores/updaterStore";
 import { useVoiceStore } from "./stores/voiceStore";
 import type { Channel, ChannelKind } from "./types/api";
+
+const PENDING_QR_STORAGE_KEY = "zephord_pending_qr";
+
+function readInitialQrTicket(): string | null {
+  if (typeof window === "undefined") return null;
+  const fromQuery = new URLSearchParams(window.location.search)
+    .get("qr")
+    ?.trim();
+  if (fromQuery) {
+    try {
+      sessionStorage.setItem(PENDING_QR_STORAGE_KEY, fromQuery);
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+    return fromQuery;
+  }
+  try {
+    return sessionStorage.getItem(PENDING_QR_STORAGE_KEY)?.trim() || null;
+  } catch {
+    return null;
+  }
+}
 
 export function App() {
   const token = useAuthStore((s) => s.token);
@@ -77,6 +100,25 @@ export function App() {
   const [localWallpaperUrl, setLocalWallpaperUrl] = useState<string | null>(
     null,
   );
+  const [pendingQrTicket, setPendingQrTicket] = useState<string | null>(
+    readInitialQrTicket,
+  );
+
+  const clearPendingQr = useCallback(() => {
+    setPendingQrTicket(null);
+    if (typeof window !== "undefined") {
+      try {
+        sessionStorage.removeItem(PENDING_QR_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("qr")) {
+        url.searchParams.delete("qr");
+        window.history.replaceState({}, "", url.toString());
+      }
+    }
+  }, []);
 
   usePushToTalk();
 
@@ -282,7 +324,21 @@ export function App() {
     return (
       <>
         <UpdateBanner />
-        <AuthScreen />
+        <AuthScreen pendingQrNotice={Boolean(pendingQrTicket)} />
+      </>
+    );
+  }
+
+  if (pendingQrTicket) {
+    return (
+      <>
+        <UpdateBanner />
+        <QrConfirmScreen
+          ticket={pendingQrTicket}
+          token={token}
+          user={user}
+          onDone={clearPendingQr}
+        />
       </>
     );
   }
