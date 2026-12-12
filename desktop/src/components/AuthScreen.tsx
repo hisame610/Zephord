@@ -507,12 +507,14 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                       <div className="font-semibold text-white">
                         Xác thực email
                       </div>
-                      <p className="mt-0.5">
+                      <p className="mt-0.5 leading-relaxed">
                         Chúng tôi đã gửi mã 6 chữ số tới{" "}
-                        <strong className="break-all text-[#f0abfc]">
-                          {email.trim().toLowerCase()}
-                        </strong>
-                        .
+                        <span className="inline-block max-w-full break-words">
+                          <strong className="text-[#f0abfc]">
+                            {email.trim().toLowerCase()}
+                          </strong>
+                          .
+                        </span>
                       </p>
                       {otpNotice && (
                         <p className="mt-1 text-[11px] text-[#b5bac1]">

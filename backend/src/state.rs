@@ -31,6 +31,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub ws_hub: Arc<WsHub>,
     pub http_client: reqwest::Client,
+    pub mail_http_client: reqwest::Client,
     pub qr_sessions: Arc<RwLock<HashMap<String, QrSession>>>,
     pub pending_registrations: Arc<RwLock<HashMap<String, PendingRegistration>>>,
 }

@@ -30,6 +30,9 @@ pub enum AppError {
     #[error("{0}")]
     ServiceUnavailable(String),
 
+    #[error("{0}")]
+    BadGateway(String),
+
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -52,6 +55,7 @@ impl IntoResponse for AppError {
             AppError::Conflict(msg) => (StatusCode::CONFLICT, msg),
             AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg),
             AppError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg),
+            AppError::BadGateway(msg) => (StatusCode::BAD_GATEWAY, msg),
             AppError::Database(err) => {
                 if let sqlx::Error::Database(db_err) = &err {
                     if db_err.code().as_deref() == Some("23505") {

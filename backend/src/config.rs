@@ -14,9 +14,9 @@ pub struct Config {
     pub supabase_url: Option<String>,
     pub supabase_service_key: Option<String>,
     pub supabase_bucket: String,
-    pub brevo_api_key: Option<String>,
-    pub brevo_sender_email: String,
-    pub brevo_sender_name: String,
+    pub mail_webhook_url: Option<String>,
+    pub mail_webhook_secret: Option<String>,
+    pub mail_sender_name: String,
     pub is_production: bool,
 }
 
@@ -123,13 +123,15 @@ impl Config {
         let supabase_bucket = optional_trimmed_env("SUPABASE_BUCKET")
             .unwrap_or_else(|| "attachments".to_string());
 
-        let brevo_api_key = optional_trimmed_env("BREVO_API_KEY");
-        if brevo_api_key.is_none() {
-            tracing::warn!("BREVO_API_KEY is not set; registration OTP emails will only log in dev mode");
+        let mail_webhook_url = optional_trimmed_env("MAIL_WEBHOOK_URL");
+        if mail_webhook_url.is_none() {
+            tracing::warn!("MAIL_WEBHOOK_URL is not set; registration OTP emails will only log in dev mode");
         }
-        let brevo_sender_email = optional_trimmed_env("BREVO_SENDER_EMAIL")
-            .unwrap_or_else(|| "noreply@zephord.app".to_string());
-        let brevo_sender_name = optional_trimmed_env("BREVO_SENDER_NAME")
+        let mail_webhook_secret = optional_trimmed_env("MAIL_WEBHOOK_SECRET");
+        if mail_webhook_url.is_some() && mail_webhook_secret.is_none() {
+            tracing::warn!("MAIL_WEBHOOK_SECRET is not set while MAIL_WEBHOOK_URL is configured");
+        }
+        let mail_sender_name = optional_trimmed_env("MAIL_SENDER_NAME")
             .unwrap_or_else(|| "Zephord".to_string());
 
         let is_production = optional_trimmed_env("APP_ENV")
@@ -148,9 +150,9 @@ impl Config {
             supabase_url,
             supabase_service_key,
             supabase_bucket,
-            brevo_api_key,
-            brevo_sender_email,
-            brevo_sender_name,
+            mail_webhook_url,
+            mail_webhook_secret,
+            mail_sender_name,
             is_production,
         })
     }

@@ -849,12 +849,12 @@ Kết nối tới `ws://<host>/ws?token=<jwt>`. Server kiểm tra JWT hợp lệ
 
 ## 13. Đăng ký OTP Email, Mã mời thông minh 100 giờ & Phân quyền mở rộng (Đợt 9A)
 
-### 13.1. Xác thực Đăng ký tài khoản qua OTP Email (Brevo)
-- **Biến môi trường:** `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (mặc định `noreply@zephord.app`), `BREVO_SENDER_NAME` (mặc định `Zephord`), `APP_ENV` (`development` / `production`). Nếu thiếu `BREVO_API_KEY` ở môi trường dev, mã OTP 6 chữ số được log ra stdout; ở production (`APP_ENV=production` hoặc `RENDER`) sẽ trả `503`.
+### 13.1. Xác thực Đăng ký tài khoản qua OTP Email (Google Apps Script Webhook)
+- **Biến môi trường:** `MAIL_WEBHOOK_URL`, `MAIL_WEBHOOK_SECRET`, `MAIL_SENDER_NAME` (mặc định `Zephord`), `APP_ENV` (`development` / `production`). Nếu thiếu `MAIL_WEBHOOK_URL` ở môi trường dev, mã OTP 6 chữ số được log ra stdout; ở production (`APP_ENV=production` hoặc `RENDER`) sẽ trả `503`. Khi gọi webhook thất bại hoặc trả `"ok": false`, backend trả `502 Bad Gateway`.
 - **Phiên chờ trong RAM:** `pending_registrations` (`Arc<RwLock<HashMap<String, PendingRegistration>>>` theo email lowercase), TTL `300s`, tối đa `5` lần nhập sai, cooldown gửi lại `45s`.
 - **Endpoints:**
   - `POST /api/v1/auth/register`: đã khóa (trả `400`), bắt buộc qua quy trình OTP.
-  - `POST /api/v1/auth/register/request-otp`: nhận `{ username, email, password, display_name? }`, kiểm tra hợp lệ + kiểm tra trùng trong DB -> gửi email OTP 6 số qua Brevo -> `{ message, expires_in: 300, resend_after: 45 }`.
+  - `POST /api/v1/auth/register/request-otp`: nhận `{ username, email, password, display_name? }`, kiểm tra hợp lệ + kiểm tra trùng trong DB -> gửi email OTP 6 số qua Google Apps Script Webhook (`{ secret, to, subject, senderName, text, html }`) -> `{ message, expires_in: 300, resend_after: 45 }`.
   - `POST /api/v1/auth/register/verify-otp`: nhận `{ email, code }` -> kiểm tra đúng OTP, còn hạn, <= 5 lần sai -> INSERT bảng `users` -> cấp JWT (`201 Created`, giống `/api/v1/auth/login`).
   - `POST /api/v1/auth/register/resend-otp`: nhận `{ email }` -> kiểm tra cooldown `45s` -> sinh OTP mới, gia hạn `300s`, gửi lại email.
 

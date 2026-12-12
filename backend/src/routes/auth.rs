@@ -180,7 +180,7 @@ pub async fn request_register_otp(
     let recipient_name = display_name.as_deref().unwrap_or(&username);
 
     email::send_registration_otp_email(
-        &state.http_client,
+        &state.mail_http_client,
         &state.config,
         &email,
         recipient_name,
@@ -366,7 +366,7 @@ pub async fn resend_register_otp(
 
     let otp_code = generate_otp_code();
     email::send_registration_otp_email(
-        &state.http_client,
+        &state.mail_http_client,
         &state.config,
         &email,
         &recipient_name,

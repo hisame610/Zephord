@@ -1,23 +1,28 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     config::Config,
     error::{AppError, AppResult},
 };
 
-#[derive(Serialize)]
-struct BrevoParticipant<'a> {
-    email: &'a str,
-    name: &'a str,
-}
+const MAIL_DELIVERY_ERROR_MSG: &str =
+    "Không thể gửi email xác thực lúc này, vui lòng thử lại sau.";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct BrevoSendEmailPayload<'a> {
-    sender: BrevoParticipant<'a>,
-    to: Vec<BrevoParticipant<'a>>,
+struct MailWebhookPayload<'a> {
+    secret: &'a str,
+    to: &'a str,
     subject: String,
-    html_content: String,
+    sender_name: &'a str,
+    text: String,
+    html: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MailWebhookResponse {
+    ok: Option<bool>,
+    error: Option<String>,
 }
 
 fn escape_html(input: &str) -> String {
@@ -35,17 +40,17 @@ fn escape_html(input: &str) -> String {
     out
 }
 
-/// Sends a Vietnamese HTML registration OTP email via Brevo HTTP API.
+/// Sends a Vietnamese HTML registration OTP email via Google Apps Script HTTPS Webhook.
 pub async fn send_registration_otp_email(
-    http_client: &reqwest::Client,
+    mail_http_client: &reqwest::Client,
     config: &Config,
     to_email: &str,
     to_name: &str,
     otp_code: &str,
 ) -> AppResult<()> {
-    let Some(api_key) = config.brevo_api_key.as_deref() else {
+    let Some(webhook_url) = config.mail_webhook_url.as_deref() else {
         if config.is_production {
-            tracing::error!("BREVO_API_KEY is missing in production environment");
+            tracing::error!("MAIL_WEBHOOK_URL is missing in production environment");
             return Err(AppError::ServiceUnavailable(
                 "Hệ thống gửi email xác thực chưa được cấu hình. Vui lòng liên hệ quản trị viên."
                     .to_string(),
@@ -55,7 +60,7 @@ pub async fn send_registration_otp_email(
         tracing::warn!(
             email = %to_email,
             otp_code = %otp_code,
-            "[DEV MODE] BREVO_API_KEY chưa được cấu hình — Mã OTP đăng ký Zephord cho {} là: {}",
+            "[DEV MODE] MAIL_WEBHOOK_URL chưa được cấu hình — Mã OTP đăng ký Zephord cho {} là: {}",
             to_email,
             otp_code
         );
@@ -63,52 +68,65 @@ pub async fn send_registration_otp_email(
     };
 
     let safe_name = escape_html(to_name);
-    let spaced_otp = otp_code
-        .chars()
-        .map(|c| c.to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let safe_otp = escape_html(otp_code);
+    let subject = format!("[Zephord] Mã xác thực tài khoản: {otp_code}");
+    let text = format!(
+        "Xin chào {to_name},\n\n\
+        Mã xác thực tài khoản Zephord của bạn là: {otp_code}\n\n\
+        Mã có hiệu lực trong 5 phút. Tuyệt đối không chia sẻ mã này cho bất kỳ ai.\n\
+        Nếu không phải bạn yêu cầu đăng ký, hãy bỏ qua email này.\n\n\
+        — Zephord"
+    );
 
-    let html_content = format!(
-        r#"<!DOCTYPE html>
+    let html = format!(
+        r##"<!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mã xác thực đăng ký Zephord</title>
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
+  <title>Mã xác thực tài khoản Zephord</title>
 </head>
-<body style="margin:0;padding:0;background-color:#0b0c12;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#e5e7eb;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#0b0c12;padding:32px 16px;">
+<body style="margin:0;padding:0;background-color:#0b0714;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#0b0714" style="background-color:#0b0714;padding:32px 14px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;background-color:#151621;border:1px solid rgba(217,70,239,0.28);border-radius:18px;overflow:hidden;box-shadow:0 20px 45px rgba(0,0,0,0.45);">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#130d21" style="max-width:520px;background-color:#130d21;border:1px solid #4c1d95;border-radius:18px;overflow:hidden;">
           <tr>
-            <td style="padding:28px 32px 20px;background:linear-gradient(135deg, rgba(139,61,255,0.28) 0%, rgba(217,70,239,0.22) 100%);border-bottom:1px solid rgba(255,255,255,0.08);">
-              <div style="font-size:12px;font-weight:800;letter-spacing:0.24em;color:#e879f9;text-transform:uppercase;">ZEPHORD</div>
-              <h1 style="margin:8px 0 0;font-size:22px;line-height:1.3;font-weight:700;color:#ffffff;">Xác thực địa chỉ email của bạn</h1>
+            <td bgcolor="#1e1233" style="background-color:#1e1233;padding:26px 30px 20px;border-bottom:1px solid #3b1d6a;">
+              <div style="font-size:16px;font-weight:900;letter-spacing:0.24em;color:#e879f9;text-transform:uppercase;line-height:1.2;">ZEPHORD</div>
+              <h1 style="margin:10px 0 0;font-size:21px;line-height:1.35;font-weight:700;color:#ffffff;">Xác thực địa chỉ email của bạn</h1>
             </td>
           </tr>
           <tr>
-            <td style="padding:28px 32px;">
-              <p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d1d5db;">
+            <td bgcolor="#130d21" style="background-color:#130d21;padding:28px 30px 24px;">
+              <p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#e5e7eb;">
                 Xin chào <strong style="color:#ffffff;">{safe_name}</strong>,
               </p>
-              <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#b5bac1;">
-                Cảm ơn bạn đã đăng ký tài khoản <strong style="color:#e879f9;">Zephord</strong>. Hãy nhập mã xác thực gồm 6 chữ số bên dưới để hoàn tất tạo tài khoản:
+              <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#c4b5fd;">
+                Cảm ơn bạn đã đăng ký tài khoản <strong style="color:#f0abfc;">Zephord</strong>. Hãy nhập mã xác thực gồm 6 chữ số bên dưới để hoàn tất:
               </p>
-              <div style="margin:0 0 22px;padding:20px 16px;text-align:center;background:linear-gradient(135deg, rgba(139,61,255,0.16) 0%, rgba(217,70,239,0.16) 100%);border:1px solid rgba(217,70,239,0.45);border-radius:14px;">
-                <div style="font-size:34px;font-weight:800;letter-spacing:0.22em;color:#ffffff;font-family:'Cascadia Code','Fira Code',Consolas,monospace;">{spaced_otp}</div>
-              </div>
-              <p style="margin:0 0 12px;font-size:13px;line-height:1.6;color:#b5bac1;">
-                Mã xác thực này có hiệu lực trong <strong style="color:#ffffff;">5 phút</strong>. Vì lý do bảo mật, tuyệt đối không chia sẻ mã này cho bất kỳ ai.
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px;">
+                <tr>
+                  <td align="center" bgcolor="#1f1436" style="background-color:#1f1436;border:1px solid #a855f7;border-radius:14px;padding:20px 16px;">
+                    <span style="display:inline-block;font-family:'Cascadia Code','Fira Code',Consolas,'Courier New',monospace;font-size:32px;font-weight:800;letter-spacing:8px;line-height:1.2;color:#ffffff;padding-left:8px;">{safe_otp}</span>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0 0 12px;font-size:13px;line-height:1.6;color:#d8ccf0;">
+                Mã xác thực này có hiệu lực trong <strong style="color:#ffffff;">5 phút</strong>.
               </p>
-              <p style="margin:0;font-size:12px;line-height:1.6;color:#8e9297;">
-                Nếu không phải bạn yêu cầu tạo tài khoản này, hãy bỏ qua email này.
+              <p style="margin:0 0 12px;font-size:13px;line-height:1.6;color:#fca5a5;">
+                Cảnh báo bảo mật: Tuyệt đối không chia sẻ mã này cho bất kỳ ai, kể cả người tự xưng là quản trị viên Zephord.
+              </p>
+              <p style="margin:0;font-size:12px;line-height:1.5;color:#9a8ec2;">
+                Nếu không phải bạn yêu cầu tạo tài khoản, bạn có thể bỏ qua email này một cách an toàn.
               </p>
             </td>
           </tr>
           <tr>
-            <td style="padding:16px 32px;background-color:#10111a;border-top:1px solid rgba(255,255,255,0.06);font-size:11px;color:#6d6f78;text-align:center;">
+            <td bgcolor="#0e0919" style="background-color:#0e0919;padding:15px 30px;border-top:1px solid #2e1854;font-size:11px;line-height:1.5;color:#8c7fb5;text-align:center;">
               Zephord — Trò chuyện &amp; Voice siêu nhẹ cho game thủ và bạn bè
             </td>
           </tr>
@@ -117,46 +135,66 @@ pub async fn send_registration_otp_email(
     </tr>
   </table>
 </body>
-</html>"#
+</html>"##
     );
 
-    let payload = BrevoSendEmailPayload {
-        sender: BrevoParticipant {
-            email: &config.brevo_sender_email,
-            name: &config.brevo_sender_name,
-        },
-        to: vec![BrevoParticipant {
-            email: to_email,
-            name: to_name,
-        }],
-        subject: format!("[Zephord] Mã xác thực đăng ký tài khoản: {otp_code}"),
-        html_content,
+    let payload = MailWebhookPayload {
+        secret: config.mail_webhook_secret.as_deref().unwrap_or(""),
+        to: to_email,
+        subject,
+        sender_name: &config.mail_sender_name,
+        text,
+        html,
     };
 
-    let response = http_client
-        .post("https://api.brevo.com/v3/smtp/email")
-        .header("api-key", api_key)
-        .header("accept", "application/json")
+    let response = mail_http_client
+        .post(webhook_url)
         .json(&payload)
         .send()
         .await
         .map_err(|err| {
-            tracing::error!(error = %err, "Failed to call Brevo SMTP HTTP API");
-            AppError::ServiceUnavailable(
-                "Không thể gửi email xác thực lúc này. Vui lòng kiểm tra lại địa chỉ email hoặc thử lại sau."
-                    .to_string(),
-            )
+            tracing::error!(error = %err, to = %to_email, "Failed to call Google Apps Script mail webhook");
+            AppError::BadGateway(MAIL_DELIVERY_ERROR_MSG.to_string())
         })?;
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        tracing::error!(status = %status, body = %body, "Brevo API rejected email request");
-        return Err(AppError::ServiceUnavailable(
-            "Không thể gửi email xác thực lúc này. Vui lòng kiểm tra lại địa chỉ email hoặc thử lại sau."
-                .to_string(),
-        ));
+    let status = response.status();
+    let body_text = response.text().await.unwrap_or_default();
+
+    if !status.is_success() {
+        tracing::error!(
+            status = %status,
+            to = %to_email,
+            body = %body_text,
+            "Mail webhook returned non-success HTTP status"
+        );
+        return Err(AppError::BadGateway(MAIL_DELIVERY_ERROR_MSG.to_string()));
     }
 
-    Ok(())
+    if body_text.trim().is_empty() {
+        return Ok(());
+    }
+
+    match serde_json::from_str::<MailWebhookResponse>(&body_text) {
+        Ok(parsed) => {
+            if parsed.ok == Some(false) {
+                tracing::error!(
+                    to = %to_email,
+                    webhook_error = ?parsed.error,
+                    body = %body_text,
+                    "Mail webhook reported ok=false"
+                );
+                return Err(AppError::BadGateway(MAIL_DELIVERY_ERROR_MSG.to_string()));
+            }
+            Ok(())
+        }
+        Err(parse_err) => {
+            tracing::error!(
+                to = %to_email,
+                error = %parse_err,
+                body = %body_text,
+                "Mail webhook returned unexpected non-JSON response"
+            );
+            Err(AppError::BadGateway(MAIL_DELIVERY_ERROR_MSG.to_string()))
+        }
+    }
 }

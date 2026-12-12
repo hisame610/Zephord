@@ -46,11 +46,18 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("Failed to run database migrations")?;
 
+    let mail_http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::default())
+        .build()
+        .context("Failed to initialize mail HTTP client")?;
+
     let state = AppState {
         pool,
         config: Arc::clone(&config),
         ws_hub: Arc::new(WsHub::new()),
         http_client: reqwest::Client::new(),
+        mail_http_client,
         qr_sessions: Arc::new(RwLock::new(HashMap::new())),
         pending_registrations: Arc::new(RwLock::new(HashMap::new())),
     };
