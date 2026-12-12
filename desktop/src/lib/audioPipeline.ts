@@ -1,4 +1,8 @@
 import {
+  loadRnnoise,
+  RnnoiseWorkletNode,
+} from "@sapphi-red/web-noise-suppressor";
+import {
   Track,
   type AudioProcessorOptions,
   type RemoteTrack,
@@ -12,6 +16,60 @@ export interface MicProcessorConfig {
   micGainPercent: number;
   limiterEnabled: boolean;
   onSpeakingChange?: (speaking: boolean) => void;
+  onLevelDb?: (db: number, gateOpen: boolean) => void;
+}
+
+export interface MicDspChain {
+  readonly rnnoiseActive: boolean;
+  updateConfig: (next: Partial<MicProcessorConfig>) => void;
+  destroy: () => Promise<void>;
+}
+
+const GATE_POLL_MS = 20;
+const GATE_ATTACK_SEC = 0.01;
+const GATE_HOLD_MS = 180;
+const GATE_RELEASE_SEC = 0.12;
+const HIGH_PASS_HZ = 100;
+
+let cachedRnnoiseWasmPromise: Promise<ArrayBuffer> | null = null;
+const rnnoiseContextLoads = new WeakMap<AudioContext, Promise<void>>();
+
+function resolvePublicAssetUrl(path: string): string {
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  if (typeof window === "undefined" || !window.location?.origin) {
+    return cleanPath;
+  }
+  return `${window.location.origin}${cleanPath}`;
+}
+
+async function getRnnoiseWasmBinary(): Promise<ArrayBuffer> {
+  if (!cachedRnnoiseWasmPromise) {
+    cachedRnnoiseWasmPromise = loadRnnoise({
+      url: resolvePublicAssetUrl("/audio/rnnoise.wasm"),
+      simdUrl: resolvePublicAssetUrl("/audio/rnnoise_simd.wasm"),
+    }).catch((err) => {
+      cachedRnnoiseWasmPromise = null;
+      throw err;
+    });
+  }
+  return cachedRnnoiseWasmPromise;
+}
+
+async function ensureRnnoiseWorkletLoaded(ctx: AudioContext): Promise<void> {
+  if (!ctx.audioWorklet) {
+    throw new Error("AudioWorklet không khả dụng trong môi trường hiện tại.");
+  }
+  let pending = rnnoiseContextLoads.get(ctx);
+  if (!pending) {
+    pending = ctx.audioWorklet
+      .addModule(resolvePublicAssetUrl("/audio/rnnoise-worklet.js"))
+      .catch((err) => {
+        rnnoiseContextLoads.delete(ctx);
+        throw err;
+      });
+    rnnoiseContextLoads.set(ctx, pending);
+  }
+  await pending;
 }
 
 export function computeRmsDb(samples: Float32Array): number {
@@ -27,129 +85,263 @@ export function computeRmsDb(samples: Float32Array): number {
   return Math.max(-100, Math.min(0, db));
 }
 
+function rampGainSmoothly(
+  param: AudioParam,
+  ctx: AudioContext,
+  target: number,
+  durationSec: number,
+): void {
+  const now = ctx.currentTime;
+  const current = param.value;
+  param.cancelScheduledValues(now);
+  param.setValueAtTime(current, now);
+  param.linearRampToValueAtTime(target, now + Math.max(0.005, durationSec));
+}
+
+export async function createMicDspChain(
+  ctx: AudioContext,
+  rawTrack: MediaStreamTrack,
+  initialConfig: MicProcessorConfig,
+  outputTarget: AudioNode,
+): Promise<MicDspChain> {
+  if (ctx.state === "suspended") {
+    await ctx.resume().catch(() => {});
+  }
+
+  let config: MicProcessorConfig = { ...initialConfig };
+  let destroyed = false;
+
+  const stream = new MediaStream([rawTrack]);
+  const sourceNode = ctx.createMediaStreamSource(stream);
+
+  const highPassNode = ctx.createBiquadFilter();
+  highPassNode.type = "highpass";
+  highPassNode.frequency.value = config.highPassFilter ? HIGH_PASS_HZ : 10;
+  highPassNode.Q.value = 0.707;
+
+  const notch50Node = ctx.createBiquadFilter();
+  notch50Node.type = "notch";
+  notch50Node.frequency.value = 50;
+  notch50Node.Q.value = 10;
+
+  const notch100Node = ctx.createBiquadFilter();
+  notch100Node.type = "notch";
+  notch100Node.frequency.value = 100;
+  notch100Node.Q.value = 12;
+
+  const analyserNode = ctx.createAnalyser();
+  analyserNode.fftSize = 512;
+
+  const gateGainNode = ctx.createGain();
+  gateGainNode.gain.value = config.noiseGateEnabled ? 0 : 1;
+
+  const micGainNode = ctx.createGain();
+  const limiterNode = ctx.createDynamicsCompressor();
+
+  const applyGainAndLimiter = () => {
+    const gainVal = Math.max(50, Math.min(200, config.micGainPercent)) / 100;
+    micGainNode.gain.setTargetAtTime(gainVal, ctx.currentTime, 0.015);
+    if (config.limiterEnabled) {
+      limiterNode.threshold.setValueAtTime(-6, ctx.currentTime);
+      limiterNode.knee.setValueAtTime(6, ctx.currentTime);
+      limiterNode.ratio.setValueAtTime(12, ctx.currentTime);
+      limiterNode.attack.setValueAtTime(0.003, ctx.currentTime);
+      limiterNode.release.setValueAtTime(0.15, ctx.currentTime);
+    } else {
+      limiterNode.threshold.setValueAtTime(0, ctx.currentTime);
+      limiterNode.ratio.setValueAtTime(1, ctx.currentTime);
+    }
+  };
+  applyGainAndLimiter();
+
+  sourceNode.connect(highPassNode);
+  highPassNode.connect(notch50Node);
+  notch50Node.connect(notch100Node);
+
+  let rnnoiseNode: RnnoiseWorkletNode | null = null;
+  let rnnoiseActive = false;
+
+  try {
+    const [, wasmBinary] = await Promise.all([
+      ensureRnnoiseWorkletLoaded(ctx),
+      getRnnoiseWasmBinary(),
+    ]);
+    if (!destroyed) {
+      rnnoiseNode = new RnnoiseWorkletNode(ctx, {
+        maxChannels: 1,
+        wasmBinary: wasmBinary.slice(0),
+      });
+      notch100Node.connect(rnnoiseNode);
+      rnnoiseNode.connect(analyserNode);
+      rnnoiseActive = true;
+    }
+  } catch (err) {
+    console.warn(
+      "[Zephord Audio] RNNoise không khả dụng, tự động chuyển về bộ lọc chuẩn:",
+      err,
+    );
+    if (!destroyed) {
+      void rawTrack
+        .applyConstraints({ noiseSuppression: true })
+        .catch(() => {});
+      notch100Node.connect(analyserNode);
+    }
+  }
+
+  analyserNode.connect(gateGainNode);
+  gateGainNode.connect(micGainNode);
+  micGainNode.connect(limiterNode);
+  limiterNode.connect(outputTarget);
+
+  const sampleBuffer = new Float32Array(
+    new ArrayBuffer(analyserNode.fftSize * 4),
+  );
+  let lastAboveThresholdAt = performance.now();
+  let gateOpen = !config.noiseGateEnabled;
+  let lastReportedSpeaking = false;
+  let consecutiveAboveTicks = 0;
+
+  const tickNoiseGate = () => {
+    if (destroyed) return;
+    analyserNode.getFloatTimeDomainData(sampleBuffer);
+    const db = computeRmsDb(sampleBuffer);
+    const now = performance.now();
+    const threshold = config.voiceThresholdDb;
+    const closeThreshold = threshold - 3;
+
+    const isAboveOpen = db >= threshold;
+    if (isAboveOpen) {
+      consecutiveAboveTicks += 1;
+      lastAboveThresholdAt = now;
+    } else {
+      consecutiveAboveTicks = 0;
+    }
+
+    if (!config.noiseGateEnabled) {
+      if (!gateOpen) {
+        gateOpen = true;
+        rampGainSmoothly(gateGainNode.gain, ctx, 1, GATE_ATTACK_SEC);
+      }
+      config.onLevelDb?.(db, true);
+      const speakingHold =
+        isAboveOpen || now - lastAboveThresholdAt <= GATE_HOLD_MS;
+      if (speakingHold !== lastReportedSpeaking) {
+        lastReportedSpeaking = speakingHold;
+        config.onSpeakingChange?.(speakingHold);
+      }
+      return;
+    }
+
+    if (gateOpen) {
+      if (db >= closeThreshold) {
+        lastAboveThresholdAt = now;
+      } else if (now - lastAboveThresholdAt > GATE_HOLD_MS) {
+        gateOpen = false;
+        rampGainSmoothly(gateGainNode.gain, ctx, 0, GATE_RELEASE_SEC);
+      }
+    } else if (
+      isAboveOpen &&
+      (consecutiveAboveTicks >= 2 || db >= threshold + 6)
+    ) {
+      gateOpen = true;
+      lastAboveThresholdAt = now;
+      rampGainSmoothly(gateGainNode.gain, ctx, 1, GATE_ATTACK_SEC);
+    }
+
+    config.onLevelDb?.(db, gateOpen);
+
+    if (gateOpen !== lastReportedSpeaking) {
+      lastReportedSpeaking = gateOpen;
+      config.onSpeakingChange?.(gateOpen);
+    }
+  };
+
+  const timerId = window.setInterval(tickNoiseGate, GATE_POLL_MS);
+
+  return {
+    get rnnoiseActive() {
+      return rnnoiseActive;
+    },
+    updateConfig(next) {
+      config = { ...config, ...next };
+      if (destroyed) return;
+      highPassNode.frequency.setValueAtTime(
+        config.highPassFilter ? HIGH_PASS_HZ : 10,
+        ctx.currentTime,
+      );
+      applyGainAndLimiter();
+      if (!config.noiseGateEnabled && !gateOpen) {
+        gateOpen = true;
+        rampGainSmoothly(gateGainNode.gain, ctx, 1, GATE_ATTACK_SEC);
+      }
+    },
+    async destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      window.clearInterval(timerId);
+      if (lastReportedSpeaking) {
+        lastReportedSpeaking = false;
+        config.onSpeakingChange?.(false);
+      }
+      if (rnnoiseNode) {
+        try {
+          rnnoiseNode.destroy();
+        } catch {
+          // Ignore destroy failure
+        }
+      }
+      try {
+        sourceNode.disconnect();
+        highPassNode.disconnect();
+        notch50Node.disconnect();
+        notch100Node.disconnect();
+        rnnoiseNode?.disconnect();
+        analyserNode.disconnect();
+        gateGainNode.disconnect();
+        micGainNode.disconnect();
+        limiterNode.disconnect();
+      } catch {
+        // Ignore already disconnected nodes
+      }
+    },
+  };
+}
+
 export class ZephordMicProcessor
   implements TrackProcessor<Track.Kind.Audio, AudioProcessorOptions>
 {
   name = "zephord-mic-dsp";
   processedTrack?: MediaStreamTrack;
 
-  private audioCtx: AudioContext | null = null;
-  private sourceNode: MediaStreamAudioSourceNode | null = null;
-  private highPassNode: BiquadFilterNode | null = null;
-  private micGainNode: GainNode | null = null;
-  private analyserNode: AnalyserNode | null = null;
-  private gateGainNode: GainNode | null = null;
-  private limiterNode: DynamicsCompressorNode | null = null;
+  private chain: MicDspChain | null = null;
   private destinationNode: MediaStreamAudioDestinationNode | null = null;
-  private timerId: number | null = null;
-  private sampleBuffer: Float32Array<ArrayBuffer> | null = null;
-  private lastAboveThresholdAt = 0;
-  private gateOpen = true;
-  private lastReportedSpeaking = false;
   private config: MicProcessorConfig;
 
   constructor(config: MicProcessorConfig) {
     this.config = { ...config };
   }
 
-  private applyGainAndLimiter(ctx: AudioContext): void {
-    const gainVal = Math.max(50, Math.min(200, this.config.micGainPercent)) / 100;
-    if (this.micGainNode) {
-      this.micGainNode.gain.setTargetAtTime(gainVal, ctx.currentTime, 0.015);
-    }
-    if (this.limiterNode) {
-      if (this.config.limiterEnabled) {
-        this.limiterNode.threshold.setValueAtTime(-6, ctx.currentTime);
-        this.limiterNode.knee.setValueAtTime(6, ctx.currentTime);
-        this.limiterNode.ratio.setValueAtTime(12, ctx.currentTime);
-        this.limiterNode.attack.setValueAtTime(0.003, ctx.currentTime);
-        this.limiterNode.release.setValueAtTime(0.15, ctx.currentTime);
-      } else {
-        this.limiterNode.threshold.setValueAtTime(0, ctx.currentTime);
-        this.limiterNode.ratio.setValueAtTime(1, ctx.currentTime);
-      }
-    }
+  get isRnnoiseActive(): boolean {
+    return Boolean(this.chain?.rnnoiseActive);
   }
 
   updateConfig(next: Partial<MicProcessorConfig>): void {
     this.config = { ...this.config, ...next };
-    if (this.audioCtx) {
-      if (this.highPassNode) {
-        this.highPassNode.frequency.setValueAtTime(
-          this.config.highPassFilter ? 85 : 10,
-          this.audioCtx.currentTime,
-        );
-      }
-      this.applyGainAndLimiter(this.audioCtx);
-      if (!this.config.noiseGateEnabled && this.gateGainNode) {
-        this.gateOpen = true;
-        this.gateGainNode.gain.setTargetAtTime(
-          1,
-          this.audioCtx.currentTime,
-          0.015,
-        );
-      }
-    }
+    this.chain?.updateConfig(this.config);
   }
 
   async init(opts: AudioProcessorOptions): Promise<void> {
     await this.destroy();
-
     const ctx = opts.audioContext;
-    this.audioCtx = ctx;
-    if (ctx.state === "suspended") {
-      await ctx.resume().catch(() => {});
-    }
-
-    const stream = new MediaStream([opts.track]);
-    const source = ctx.createMediaStreamSource(stream);
-
-    const highPass = ctx.createBiquadFilter();
-    highPass.type = "highpass";
-    highPass.frequency.value = this.config.highPassFilter ? 85 : 10;
-    highPass.Q.value = 0.707;
-
-    const micGain = ctx.createGain();
-    micGain.gain.value =
-      Math.max(50, Math.min(200, this.config.micGainPercent)) / 100;
-
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 512;
-
-    const gateGain = ctx.createGain();
-    gateGain.gain.value = 1;
-
-    const limiter = ctx.createDynamicsCompressor();
     const destination = ctx.createMediaStreamDestination();
-
-    source.connect(highPass);
-    highPass.connect(micGain);
-    micGain.connect(analyser);
-    analyser.connect(gateGain);
-    gateGain.connect(limiter);
-    limiter.connect(destination);
-
-    this.sourceNode = source;
-    this.highPassNode = highPass;
-    this.micGainNode = micGain;
-    this.analyserNode = analyser;
-    this.gateGainNode = gateGain;
-    this.limiterNode = limiter;
     this.destinationNode = destination;
-    this.applyGainAndLimiter(ctx);
-
     this.processedTrack = destination.stream.getAudioTracks()[0];
-    this.sampleBuffer = new Float32Array(
-      new ArrayBuffer(analyser.fftSize * 4),
+    this.chain = await createMicDspChain(
+      ctx,
+      opts.track,
+      this.config,
+      destination,
     );
-    this.lastAboveThresholdAt = performance.now();
-    this.gateOpen = !this.config.noiseGateEnabled;
-    this.lastReportedSpeaking = false;
-
-    // Interval keeps working cleanly even when window is minimized to tray
-    this.timerId = window.setInterval(() => {
-      this.tickNoiseGate();
-    }, 35);
   }
 
   async restart(opts: AudioProcessorOptions): Promise<void> {
@@ -157,93 +349,17 @@ export class ZephordMicProcessor
   }
 
   async destroy(): Promise<void> {
-    if (this.timerId !== null) {
-      window.clearInterval(this.timerId);
-      this.timerId = null;
-    }
-    if (this.lastReportedSpeaking) {
-      this.lastReportedSpeaking = false;
-      this.config.onSpeakingChange?.(false);
+    if (this.chain) {
+      await this.chain.destroy();
+      this.chain = null;
     }
     try {
-      this.sourceNode?.disconnect();
-      this.highPassNode?.disconnect();
-      this.micGainNode?.disconnect();
-      this.analyserNode?.disconnect();
-      this.gateGainNode?.disconnect();
-      this.limiterNode?.disconnect();
       this.destinationNode?.disconnect();
     } catch {
-      // Ignore already disconnected nodes
+      // Ignore already disconnected
     }
-    this.sourceNode = null;
-    this.highPassNode = null;
-    this.micGainNode = null;
-    this.analyserNode = null;
-    this.gateGainNode = null;
-    this.limiterNode = null;
     this.destinationNode = null;
     this.processedTrack = undefined;
-    this.sampleBuffer = null;
-    this.audioCtx = null;
-  }
-
-  private tickNoiseGate(): void {
-    if (
-      !this.audioCtx ||
-      !this.analyserNode ||
-      !this.gateGainNode ||
-      !this.sampleBuffer
-    ) {
-      return;
-    }
-
-    this.analyserNode.getFloatTimeDomainData(this.sampleBuffer);
-    const db = computeRmsDb(this.sampleBuffer);
-    const now = performance.now();
-    const threshold = this.config.voiceThresholdDb;
-    const closeThreshold = threshold - 3;
-
-    const isSpeakingNow = db >= threshold;
-    if (isSpeakingNow) {
-      this.lastAboveThresholdAt = now;
-    }
-    const speakingHold = isSpeakingNow || now - this.lastAboveThresholdAt <= 250;
-    if (speakingHold !== this.lastReportedSpeaking) {
-      this.lastReportedSpeaking = speakingHold;
-      this.config.onSpeakingChange?.(speakingHold);
-    }
-
-    if (!this.config.noiseGateEnabled) {
-      if (!this.gateOpen) {
-        this.gateOpen = true;
-        this.gateGainNode.gain.setTargetAtTime(
-          1,
-          this.audioCtx.currentTime,
-          0.015,
-        );
-      }
-      return;
-    }
-
-    if (db >= threshold || (this.gateOpen && db >= closeThreshold)) {
-      this.lastAboveThresholdAt = now;
-      if (!this.gateOpen) {
-        this.gateOpen = true;
-        this.gateGainNode.gain.setTargetAtTime(
-          1,
-          this.audioCtx.currentTime,
-          0.012,
-        );
-      }
-    } else if (this.gateOpen && now - this.lastAboveThresholdAt > 200) {
-      this.gateOpen = false;
-      this.gateGainNode.gain.setTargetAtTime(
-        0,
-        this.audioCtx.currentTime,
-        0.03,
-      );
-    }
   }
 }
 

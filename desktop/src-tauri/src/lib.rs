@@ -68,6 +68,89 @@ fn set_minimize_to_tray(state: State<'_, AppSettingsState>, enabled: bool) {
     state.minimize_to_tray.store(enabled, Ordering::Relaxed);
 }
 
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn enum_share_bar_callback(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::BOOL {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindowRect, GetWindowTextW, IsWindowVisible, ShowWindow, SW_HIDE,
+    };
+
+    if IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+
+    let mut title_buf = [0u16; 512];
+    let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+    if title_len <= 0 {
+        return 1;
+    }
+
+    let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
+    let title_lower = title.to_lowercase();
+    let is_share_bar_title = title_lower.contains("is sharing your screen")
+        || title_lower.contains("is sharing a window")
+        || title_lower.contains("sharing your screen");
+    if !is_share_bar_title || title_lower.contains("zephord") {
+        return 1;
+    }
+
+    let mut class_buf = [0u16; 256];
+    let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+    if class_len > 0 {
+        let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+        if class_name == "Shell_TrayWnd" {
+            return 1;
+        }
+    }
+
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        return 1;
+    }
+    let height = rect.bottom - rect.top;
+    if height <= 0 || height >= 120 {
+        return 1;
+    }
+
+    ShowWindow(hwnd, SW_HIDE);
+    let hidden_ptr = lparam as *mut bool;
+    if !hidden_ptr.is_null() {
+        *hidden_ptr = true;
+    }
+    1
+}
+
+#[tauri::command]
+fn hide_screen_share_bar() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::LPARAM;
+        use windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows;
+
+        let mut hidden_any = false;
+        unsafe {
+            let _ = EnumWindows(
+                Some(enum_share_bar_callback),
+                (&mut hidden_any as *mut bool) as LPARAM,
+            );
+        }
+        return hidden_any;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 #[tauri::command]
 fn update_global_shortcuts(
     app: AppHandle,
@@ -210,6 +293,26 @@ pub fn run() {
             }
 
             tray_builder.build(app)?;
+
+            #[cfg(target_os = "windows")]
+            if let Some(main_window) = app.get_webview_window("main") {
+                let _ = main_window.with_webview(|webview| unsafe {
+                    if let Ok(core) = webview.controller().CoreWebView2() {
+                        if let Ok(settings) = core.Settings() {
+                            let _ = settings.SetAreDefaultContextMenusEnabled(false);
+                            #[cfg(not(debug_assertions))]
+                            {
+                                use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+                                use windows_core::Interface;
+                                if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                                    let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -229,7 +332,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             set_minimize_to_tray,
-            update_global_shortcuts
+            update_global_shortcuts,
+            hide_screen_share_bar
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

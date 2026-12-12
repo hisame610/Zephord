@@ -68,7 +68,9 @@ export function ChatArea() {
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
   const showVoiceStage = useVoiceStore((s) => s.showVoiceStage);
-  const voiceVideoCount = useVoiceStore((s) => s.videoTracks.length);
+  const voiceVideoTracks = useVoiceStore((s) => s.videoTracks);
+  const watchedStreamKeys = useVoiceStore((s) => s.watchedStreamKeys);
+  const voiceVideoCount = voiceVideoTracks.length;
   const setShowVoiceStage = useVoiceStore((s) => s.setShowVoiceStage);
 
   const [stageLayout, setStageLayout] = useState<"side" | "full">("side");
@@ -461,6 +463,7 @@ export function ChatArea() {
                         currentUsername={currentUsername}
                         currentDisplayName={currentDisplayName}
                         currentAvatarUrl={currentAvatarUrl}
+                        currentRoleColor={myMember?.role_color ?? null}
                         canManageMessages={canManageMessages}
                         canAddReactions={canAddReactions}
                         isHighlighted={highlightedMessageId === msg.id}
@@ -496,48 +499,50 @@ export function ChatArea() {
           </div>
         );
 
+        const hasWatchedStream = voiceVideoTracks.some((t) =>
+          Boolean(watchedStreamKeys[t.key]),
+        );
+        const stageMounted =
+          voiceConnectionState === "connected" &&
+          (showVoiceStage || hasWatchedStream);
         const stageActive =
           voiceConnectionState === "connected" && showVoiceStage;
+        const isFullStage = stageActive && stageLayout === "full";
+        const isSideStage = stageActive && stageLayout === "side";
 
-        if (stageActive && stageLayout === "full") {
-          return (
-            <VoiceStage
-              layoutMode="full"
-              onToggleLayout={() => setStageLayout("side")}
-              onOpenVoiceChat={handleOpenVoiceChat}
-              isVoiceChatActive={
-                Boolean(voiceActiveChannelId) &&
-                activeChannelId === voiceActiveChannelId
-              }
-              onHideStage={() => setShowVoiceStage(false)}
-            />
-          );
-        }
-
-        if (stageActive && stageLayout === "side") {
-          return (
-            <div className="flex min-h-0 flex-1 overflow-hidden">
+        return (
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            {stageMounted && (
               <VoiceStage
-                layoutMode="side"
-                onToggleLayout={() => setStageLayout("full")}
+                layoutMode={stageLayout}
+                minimized={!showVoiceStage}
+                onToggleLayout={() =>
+                  setStageLayout((prev) => (prev === "side" ? "full" : "side"))
+                }
                 onOpenVoiceChat={handleOpenVoiceChat}
                 isVoiceChatActive={
                   Boolean(voiceActiveChannelId) &&
                   activeChannelId === voiceActiveChannelId
                 }
                 onHideStage={() => setShowVoiceStage(false)}
+                onExpandStage={() => setShowVoiceStage(true)}
               />
-              <div className="flex min-h-0 w-[360px] shrink-0 flex-col border-l border-[#1e1f22] bg-[#313338] lg:w-[400px]">
-                {chatPane}
-              </div>
-            </div>
-          );
-        }
+            )}
 
-        return (
-          <div className="flex min-h-0 flex-1">
-            {chatPane}
-            {activeChannel &&
+            <div
+              className={
+                isFullStage
+                  ? "hidden"
+                  : isSideStage
+                    ? "flex min-h-0 w-[360px] shrink-0 flex-col border-l border-[#1e1f22] bg-[#313338] lg:w-[400px]"
+                    : "flex min-h-0 min-w-0 flex-1 flex-col"
+              }
+            >
+              {chatPane}
+            </div>
+
+            {!stageActive &&
+              activeChannel &&
               showMembers &&
               !gamingMode &&
               activeServerId &&

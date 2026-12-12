@@ -1,5 +1,6 @@
 import {
   LocalAudioTrack,
+  LocalVideoTrack,
   Participant,
   RemoteParticipant,
   RemoteTrack,
@@ -15,6 +16,7 @@ import { RemoteAudioController, ZephordMicProcessor } from "../lib/audioPipeline
 import { formatVietnameseError } from "../lib/errorMessages";
 import { hasPermission, PERM } from "../lib/permissions";
 import { playPttBeep, playVoiceCue } from "../lib/sound";
+import { hideScreenShareBar, isTauriRuntime } from "../lib/tauriBridge";
 import { wsClient } from "../lib/ws";
 import type {
   Channel,
@@ -32,7 +34,8 @@ export interface VoiceVideoTrackItem {
   participantName: string;
   isLocal: boolean;
   source: VoiceVideoSource;
-  track: VideoTrack;
+  track: VideoTrack | null;
+  trackSid: string | null;
   hasAudio: boolean;
 }
 
@@ -44,30 +47,30 @@ const SCREEN_SHARE_PRESETS: Record<
     frameRate: number;
     maxBitrate: number;
     contentHint: "detail" | "motion";
-    degradationPreference: "balanced" | "maintain-framerate";
+    degradationPreference: "maintain-resolution" | "maintain-framerate";
   }
 > = {
-  "720p30": {
+  "720p60": {
     width: 1280,
     height: 720,
-    frameRate: 30,
-    maxBitrate: 2_500_000,
-    contentHint: "detail",
-    degradationPreference: "balanced",
+    frameRate: 60,
+    maxBitrate: 4_500_000,
+    contentHint: "motion",
+    degradationPreference: "maintain-framerate",
   },
   "1080p30": {
     width: 1920,
     height: 1080,
     frameRate: 30,
-    maxBitrate: 4_000_000,
+    maxBitrate: 4_500_000,
     contentHint: "detail",
-    degradationPreference: "balanced",
+    degradationPreference: "maintain-resolution",
   },
   "1080p60": {
     width: 1920,
     height: 1080,
     frameRate: 60,
-    maxBitrate: 6_000_000,
+    maxBitrate: 8_500_000,
     contentHint: "motion",
     degradationPreference: "maintain-framerate",
   },
@@ -75,7 +78,7 @@ const SCREEN_SHARE_PRESETS: Record<
     width: 1920,
     height: 1080,
     frameRate: 120,
-    maxBitrate: 10_000_000,
+    maxBitrate: 15_000_000,
     contentHint: "motion",
     degradationPreference: "maintain-framerate",
   },
@@ -83,7 +86,7 @@ const SCREEN_SHARE_PRESETS: Record<
     width: 2560,
     height: 1440,
     frameRate: 60,
-    maxBitrate: 10_000_000,
+    maxBitrate: 12_000_000,
     contentHint: "motion",
     degradationPreference: "maintain-framerate",
   },
@@ -96,6 +99,8 @@ let activeJoinSeq = 0;
 let activeMicProcessor: ZephordMicProcessor | null = null;
 let pttReleaseTimer: number | null = null;
 let pingPollTimer: number | null = null;
+let pingWarmTimer: number | null = null;
+let hideShareBarTimer: number | null = null;
 let screenTrackEndedCleanup: (() => void) | null = null;
 
 const remoteAudioController = new RemoteAudioController();
@@ -108,9 +113,20 @@ function clearPttReleaseTimer(): void {
 }
 
 function stopPingPolling(): void {
+  if (pingWarmTimer !== null) {
+    window.clearTimeout(pingWarmTimer);
+    pingWarmTimer = null;
+  }
   if (pingPollTimer !== null) {
     window.clearInterval(pingPollTimer);
     pingPollTimer = null;
+  }
+}
+
+function stopHideShareBarLoop(): void {
+  if (hideShareBarTimer !== null) {
+    window.clearInterval(hideShareBarTimer);
+    hideShareBarTimer = null;
   }
 }
 
@@ -148,46 +164,160 @@ function getVolumeForStreamKey(streamKey: string): number {
   return 100;
 }
 
-async function readRoomPingMs(room: Room): Promise<number | null> {
+const LIVEKIT_REGION_NAMES: Array<[RegExp, string]> = [
+  [/^(sin|sg|sgp|singapore|ap-southeast-1)\b/i, "Singapore"],
+  [/^(hkg|hong[-_]?kong)\b/i, "Hong Kong"],
+  [/^(tyo|nrt|tokyo|ap-northeast-1)\b/i, "Tokyo"],
+  [/^(icn|seoul|ap-northeast-2)\b/i, "Seoul"],
+  [/^(syd|sydney|ap-southeast-2)\b/i, "Sydney"],
+  [/^(bom|mumbai|ap-south-1)\b/i, "Mumbai"],
+  [/^(fra|frankfurt|eu-central-1)\b/i, "Frankfurt"],
+  [/^(lon|lhr|london|eu-west-2)\b/i, "London"],
+  [/^(ams|amsterdam)\b/i, "Amsterdam"],
+  [/^(iad|ashburn|us-east)/i, "Mỹ (Đông)"],
+  [/^(sjc|lax|sea|us-west)/i, "Mỹ (Tây)"],
+  [/^(ord|dfw|us-central)/i, "Mỹ (Trung)"],
+];
+
+function formatVoiceRegion(room: Room, fallbackUrl: string): string | null {
+  const internalRoom = room as unknown as {
+    serverInfo?: { region?: string; nodeId?: string };
+    regionUrl?: string;
+    engine?: { url?: string };
+  };
+
+  const rawRegion = internalRoom.serverInfo?.region?.trim();
+  if (rawRegion) {
+    for (const [pattern, friendlyName] of LIVEKIT_REGION_NAMES) {
+      if (pattern.test(rawRegion)) {
+        return friendlyName;
+      }
+    }
+    return rawRegion;
+  }
+
+  const candidateUrl =
+    internalRoom.regionUrl?.trim() ||
+    internalRoom.engine?.url?.trim() ||
+    fallbackUrl.trim();
+  if (candidateUrl) {
+    try {
+      const normalized = candidateUrl.replace(/^wss?:\/\//i, "https://");
+      const hostname = new URL(normalized).hostname;
+      if (hostname) {
+        const firstSegment = hostname.split(".")[0] ?? "";
+        for (const [pattern, friendlyName] of LIVEKIT_REGION_NAMES) {
+          if (pattern.test(firstSegment)) {
+            return `${friendlyName} (${hostname})`;
+          }
+        }
+        return hostname;
+      }
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+
+  return null;
+}
+
+interface WebRtcMetrics {
+  pingMs: number | null;
+  transportType: string | null;
+}
+
+interface IceCandidateLike {
+  candidateType?: string;
+  protocol?: string;
+}
+
+async function readRoomWebRtcMetrics(room: Room): Promise<WebRtcMetrics> {
   try {
     const engine = (
       room as unknown as {
         engine?: {
-          client?: { rtt?: number };
           pcManager?: {
-            subscriber?: { getStats: () => Promise<RTCStatsReport> };
-            publisher?: { getStats: () => Promise<RTCStatsReport> };
+            publisher?: { getStats?: () => Promise<RTCStatsReport> | undefined };
+            subscriber?: { getStats?: () => Promise<RTCStatsReport> | undefined };
           };
         };
       }
     ).engine;
 
-    const transport =
-      engine?.pcManager?.subscriber ?? engine?.pcManager?.publisher;
-    if (transport && typeof transport.getStats === "function") {
+    const transports = [engine?.pcManager?.publisher, engine?.pcManager?.subscriber];
+
+    for (const transport of transports) {
+      if (!transport || typeof transport.getStats !== "function") continue;
       const stats = await transport.getStats();
+      if (!stats) continue;
+
+      const selectedPairIds = new Set<string>();
       for (const report of stats.values()) {
+        if (report.type === "transport") {
+          const selectedId = (report as { selectedCandidatePairId?: string })
+            .selectedCandidatePairId;
+          if (selectedId) {
+            selectedPairIds.add(selectedId);
+          }
+        }
+      }
+
+      for (const report of stats.values()) {
+        if (report.type !== "candidate-pair") continue;
+        const pair = report as RTCIceCandidatePairStats & {
+          nominated?: boolean;
+          localCandidateId?: string;
+          remoteCandidateId?: string;
+        };
+        if (pair.state !== "succeeded") continue;
+        if (!pair.nominated && !selectedPairIds.has(pair.id)) continue;
+
+        let transportType: string | null = null;
+        const localCandidate = pair.localCandidateId
+          ? (stats.get(pair.localCandidateId) as IceCandidateLike | undefined)
+          : undefined;
+        const remoteCandidate = pair.remoteCandidateId
+          ? (stats.get(pair.remoteCandidateId) as IceCandidateLike | undefined)
+          : undefined;
+
         if (
-          report.type === "candidate-pair" &&
-          (report as RTCIceCandidatePairStats).state === "succeeded"
+          localCandidate?.candidateType === "relay" ||
+          remoteCandidate?.candidateType === "relay"
         ) {
-          const rttSec = (report as RTCIceCandidatePairStats)
-            .currentRoundTripTime;
+          transportType = "Relay/TURN";
+        } else if (localCandidate?.protocol?.toLowerCase() === "tcp") {
+          transportType = "TCP trực tiếp";
+        } else if (localCandidate || remoteCandidate) {
+          transportType = "UDP trực tiếp";
+        }
+
+        if (
+          typeof pair.currentRoundTripTime === "number" &&
+          pair.currentRoundTripTime >= 0
+        ) {
+          return {
+            pingMs: Math.round(pair.currentRoundTripTime * 1000),
+            transportType,
+          };
+        }
+      }
+
+      for (const report of stats.values()) {
+        if (report.type === "remote-inbound-rtp") {
+          const rttSec = (report as { roundTripTime?: number }).roundTripTime;
           if (typeof rttSec === "number" && rttSec >= 0) {
-            return Math.round(rttSec * 1000);
+            return {
+              pingMs: Math.round(rttSec * 1000),
+              transportType: null,
+            };
           }
         }
       }
     }
-
-    const sigRtt = engine?.client?.rtt;
-    if (typeof sigRtt === "number" && sigRtt > 0) {
-      return Math.round(sigRtt);
-    }
   } catch {
     // Ignore stats errors during disconnect/reconnect
   }
-  return null;
+  return { pingMs: null, transportType: null };
 }
 
 function isParticipantMuted(participant: Participant): boolean {
@@ -198,12 +328,12 @@ function isParticipantMuted(participant: Participant): boolean {
 
 function isParticipantScreenSharing(participant: Participant): boolean {
   const pub = participant.getTrackPublication(Track.Source.ScreenShare);
-  return Boolean(pub?.track && !pub.isMuted);
+  return Boolean(pub && !pub.isMuted && (pub.track || pub.trackSid));
 }
 
 function isParticipantCameraOn(participant: Participant): boolean {
   const pub = participant.getTrackPublication(Track.Source.Camera);
-  return Boolean(pub?.track && !pub.isMuted);
+  return Boolean(pub && !pub.isMuted && (pub.track || pub.trackSid));
 }
 
 function buildParticipantList(
@@ -255,27 +385,37 @@ function buildVideoTrackList(room: Room): VoiceVideoTrackItem[] {
     const screenAudioPub = participant.getTrackPublication(
       Track.Source.ScreenShareAudio,
     );
-    if (screenPub?.track && !screenPub.isMuted) {
+    if (
+      screenPub &&
+      !screenPub.isMuted &&
+      (isLocal || screenPub.track || screenPub.trackSid)
+    ) {
       tracks.push({
         key: `${pid}:screen_share`,
         participantId: pid,
         participantName: pname,
         isLocal,
         source: "screen_share",
-        track: screenPub.track as VideoTrack,
+        track: (screenPub.track as VideoTrack | undefined) ?? null,
+        trackSid: screenPub.trackSid || null,
         hasAudio: Boolean(screenAudioPub?.track && !screenAudioPub.isMuted),
       });
     }
 
     const camPub = participant.getTrackPublication(Track.Source.Camera);
-    if (camPub?.track && !camPub.isMuted) {
+    if (
+      camPub &&
+      !camPub.isMuted &&
+      (isLocal || camPub.track || camPub.trackSid)
+    ) {
       tracks.push({
         key: `${pid}:camera`,
         participantId: pid,
         participantName: pname,
         isLocal,
         source: "camera",
-        track: camPub.track as VideoTrack,
+        track: (camPub.track as VideoTrack | undefined) ?? null,
+        trackSid: camPub.trackSid || null,
         hasAudio: false,
       });
     }
@@ -344,11 +484,14 @@ interface VoiceState {
   wasMutedBeforeDeafen: boolean;
   isPttActive: boolean;
   voicePingMs: number | null;
+  voiceRegion: string | null;
+  voiceTransportType: string | null;
   isScreenSharing: boolean;
   isCameraOn: boolean;
   screenShareQuality: ScreenShareQuality;
   screenShareAudio: boolean;
   videoTracks: VoiceVideoTrackItem[];
+  watchedStreamKeys: Record<string, boolean>;
   spotlightTrackKey: string | null;
   showVoiceStage: boolean;
   streamVolumes: Record<string, number>;
@@ -389,6 +532,7 @@ interface VoiceState {
   startScreenShare: (options?: {
     quality?: ScreenShareQuality;
     audio?: boolean;
+    mode?: "fps" | "detail";
   }) => Promise<void>;
   stopScreenShare: () => Promise<void>;
   toggleCamera: () => Promise<void>;
@@ -396,6 +540,9 @@ interface VoiceState {
   setScreenShareAudio: (enabled: boolean) => void;
   setSpotlightTrackKey: (key: string | null) => void;
   setShowVoiceStage: (show: boolean) => void;
+  startWatchingStream: (streamKey: string) => void;
+  stopWatchingStream: (streamKey: string) => void;
+  clearWatchedStreams: () => void;
   applyAudioDeviceChanges: () => Promise<void>;
   applyVideoDeviceChange: () => Promise<void>;
   applyMicProcessingSettings: () => Promise<void>;
@@ -410,6 +557,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       set({
         participants: [],
         videoTracks: [],
+        watchedStreamKeys: {},
         isScreenSharing: false,
         isCameraOn: false,
         spotlightTrackKey: null,
@@ -429,8 +577,19 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     );
     const nextCameraOn = isParticipantCameraOn(activeRoom.localParticipant);
 
+    const liveKeySet = new Set(nextVideoTracks.map((t) => t.key));
+    let watchedChanged = false;
+    const prunedWatched: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(state.watchedStreamKeys)) {
+      if (v && liveKeySet.has(k)) {
+        prunedWatched[k] = true;
+      } else if (v) {
+        watchedChanged = true;
+      }
+    }
+
     const spotlightStillExists = state.spotlightTrackKey
-      ? nextVideoTracks.some((t) => t.key === state.spotlightTrackKey)
+      ? liveKeySet.has(state.spotlightTrackKey)
       : false;
 
     const shouldAutoOpenStage =
@@ -441,6 +600,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     set({
       participants: nextParticipants,
       videoTracks: nextVideoTracks,
+      ...(watchedChanged ? { watchedStreamKeys: prunedWatched } : {}),
       isScreenSharing: nextScreenSharing,
       isCameraOn: nextCameraOn,
       spotlightTrackKey: spotlightStillExists ? state.spotlightTrackKey : null,
@@ -455,6 +615,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   const detachCurrentRoom = async () => {
     clearPttReleaseTimer();
     stopPingPolling();
+    stopHideShareBarLoop();
     clearScreenEndedListener();
     if (activeRoom) {
       const roomToClose = activeRoom;
@@ -494,11 +655,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     wasMutedBeforeDeafen: false,
     isPttActive: false,
     voicePingMs: null,
+    voiceRegion: null,
+    voiceTransportType: null,
     isScreenSharing: false,
     isCameraOn: false,
     screenShareQuality: "1080p60",
     screenShareAudio: true,
     videoTracks: [],
+    watchedStreamKeys: {},
     spotlightTrackKey: null,
     showVoiceStage: false,
     streamVolumes: useSettingsStore.getState().streamVolumes,
@@ -524,12 +688,15 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         activeChannelName: channel.name,
         participants: [],
         videoTracks: [],
+        watchedStreamKeys: {},
         isScreenSharing: false,
         isCameraOn: false,
         spotlightTrackKey: null,
         showVoiceStage: false,
         isPttActive: false,
         voicePingMs: null,
+        voiceRegion: null,
+        voiceTransportType: null,
         error: null,
       });
 
@@ -555,11 +722,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         }
 
         const room = new Room({
-          adaptiveStream: true,
+          adaptiveStream: false,
           dynacast: true,
           audioCaptureDefaults: {
             ...(settings.audioInputId ? { deviceId: settings.audioInputId } : {}),
-            noiseSuppression: true,
+            noiseSuppression: false,
             echoCancellation: true,
             autoGainControl: true,
           },
@@ -581,12 +748,41 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           RoomEvent.ParticipantDisconnected,
           (participant: RemoteParticipant) => {
             remoteAudioController.detachPrefix(`${participant.identity}:`);
+            const prefix = `${participant.identity}:`;
+            const prevWatched = get().watchedStreamKeys;
+            if (Object.keys(prevWatched).some((k) => k.startsWith(prefix))) {
+              const nextWatched: Record<string, boolean> = {};
+              for (const [k, v] of Object.entries(prevWatched)) {
+                if (v && !k.startsWith(prefix)) {
+                  nextWatched[k] = true;
+                }
+              }
+              set({ watchedStreamKeys: nextWatched });
+            }
             syncParticipants();
           },
         );
         room.on(RoomEvent.ActiveSpeakersChanged, () => syncParticipants());
         room.on(RoomEvent.TrackMuted, () => syncParticipants());
         room.on(RoomEvent.TrackUnmuted, () => syncParticipants());
+        room.on(RoomEvent.TrackPublished, () => syncParticipants());
+        room.on(RoomEvent.TrackUnpublished, (pub, participant) => {
+          const sourceKey =
+            pub.source === Track.Source.ScreenShare
+              ? "screen_share"
+              : pub.source === Track.Source.Camera
+                ? "camera"
+                : null;
+          if (sourceKey) {
+            const key = `${participant.identity}:${sourceKey}`;
+            if (get().watchedStreamKeys[key]) {
+              const nextWatched = { ...get().watchedStreamKeys };
+              delete nextWatched[key];
+              set({ watchedStreamKeys: nextWatched });
+            }
+          }
+          syncParticipants();
+        });
         room.on(RoomEvent.LocalTrackPublished, () => {
           void attachMicProcessorIfPresent(room);
           syncParticipants();
@@ -594,6 +790,21 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         room.on(RoomEvent.LocalTrackUnpublished, (pub) => {
           if (pub.source === Track.Source.ScreenShare) {
             clearScreenEndedListener();
+          }
+          const sourceKey =
+            pub.source === Track.Source.ScreenShare
+              ? "screen_share"
+              : pub.source === Track.Source.Camera
+                ? "camera"
+                : null;
+          const localId = room.localParticipant.identity;
+          if (sourceKey && localId) {
+            const key = `${localId}:${sourceKey}`;
+            if (get().watchedStreamKeys[key]) {
+              const nextWatched = { ...get().watchedStreamKeys };
+              delete nextWatched[key];
+              set({ watchedStreamKeys: nextWatched });
+            }
           }
           syncParticipants();
         });
@@ -646,6 +857,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           if (activeRoom !== room) return;
           clearPttReleaseTimer();
           stopPingPolling();
+          stopHideShareBarLoop();
           clearScreenEndedListener();
           activeRoom = null;
           remoteAudioController.cleanupAll();
@@ -657,6 +869,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             activeChannelName: null,
             participants: [],
             videoTracks: [],
+            watchedStreamKeys: {},
             isScreenSharing: false,
             isCameraOn: false,
             spotlightTrackKey: null,
@@ -668,6 +881,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             canUseSoundboard: true,
             isPttActive: false,
             voicePingMs: null,
+            voiceRegion: null,
+            voiceTransportType: null,
           });
         });
 
@@ -708,6 +923,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           canStream,
           canUseSoundboard,
           isPttActive: false,
+          voiceRegion: formatVoiceRegion(room, livekitUrl),
         });
         syncParticipants();
         wsClient.send({
@@ -740,21 +956,37 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         }
 
         stopPingPolling();
-        void readRoomPingMs(room).then((ms) => {
-          if (activeRoom === room && ms !== null) {
-            set({ voicePingMs: ms });
-          }
-        });
-        pingPollTimer = window.setInterval(() => {
+        const refreshMetrics = () => {
           if (activeRoom !== room) return;
-          void readRoomPingMs(room).then((ms) => {
-            if (activeRoom !== room || ms === null) return;
-            const prev = get().voicePingMs;
-            if (prev === null || Math.abs(ms - prev) >= 5) {
-              set({ voicePingMs: ms });
+          void readRoomWebRtcMetrics(room).then(({ pingMs, transportType }) => {
+            if (activeRoom !== room) return;
+            const current = get();
+            const nextRegion =
+              formatVoiceRegion(room, livekitUrl) ?? current.voiceRegion;
+            const pingChanged =
+              pingMs !== null &&
+              (current.voicePingMs === null ||
+                Math.abs(pingMs - current.voicePingMs) >= 2);
+            const transportChanged =
+              transportType !== null &&
+              transportType !== current.voiceTransportType;
+            const regionChanged = nextRegion !== current.voiceRegion;
+
+            if (pingChanged || transportChanged || regionChanged) {
+              set({
+                ...(pingChanged ? { voicePingMs: pingMs } : {}),
+                ...(transportChanged
+                  ? { voiceTransportType: transportType }
+                  : {}),
+                ...(regionChanged ? { voiceRegion: nextRegion } : {}),
+              });
             }
           });
-        }, 4000);
+        };
+
+        refreshMetrics();
+        pingWarmTimer = window.setTimeout(refreshMetrics, 1200);
+        pingPollTimer = window.setInterval(refreshMetrics, 3000);
       } catch (err) {
         console.error("[Voice] LiveKit connection failed:", {
           channelId: channel.id,
@@ -805,6 +1037,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           activeChannelName: null,
           participants: [],
           videoTracks: [],
+          watchedStreamKeys: {},
           isScreenSharing: false,
           isCameraOn: false,
           spotlightTrackKey: null,
@@ -816,6 +1049,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           canUseSoundboard: true,
           isPttActive: false,
           voicePingMs: null,
+          voiceRegion: null,
+          voiceTransportType: null,
           error: errorMessage,
         });
       }
@@ -838,6 +1073,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         activeChannelName: null,
         participants: [],
         videoTracks: [],
+        watchedStreamKeys: {},
         isScreenSharing: false,
         isCameraOn: false,
         spotlightTrackKey: null,
@@ -849,6 +1085,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         canUseSoundboard: true,
         isPttActive: false,
         voicePingMs: null,
+        voiceRegion: null,
+        voiceTransportType: null,
       });
     },
 
@@ -1257,6 +1495,18 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const quality = options?.quality ?? state.screenShareQuality;
       const shareAudio = options?.audio ?? state.screenShareAudio;
       const preset = SCREEN_SHARE_PRESETS[quality];
+      const effectiveContentHint =
+        options?.mode === "detail"
+          ? "detail"
+          : options?.mode === "fps"
+            ? "motion"
+            : preset.contentHint;
+      const effectiveDegradation =
+        options?.mode === "detail"
+          ? "maintain-resolution"
+          : options?.mode === "fps"
+            ? "maintain-framerate"
+            : preset.degradationPreference;
 
       set({
         screenShareQuality: quality,
@@ -1265,6 +1515,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
       try {
         clearScreenEndedListener();
+        stopHideShareBarLoop();
         const pub = await activeRoom.localParticipant.setScreenShareEnabled(
           true,
           {
@@ -1275,20 +1526,25 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
               height: preset.height,
               frameRate: preset.frameRate,
             },
-            contentHint: preset.contentHint,
+            contentHint: effectiveContentHint,
           },
           {
+            videoCodec: "h264",
+            backupCodec: false,
+            simulcast: false,
             screenShareEncoding: {
               maxBitrate: preset.maxBitrate,
               maxFramerate: preset.frameRate,
             },
-            simulcast: false,
-            degradationPreference: preset.degradationPreference,
+            degradationPreference: effectiveDegradation,
           },
         );
 
         const mediaTrack = pub?.track?.mediaStreamTrack;
         if (mediaTrack) {
+          if ("contentHint" in mediaTrack) {
+            mediaTrack.contentHint = effectiveContentHint;
+          }
           void mediaTrack
             .applyConstraints({
               width: { ideal: preset.width },
@@ -1308,9 +1564,41 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           };
         }
 
+        const localVideo = pub?.track as LocalVideoTrack | undefined;
+        const sender = localVideo?.sender;
+        if (sender && typeof sender.getParameters === "function") {
+          try {
+            const params = sender.getParameters();
+            params.degradationPreference = effectiveDegradation;
+            if (params.encodings && params.encodings.length > 0) {
+              params.encodings[0].maxBitrate = preset.maxBitrate;
+              params.encodings[0].maxFramerate = preset.frameRate;
+            }
+            await sender.setParameters(params);
+          } catch (paramErr) {
+            console.warn("Could not apply RTCRtpSender parameters:", paramErr);
+          }
+        }
+
+        if (isTauriRuntime()) {
+          let attempts = 0;
+          const tryHideShareBar = async () => {
+            attempts += 1;
+            const hidden = await hideScreenShareBar();
+            if (hidden || attempts >= 16) {
+              stopHideShareBarLoop();
+            }
+          };
+          void tryHideShareBar();
+          hideShareBarTimer = window.setInterval(() => {
+            void tryHideShareBar();
+          }, 250);
+        }
+
         set({ showVoiceStage: true });
         syncParticipants();
       } catch (err) {
+        stopHideShareBarLoop();
         if (isUserCancelledCaptureError(err)) {
           // User closed or cancelled screen picker — ignore quietly
           return;
@@ -1325,6 +1613,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     },
 
     stopScreenShare: async () => {
+      stopHideShareBarLoop();
       clearScreenEndedListener();
       if (!activeRoom) {
         set({ isScreenSharing: false });
@@ -1384,6 +1673,87 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     setScreenShareAudio: (enabled) => set({ screenShareAudio: enabled }),
     setSpotlightTrackKey: (key) => set({ spotlightTrackKey: key }),
     setShowVoiceStage: (show) => set({ showVoiceStage: show }),
+    startWatchingStream: (streamKey) => {
+      const current = get().watchedStreamKeys;
+      if (!current[streamKey]) {
+        set({
+          watchedStreamKeys: {
+            ...current,
+            [streamKey]: true,
+          },
+        });
+      }
+
+      if (!activeRoom) return;
+      const sepIndex = streamKey.lastIndexOf(":");
+      if (sepIndex <= 0) return;
+      const participantId = streamKey.slice(0, sepIndex);
+      const source = streamKey.slice(sepIndex + 1);
+      if (participantId === activeRoom.localParticipant.identity) return;
+
+      const remote = activeRoom.remoteParticipants.get(participantId);
+      if (!remote) return;
+
+      if (source === "screen_share") {
+        const videoPub = remote.getTrackPublication(Track.Source.ScreenShare);
+        if (videoPub instanceof RemoteTrackPublication) {
+          videoPub.setSubscribed(true);
+        }
+        const audioPub = remote.getTrackPublication(
+          Track.Source.ScreenShareAudio,
+        );
+        if (audioPub instanceof RemoteTrackPublication) {
+          audioPub.setSubscribed(true);
+        }
+      } else if (source === "camera") {
+        const camPub = remote.getTrackPublication(Track.Source.Camera);
+        if (camPub instanceof RemoteTrackPublication) {
+          camPub.setSubscribed(true);
+        }
+      }
+      syncParticipants();
+    },
+    stopWatchingStream: (streamKey) => {
+      const current = get().watchedStreamKeys;
+      if (current[streamKey]) {
+        const nextWatched = { ...current };
+        delete nextWatched[streamKey];
+        set({ watchedStreamKeys: nextWatched });
+      }
+
+      if (!activeRoom) return;
+      const sepIndex = streamKey.lastIndexOf(":");
+      if (sepIndex <= 0) return;
+      const participantId = streamKey.slice(0, sepIndex);
+      const source = streamKey.slice(sepIndex + 1);
+      if (participantId === activeRoom.localParticipant.identity) return;
+
+      const remote = activeRoom.remoteParticipants.get(participantId);
+      if (!remote) return;
+
+      if (source === "screen_share") {
+        remoteAudioController.detach(`${participantId}:screen_audio`);
+        const videoPub = remote.getTrackPublication(Track.Source.ScreenShare);
+        if (videoPub instanceof RemoteTrackPublication) {
+          videoPub.setSubscribed(false);
+        }
+        const audioPub = remote.getTrackPublication(
+          Track.Source.ScreenShareAudio,
+        );
+        if (audioPub instanceof RemoteTrackPublication) {
+          audioPub.setSubscribed(false);
+        }
+      } else if (source === "camera" && useSettingsStore.getState().gamingMode) {
+        const camPub = remote.getTrackPublication(Track.Source.Camera);
+        if (camPub instanceof RemoteTrackPublication) {
+          camPub.setSubscribed(false);
+        }
+      }
+      syncParticipants();
+    },
+    clearWatchedStreams: () => {
+      set({ watchedStreamKeys: {} });
+    },
 
     applyAudioDeviceChanges: async () => {
       const settings = useSettingsStore.getState();
@@ -1439,7 +1809,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         try {
           await track.restartTrack({
             ...(settings.audioInputId ? { deviceId: settings.audioInputId } : {}),
-            noiseSuppression: true,
+            noiseSuppression: false,
             echoCancellation: true,
             autoGainControl: true,
           });
@@ -1455,7 +1825,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (!trimmed || prewarmedUrl === trimmed) return;
       prewarmedUrl = trimmed;
       if (!prewarmRoom) {
-        prewarmRoom = new Room({ adaptiveStream: true, dynacast: true });
+        prewarmRoom = new Room({ adaptiveStream: false, dynacast: true });
       }
       void prewarmRoom.prepareConnection(trimmed).catch(() => {
         if (prewarmedUrl === trimmed) {

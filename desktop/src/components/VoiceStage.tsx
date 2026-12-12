@@ -1,89 +1,250 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   Columns2,
+  Eye,
+  EyeOff,
   Maximize2,
   MessageSquare,
   Minimize2,
   Monitor,
+  MonitorOff,
   MonitorPlay,
   PanelTopClose,
   RotateCcw,
   Video,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { useSettingsStore } from "../stores/settingsStore";
 import {
   useVoiceStore,
   type VoiceVideoTrackItem,
 } from "../stores/voiceStore";
+import { PersistentStreamVideo } from "./PersistentStreamVideo";
 
 interface VideoTileProps {
   item: VoiceVideoTrackItem;
+  isWatching: boolean;
   isSpotlight: boolean;
   compact?: boolean;
+  minimized?: boolean;
+  layoutMode: "side" | "full";
   streamVolume: number;
-  gamingMode: boolean;
+  onStartWatching: (key: string) => void;
+  onStopWatching: (key: string) => void;
   onToggleSpotlight: (key: string) => void;
   onSetStreamVolume: (participantId: string, volume: number) => void;
+  onToggleLayout: () => void;
+  onStopScreenShare: () => void;
+}
+
+function formatVideoCodecLabel(mimeType?: string): string | null {
+  if (!mimeType) return null;
+  const raw = mimeType.replace(/^video\//i, "").trim().toUpperCase();
+  if (!raw) return null;
+  if (raw === "H264") return "H.264";
+  if (raw === "H265" || raw === "HEVC") return "H.265";
+  return raw;
+}
+
+function formatBitrateLabel(bps: number): string | null {
+  if (!Number.isFinite(bps) || bps <= 0) return null;
+  if (bps >= 1_000_000) {
+    return `${(bps / 1_000_000).toFixed(1)} Mbps`;
+  }
+  if (bps >= 1_000) {
+    return `${Math.round(bps / 1_000)} kbps`;
+  }
+  return null;
 }
 
 const VideoTile = memo(function VideoTile({
   item,
+  isWatching,
   isSpotlight,
   compact = false,
+  minimized = false,
+  layoutMode,
   streamVolume,
-  gamingMode,
+  onStartWatching,
+  onStopWatching,
   onToggleSpotlight,
   onSetStreamVolume,
+  onToggleLayout,
+  onStopScreenShare,
 }: VideoTileProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [revealedInGaming, setRevealedInGaming] = useState(false);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const idleTimerRef = useRef<number | null>(null);
   const [statsText, setStatsText] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
 
-  const shouldDecode = !gamingMode || revealedInGaming;
+  const handleVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    videoElRef.current = el;
+  }, []);
 
   useEffect(() => {
-    if (!shouldDecode) return;
-    const videoEl = videoRef.current;
-    if (!videoEl) return;
+    const track = item.track;
+    if (!isWatching || !track) {
+      setStatsText(null);
+      return;
+    }
 
-    item.track.attach(videoEl);
-    // Audio playback is handled independently by RemoteAudioController
-    videoEl.muted = true;
-    videoEl.playsInline = true;
+    let prevBytes: number | null = null;
+    let prevTimestampMs: number | null = null;
+    let disposed = false;
 
-    const updateStats = () => {
-      const settings = item.track.mediaStreamTrack?.getSettings();
-      const h = videoEl.videoHeight || settings?.height || 0;
+    const updateFallbackStats = () => {
+      const settings = track.mediaStreamTrack?.getSettings();
+      const h = videoElRef.current?.videoHeight || settings?.height || 0;
       const fps = settings?.frameRate ? Math.round(settings.frameRate) : 0;
       if (h > 0) {
-        setStatsText(fps > 0 ? `${h}p ${fps}fps` : `${h}p`);
+        setStatsText((prev) =>
+          prev && prev.includes("Mbps")
+            ? prev
+            : fps > 0
+              ? `${h}p · ${fps} FPS`
+              : `${h}p`,
+        );
       }
     };
 
-    updateStats();
-    videoEl.addEventListener("loadedmetadata", updateStats);
-    videoEl.addEventListener("resize", updateStats);
+    const pollWebRtcStats = async () => {
+      if (disposed || typeof track.getRTCStatsReport !== "function") {
+        return;
+      }
+      try {
+        const stats = await track.getRTCStatsReport();
+        if (!stats || disposed) return;
+
+        const targetType = item.isLocal ? "outbound-rtp" : "inbound-rtp";
+        let bestRtp: Record<string, unknown> | null = null;
+        let bestBytes = -1;
+
+        for (const report of stats.values()) {
+          if (report.type !== targetType) continue;
+          const rec = report as unknown as Record<string, unknown>;
+          const kind = rec.kind ?? rec.mediaType;
+          if (kind !== "video") continue;
+          const bytes = Number(
+            item.isLocal ? rec.bytesSent ?? 0 : rec.bytesReceived ?? 0,
+          );
+          if (bytes >= bestBytes) {
+            bestBytes = bytes;
+            bestRtp = rec;
+          }
+        }
+
+        if (!bestRtp) {
+          updateFallbackStats();
+          return;
+        }
+
+        const codecId =
+          typeof bestRtp.codecId === "string" ? bestRtp.codecId : null;
+        const codecReport = codecId
+          ? (stats.get(codecId) as { mimeType?: string } | undefined)
+          : undefined;
+        const codecLabel = formatVideoCodecLabel(codecReport?.mimeType);
+
+        const settings = track.mediaStreamTrack?.getSettings();
+        const height =
+          Number(bestRtp.frameHeight ?? 0) ||
+          videoElRef.current?.videoHeight ||
+          settings?.height ||
+          0;
+        const fpsRaw =
+          typeof bestRtp.framesPerSecond === "number"
+            ? bestRtp.framesPerSecond
+            : (settings?.frameRate ?? 0);
+        const fps = fpsRaw > 0 ? Math.round(fpsRaw) : 0;
+
+        const nowTs =
+          typeof bestRtp.timestamp === "number"
+            ? bestRtp.timestamp
+            : performance.now();
+        let bitrateLabel: string | null = null;
+        if (
+          prevBytes !== null &&
+          prevTimestampMs !== null &&
+          bestBytes >= prevBytes &&
+          nowTs > prevTimestampMs
+        ) {
+          const dtSec = (nowTs - prevTimestampMs) / 1000;
+          if (dtSec > 0.2) {
+            bitrateLabel = formatBitrateLabel(
+              ((bestBytes - prevBytes) * 8) / dtSec,
+            );
+          }
+        }
+        prevBytes = bestBytes;
+        prevTimestampMs = nowTs;
+
+        const parts: string[] = [];
+        if (height > 0) parts.push(`${height}p`);
+        if (fps > 0) parts.push(`${fps} FPS`);
+        if (codecLabel) parts.push(codecLabel);
+        if (bitrateLabel) parts.push(bitrateLabel);
+
+        if (parts.length > 0) {
+          setStatsText(parts.join(" · "));
+        }
+      } catch {
+        updateFallbackStats();
+      }
+    };
+
+    updateFallbackStats();
+    void pollWebRtcStats();
+    const statsTimer = window.setInterval(() => {
+      void pollWebRtcStats();
+    }, 2000);
 
     return () => {
-      videoEl.removeEventListener("loadedmetadata", updateStats);
-      videoEl.removeEventListener("resize", updateStats);
-      item.track.detach(videoEl);
+      disposed = true;
+      window.clearInterval(statsTimer);
     };
-  }, [item.track, shouldDecode]);
+  }, [item.track, item.isLocal, isWatching]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
-      setIsFullscreen(document.fullscreenElement === containerRef.current);
+      const nextFs = document.fullscreenElement === containerRef.current;
+      setIsFullscreen(nextFs);
+      setControlsVisible(true);
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+        idleTimerRef.current = null;
+      }
+      if (nextFs) {
+        idleTimerRef.current = window.setTimeout(() => {
+          setControlsVisible(false);
+        }, 2500);
+      }
     };
     document.addEventListener("fullscreenchange", onFullscreenChange);
     return () => {
       document.removeEventListener("fullscreenchange", onFullscreenChange);
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+      }
     };
   }, []);
+
+  const handleMouseActivity = () => {
+    if (!isFullscreen) {
+      if (!controlsVisible) setControlsVisible(true);
+      return;
+    }
+    setControlsVisible(true);
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+    }
+    idleTimerRef.current = window.setTimeout(() => {
+      setControlsVisible(false);
+    }, 2500);
+  };
 
   const toggleFullscreen = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -100,313 +261,469 @@ const VideoTile = memo(function VideoTile({
     }
   };
 
+  const chromeOpacityClass =
+    isFullscreen && !controlsVisible
+      ? "opacity-0 pointer-events-none"
+      : "opacity-100";
+
+  const frameSizeClass = minimized
+    ? "aspect-video w-full border-0 rounded-none"
+    : isSpotlight
+      ? "order-first col-span-full min-h-[280px] flex-1 w-full border-[#B545F0]/70"
+      : compact
+        ? "h-28 w-48 shrink-0 cursor-pointer border-purple-500/20 hover:border-[#D946EF]"
+        : "aspect-video min-h-[180px] w-full cursor-pointer border-purple-500/20 hover:border-[#D946EF]";
+
   return (
     <div
       ref={containerRef}
+      onMouseMove={handleMouseActivity}
+      onMouseEnter={handleMouseActivity}
       onClick={() => {
-        if (shouldDecode) {
+        if (!minimized && isWatching && item.track) {
           onToggleSpotlight(item.key);
         }
       }}
-      className={`group relative flex flex-col items-center justify-center overflow-hidden rounded-lg border bg-[#111214] ${
-        isSpotlight
-          ? "h-full min-h-[260px] w-full border-[#5865f2]"
-          : compact
-            ? "h-28 w-48 shrink-0 cursor-pointer border-[#2b2d31] hover:border-[#5865f2]"
-            : "aspect-video min-h-[180px] w-full cursor-pointer border-[#2b2d31] hover:border-[#5865f2]"
-      }`}
+      className={`group relative flex flex-col items-center justify-center overflow-hidden rounded-xl border bg-[#0E0A16] ${frameSizeClass}`}
     >
-      {!shouldDecode ? (
-        <div className="flex flex-col items-center gap-2 p-4 text-center">
-          {item.source === "screen_share" ? (
-            <MonitorPlay className="h-7 w-7 text-[#5865f2]" />
-          ) : (
-            <Video className="h-7 w-7 text-[#5865f2]" />
-          )}
-          <div className="text-xs font-semibold text-white">
-            {item.participantName}
+      {!isWatching ? (
+        <div className="flex flex-col items-center gap-2.5 p-5 text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#251C38] ring-1 ring-purple-500/30">
+            {item.source === "screen_share" ? (
+              <MonitorPlay className="h-6 w-6 text-[#D946EF]" />
+            ) : (
+              <Video className="h-6 w-6 text-[#D946EF]" />
+            )}
+          </div>
+          <div>
+            <div className="text-sm font-bold text-white">
+              {item.participantName}
+              {item.isLocal ? " (Bạn)" : ""}
+            </div>
+            <p className="mt-0.5 text-[11px] text-[#9A8EC2]">
+              {item.isLocal
+                ? "Bấm để xem trước màn hình bạn đang chia sẻ (tùy chọn để tiết kiệm GPU)."
+                : item.source === "screen_share"
+                  ? "Đang chia sẻ màn hình trực tiếp"
+                  : "Đang bật Camera"}
+            </p>
           </div>
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setRevealedInGaming(true);
+              onStartWatching(item.key);
             }}
-            className="rounded-md bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4]"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-4 py-2 text-xs font-bold text-white shadow-lg shadow-fuchsia-500/20 transition hover:brightness-110"
           >
-            Bấm để xem stream
+            <Eye className="h-3.5 w-3.5" />
+            <span>Bấm để xem stream</span>
           </button>
         </div>
+      ) : !item.track ? (
+        <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-[#B4A7D6]">
+          <MonitorPlay className="h-6 w-6 animate-pulse text-[#D946EF]" />
+          <span>Đang kết nối luồng hình...</span>
+        </div>
       ) : (
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
+        <PersistentStreamVideo
+          track={item.track}
+          onVideoRef={handleVideoRef}
           className={`h-full w-full ${
             item.source === "screen_share" ? "object-contain" : "object-cover"
           }`}
         />
       )}
 
-      {/* Top-left badges */}
-      <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1.5">
-        {item.source === "screen_share" ? (
-          <span className="inline-flex items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white">
-            <Monitor className="h-2.5 w-2.5" />
-            LIVE
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1 rounded bg-[#1e1f22]/90 px-1.5 py-0.5 text-[10px] font-semibold text-[#dbdee1]">
-            <Video className="h-2.5 w-2.5 text-[#23a55a]" />
-            CAM
-          </span>
-        )}
-        {statsText && shouldDecode && (
-          <span className="rounded bg-[#1e1f22]/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#dbdee1]">
-            {statsText}
-          </span>
-        )}
-      </div>
-
-      {/* Top-right fullscreen button */}
-      {shouldDecode && (
-        <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
-          <button
-            type="button"
-            onClick={(e) => void toggleFullscreen(e)}
-            title={isFullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}
-            className="rounded bg-[#1e1f22]/90 p-1.5 text-[#dbdee1] hover:bg-[#5865f2] hover:text-white"
-          >
-            {isFullscreen ? (
-              <Minimize2 className="h-3.5 w-3.5" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" />
-            )}
-          </button>
+      {/* Top-left neon badges + live WebRTC stats */}
+      {!minimized && (
+        <div
+          className={`pointer-events-none absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5 transition-opacity duration-200 ${chromeOpacityClass}`}
+        >
+          {item.source === "screen_share" ? (
+            <span className="inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold tracking-wide text-white shadow-[0_0_12px_rgba(236,72,153,0.55)]">
+              <Monitor className="h-2.5 w-2.5" />
+              TRỰC TIẾP
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-md bg-[#161122]/90 px-2 py-0.5 text-[10px] font-semibold text-[#E9E3F5] ring-1 ring-purple-500/25">
+              <Video className="h-2.5 w-2.5 text-[#23a55a]" />
+              CAM
+            </span>
+          )}
+          {statsText && isWatching && (
+            <span className="rounded-md bg-[#161122]/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#F3E8FF] ring-1 ring-purple-500/25">
+              {statsText}
+            </span>
+          )}
         </div>
       )}
 
-      {/* Bottom overlay bar */}
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="absolute right-0 bottom-0 left-0 flex flex-wrap items-center justify-between gap-2 bg-[#111214]/85 px-2.5 py-1.5 text-xs"
-      >
-        <span className="truncate font-semibold text-white">
-          {item.participantName}
-          {item.isLocal ? " (Bạn)" : ""}
-        </span>
+      {/* Floating Bottom Control Bar */}
+      {!minimized && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={`absolute right-2.5 bottom-2.5 left-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-purple-500/20 bg-[#140F20]/90 px-3 py-1.5 text-xs shadow-xl transition-opacity duration-200 ${chromeOpacityClass}`}
+        >
+          <span className="truncate font-semibold text-white">
+            {item.participantName}
+            {item.isLocal ? " (Bạn)" : ""}
+          </span>
 
-        {!item.isLocal && item.source === "screen_share" && !compact && (
-          <div className="flex items-center gap-1.5">
-            {streamVolume === 0 ? (
-              <VolumeX className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-            ) : (
-              <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#b5bac1]" />
+          <div className="flex flex-wrap items-center gap-2">
+            {!item.isLocal &&
+              item.source === "screen_share" &&
+              isWatching &&
+              !compact && (
+                <div className="flex items-center gap-1.5">
+                  {streamVolume === 0 ? (
+                    <VolumeX className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  ) : (
+                    <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#C4B5FD]" />
+                  )}
+                  <input
+                    type="range"
+                    min={0}
+                    max={200}
+                    value={streamVolume}
+                    onChange={(e) =>
+                      onSetStreamVolume(
+                        item.participantId,
+                        Number(e.target.value),
+                      )
+                    }
+                    title={`Âm lượng stream: ${streamVolume}%`}
+                    className="h-1 w-20 cursor-pointer accent-[#D946EF]"
+                  />
+                  <span
+                    className={`w-8 text-right font-mono text-[10px] ${
+                      streamVolume > 100
+                        ? "font-semibold text-amber-300"
+                        : "text-[#C4B5FD]"
+                    }`}
+                  >
+                    {streamVolume}%
+                  </span>
+                  {streamVolume !== 100 && (
+                    <button
+                      type="button"
+                      title="Đặt lại 100%"
+                      onClick={() => onSetStreamVolume(item.participantId, 100)}
+                      className="rounded p-0.5 text-[#9A8EC2] hover:text-white"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+            {isWatching && !compact && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onStopWatching(item.key)}
+                  title="Ngừng xem luồng này"
+                  className="inline-flex items-center gap-1 rounded-md bg-[#251C38] px-2 py-1 text-[11px] font-medium text-[#E9E3F5] transition hover:bg-[#342750] hover:text-white"
+                >
+                  <EyeOff className="h-3 w-3" />
+                  <span>Ngừng xem</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleLayout}
+                  title={
+                    layoutMode === "side"
+                      ? "Mở rộng toàn khung"
+                      : "Chế độ chia đôi với Chat"
+                  }
+                  className="inline-flex items-center gap-1 rounded-md bg-[#251C38] px-2 py-1 text-[11px] font-medium text-[#E9E3F5] transition hover:bg-[#342750] hover:text-white"
+                >
+                  <Columns2 className="h-3 w-3" />
+                  <span>{layoutMode === "side" ? "Toàn khung" : "Chia đôi"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => void toggleFullscreen(e)}
+                  title={isFullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#251C38] px-2 py-1 text-[11px] font-medium text-[#E9E3F5] transition hover:bg-[#B545F0] hover:text-white"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="h-3 w-3" />
+                  ) : (
+                    <Maximize2 className="h-3 w-3" />
+                  )}
+                  <span>{isFullscreen ? "Thu nhỏ" : "Toàn màn hình"}</span>
+                </button>
+              </>
             )}
-            <input
-              type="range"
-              min={0}
-              max={200}
-              value={streamVolume}
-              onChange={(e) =>
-                onSetStreamVolume(item.participantId, Number(e.target.value))
-              }
-              title={`Âm lượng stream: ${streamVolume}%`}
-              className="h-1 w-20 cursor-pointer accent-[#5865f2]"
-            />
-            <span
-              className={`w-8 text-right font-mono text-[10px] ${
-                streamVolume > 100
-                  ? "font-semibold text-amber-300"
-                  : "text-[#b5bac1]"
-              }`}
-            >
-              {streamVolume}%
-            </span>
-            {streamVolume !== 100 && (
+
+            {item.isLocal && item.source === "screen_share" && (
               <button
                 type="button"
-                title="Đặt lại 100%"
-                onClick={() => onSetStreamVolume(item.participantId, 100)}
-                className="rounded p-0.5 text-[#949ba4] hover:text-white"
+                onClick={onStopScreenShare}
+                className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition hover:bg-rose-700"
               >
-                <RotateCcw className="h-3 w-3" />
+                <MonitorOff className="h-3 w-3" />
+                <span>Dừng chia sẻ</span>
               </button>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 });
 
 interface VoiceStageProps {
   layoutMode: "side" | "full";
+  minimized?: boolean;
   onToggleLayout: () => void;
   onOpenVoiceChat: () => void;
   isVoiceChatActive: boolean;
   onHideStage: () => void;
+  onExpandStage?: () => void;
 }
 
 export function VoiceStage({
   layoutMode,
+  minimized = false,
   onToggleLayout,
   onOpenVoiceChat,
   isVoiceChatActive,
   onHideStage,
+  onExpandStage,
 }: VoiceStageProps) {
   const activeChannelName = useVoiceStore((s) => s.activeChannelName);
   const videoTracks = useVoiceStore((s) => s.videoTracks);
+  const watchedStreamKeys = useVoiceStore((s) => s.watchedStreamKeys);
   const spotlightTrackKey = useVoiceStore((s) => s.spotlightTrackKey);
   const streamVolumes = useVoiceStore((s) => s.streamVolumes);
+  const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
+  const stopScreenShare = useVoiceStore((s) => s.stopScreenShare);
   const setSpotlightTrackKey = useVoiceStore((s) => s.setSpotlightTrackKey);
   const setStreamVolume = useVoiceStore((s) => s.setStreamVolume);
+  const startWatchingStream = useVoiceStore((s) => s.startWatchingStream);
+  const stopWatchingStream = useVoiceStore((s) => s.stopWatchingStream);
   const gamingMode = useSettingsStore((s) => s.gamingMode);
+
+  const isTrackWatched = (item: VoiceVideoTrackItem) =>
+    item.source === "screen_share"
+      ? Boolean(watchedStreamKeys[item.key])
+      : !gamingMode || Boolean(watchedStreamKeys[item.key]);
 
   const spotlightTrack = spotlightTrackKey
     ? videoTracks.find((t) => t.key === spotlightTrackKey) ?? null
     : null;
-  const secondaryTracks = spotlightTrack
-    ? videoTracks.filter((t) => t.key !== spotlightTrack.key)
-    : [];
 
-  const handleToggleSpotlight = (key: string) => {
-    setSpotlightTrackKey(spotlightTrackKey === key ? null : key);
-  };
+  const primaryMiniTrack =
+    (spotlightTrack && isTrackWatched(spotlightTrack)
+      ? spotlightTrack
+      : null) ??
+    videoTracks.find((t) => t.source === "screen_share" && isTrackWatched(t)) ??
+    videoTracks.find((t) => isTrackWatched(t)) ??
+    null;
+
+  const handleToggleSpotlight = useCallback(
+    (key: string) => {
+      setSpotlightTrackKey(spotlightTrackKey === key ? null : key);
+    },
+    [setSpotlightTrackKey, spotlightTrackKey],
+  );
 
   return (
     <section
-      className={`flex min-h-0 flex-1 flex-col bg-[#1a1b1e] ${
-        layoutMode === "side" ? "min-w-0" : ""
-      }`}
+      className={
+        minimized
+          ? "fixed right-4 bottom-4 z-40 flex w-80 flex-col overflow-hidden rounded-2xl border border-purple-500/35 bg-[#120D1B] shadow-[0_12px_36px_rgba(0,0,0,0.65)]"
+          : `flex min-h-0 flex-1 flex-col bg-[#1a1b1e] ${
+              layoutMode === "side" ? "min-w-0" : ""
+            }`
+      }
     >
-      {/* Stage Top Bar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#26272b] px-4 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-            SÂN KHẤU PHÁT
-          </span>
-          <span className="truncate text-xs font-semibold text-white">
-            {activeChannelName ?? "Kênh thoại"}
-          </span>
-          <span className="hidden text-[11px] text-[#949ba4] sm:inline">
-            ({videoTracks.length} luồng video)
-          </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {spotlightTrack && (
-            <button
-              type="button"
-              onClick={() => setSpotlightTrackKey(null)}
-              className="rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
-            >
-              Xem dạng lưới
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onOpenVoiceChat}
-            title="Mở chat riêng của phòng thoại này"
-            className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
-              isVoiceChatActive && layoutMode === "side"
-                ? "bg-[#5865f2] text-white"
-                : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
-            }`}
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span>Chat phòng</span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleLayout}
-            title={
-              layoutMode === "side"
-                ? "Mở rộng Sân khấu phát toàn khung"
-                : "Chia đôi xem phát hình và chat phòng"
-            }
-            className="inline-flex items-center gap-1 rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
-          >
-            <Columns2 className="h-3.5 w-3.5" />
-            <span>{layoutMode === "side" ? "Toàn khung" : "Chia đôi"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onHideStage}
-            title="Ẩn Sân khấu phát (vẫn giữ phòng thoại)"
-            className="inline-flex items-center gap-1 rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
-          >
-            <PanelTopClose className="h-3.5 w-3.5" />
-            <span>Ẩn sân khấu</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Stage Video Content */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {videoTracks.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-[#949ba4]">
-            <Monitor className="h-8 w-8 text-[#4e5058]" />
-            <span>
-              Chưa có ai bật Camera hoặc Chia sẻ màn hình trong phòng thoại này.
+      {minimized ? (
+        <div className="flex items-center justify-between gap-2 border-b border-purple-500/20 bg-[#1B132B] px-3 py-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-1.5 py-0.5 text-[9px] font-bold text-white">
+              TRỰC TIẾP
+            </span>
+            <span className="truncate text-xs font-semibold text-white">
+              {primaryMiniTrack?.participantName ?? activeChannelName ?? "Stream"}
             </span>
           </div>
-        ) : spotlightTrack ? (
-          <div className="flex h-full flex-col gap-2.5">
-            <div className="min-h-0 flex-1">
-              <VideoTile
-                item={spotlightTrack}
-                isSpotlight
-                streamVolume={
-                  streamVolumes[spotlightTrack.participantId] ?? 100
-                }
-                gamingMode={gamingMode}
-                onToggleSpotlight={handleToggleSpotlight}
-                onSetStreamVolume={setStreamVolume}
-              />
-            </div>
-
-            {secondaryTracks.length > 0 && (
-              <div className="flex shrink-0 gap-2 overflow-x-auto pb-1">
-                {secondaryTracks.map((trackItem) => (
-                  <VideoTile
-                    key={trackItem.key}
-                    item={trackItem}
-                    isSpotlight={false}
-                    compact
-                    streamVolume={
-                      streamVolumes[trackItem.participantId] ?? 100
-                    }
-                    gamingMode={gamingMode}
-                    onToggleSpotlight={handleToggleSpotlight}
-                    onSetStreamVolume={setStreamVolume}
-                  />
-                ))}
-              </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {onExpandStage && (
+              <button
+                type="button"
+                onClick={onExpandStage}
+                title="Phóng to Sân khấu phát"
+                className="inline-flex items-center gap-1 rounded-md bg-[#251C38] px-2 py-1 text-[10px] font-semibold text-[#E9E3F5] transition hover:bg-[#B545F0] hover:text-white"
+              >
+                <Maximize2 className="h-3 w-3" />
+                <span>Phóng to</span>
+              </button>
+            )}
+            {primaryMiniTrack && (
+              <button
+                type="button"
+                onClick={() => stopWatchingStream(primaryMiniTrack.key)}
+                title="Ngừng xem stream"
+                className="rounded-md p-1 text-[#9A8EC2] transition hover:bg-rose-500/20 hover:text-rose-300"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             )}
           </div>
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#26272b] px-4 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold text-white">
+              SÂN KHẤU PHÁT
+            </span>
+            <span className="truncate text-xs font-semibold text-white">
+              {activeChannelName ?? "Kênh thoại"}
+            </span>
+            <span className="hidden text-[11px] text-[#949ba4] sm:inline">
+              ({videoTracks.length} luồng video)
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {spotlightTrack && (
+              <button
+                type="button"
+                onClick={() => setSpotlightTrackKey(null)}
+                className="rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+              >
+                Xem dạng lưới
+              </button>
+            )}
+            {isScreenSharing && (
+              <button
+                type="button"
+                onClick={() => void stopScreenShare()}
+                className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1 text-[11px] font-bold text-white shadow-sm transition hover:bg-rose-700"
+              >
+                <MonitorOff className="h-3.5 w-3.5" />
+                <span>Dừng chia sẻ</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenVoiceChat}
+              title="Mở chat riêng của phòng thoại này"
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
+                isVoiceChatActive && layoutMode === "side"
+                  ? "bg-[#5865f2] text-white"
+                  : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+              }`}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span>Chat phòng</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleLayout}
+              title={
+                layoutMode === "side"
+                  ? "Mở rộng Sân khấu phát toàn khung"
+                  : "Chia đôi xem phát hình và chat phòng"
+              }
+              className="inline-flex items-center gap-1 rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+              <span>{layoutMode === "side" ? "Toàn khung" : "Chia đôi"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onHideStage}
+              title="Thu nhỏ Sân khấu phát (giữ luồng xem ở góc màn hình)"
+              className="inline-flex items-center gap-1 rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+            >
+              <PanelTopClose className="h-3.5 w-3.5" />
+              <span>Thu nhỏ</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Single Persistent Video Tile Container across Grid / Spotlight / Fullscreen / Mini PiP */}
+      <div
+        className={
+          minimized
+            ? "w-full bg-[#0E0A16]"
+            : "min-h-0 flex-1 overflow-y-auto p-3"
+        }
+      >
+        {videoTracks.length === 0 ? (
+          !minimized && (
+            <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-[#949ba4]">
+              <Monitor className="h-8 w-8 text-[#4e5058]" />
+              <span>
+                Chưa có ai bật Camera hoặc Chia sẻ màn hình trong phòng thoại này.
+              </span>
+            </div>
+          )
         ) : (
           <div
-            className={`grid gap-3 ${
-              videoTracks.length === 1
-                ? "mx-auto max-w-4xl grid-cols-1"
-                : videoTracks.length <= 4
-                  ? "grid-cols-1 sm:grid-cols-2"
-                  : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
-            }`}
+            className={
+              minimized
+                ? "w-full"
+                : spotlightTrack
+                  ? "grid h-full grid-cols-[repeat(auto-fill,minmax(192px,1fr))] grid-rows-[minmax(280px,1fr)_auto] gap-2.5"
+                  : `grid gap-3 ${
+                      videoTracks.length === 1
+                        ? "mx-auto max-w-4xl grid-cols-1"
+                        : videoTracks.length <= 4
+                          ? "grid-cols-1 sm:grid-cols-2"
+                          : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+                    }`
+            }
           >
-            {videoTracks.map((trackItem) => (
-              <VideoTile
-                key={trackItem.key}
-                item={trackItem}
-                isSpotlight={false}
-                streamVolume={streamVolumes[trackItem.participantId] ?? 100}
-                gamingMode={gamingMode}
-                onToggleSpotlight={handleToggleSpotlight}
-                onSetStreamVolume={setStreamVolume}
-              />
-            ))}
+            {videoTracks.map((trackItem) => {
+              const isSpot = Boolean(
+                !minimized && spotlightTrack?.key === trackItem.key,
+              );
+              const isCompact = Boolean(
+                !minimized && spotlightTrack && spotlightTrack.key !== trackItem.key,
+              );
+              const hiddenInMini = Boolean(
+                minimized && primaryMiniTrack?.key !== trackItem.key,
+              );
+
+              return (
+                <div
+                  key={trackItem.key}
+                  className={
+                    hiddenInMini
+                      ? "hidden"
+                      : isSpot
+                        ? "order-first col-span-full flex h-full min-h-[280px] w-full"
+                        : minimized
+                          ? "w-full"
+                          : ""
+                  }
+                >
+                  <VideoTile
+                    item={trackItem}
+                    isWatching={isTrackWatched(trackItem)}
+                    isSpotlight={isSpot}
+                    compact={isCompact}
+                    minimized={minimized}
+                    layoutMode={layoutMode}
+                    streamVolume={streamVolumes[trackItem.participantId] ?? 100}
+                    onStartWatching={startWatchingStream}
+                    onStopWatching={stopWatchingStream}
+                    onToggleSpotlight={handleToggleSpotlight}
+                    onSetStreamVolume={setStreamVolume}
+                    onToggleLayout={onToggleLayout}
+                    onStopScreenShare={() => void stopScreenShare()}
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

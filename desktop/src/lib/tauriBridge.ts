@@ -65,3 +65,12 @@ export async function getDesktopAppVersion(
     return fallbackVersion;
   }
 }
+
+export async function hideScreenShareBar(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    return await invoke<boolean>("hide_screen_share_bar");
+  } catch {
+    return false;
+  }
+}

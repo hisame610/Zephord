@@ -26,6 +26,7 @@ interface MessageItemProps {
   currentUsername: string | null;
   currentDisplayName: string | null;
   currentAvatarUrl: string | null;
+  currentRoleColor?: string | null;
   canManageMessages: boolean;
   canAddReactions?: boolean;
   isHighlighted: boolean;
@@ -53,6 +54,7 @@ export const MessageItem = memo(function MessageItem({
   currentUsername,
   currentDisplayName,
   currentAvatarUrl,
+  currentRoleColor,
   canManageMessages,
   canAddReactions = true,
   isHighlighted,
@@ -78,6 +80,10 @@ export const MessageItem = memo(function MessageItem({
     msg.author.display_name ||
     msg.author.username;
   const authorAvatarUrl = isSelf ? currentAvatarUrl : msg.author.avatar_url;
+  const authorRoleColor =
+    (isSelf
+      ? (currentRoleColor ?? msg.author.role_color)
+      : msg.author.role_color) ?? "#ede9fe";
   const canEdit = isSelf && !msg.optimistic;
   const canDelete = (isSelf || canManageMessages) && !msg.optimistic;
   const canPin = canManageMessages && !msg.optimistic;
@@ -127,11 +133,11 @@ export const MessageItem = memo(function MessageItem({
       }`}
     >
       <div
-        className={`flex items-end gap-2.5 ${
+        className={`flex items-start gap-2.5 ${
           isSelf ? "justify-end" : "justify-start"
         }`}
       >
-        {/* Left Avatar for other users only */}
+        {/* Left Avatar for other users */}
         {!isSelf &&
           (isGroupedWithPrev ? (
             <div className="w-9 shrink-0" />
@@ -139,7 +145,7 @@ export const MessageItem = memo(function MessageItem({
             <button
               type="button"
               onClick={() => openMemberMenu(msg.author_id)}
-              className="mb-0.5 shrink-0 cursor-pointer rounded-full focus:outline-none"
+              className="mt-0.5 shrink-0 cursor-pointer rounded-full focus:outline-none"
             >
               <Avatar name={authorName} avatarUrl={authorAvatarUrl} size="md" />
             </button>
@@ -238,33 +244,47 @@ export const MessageItem = memo(function MessageItem({
             </div>
           )}
 
-          {/* Author name header for others on first bubble of group */}
-          {!isSelf && !isGroupedWithPrev && (
-            <div className="mb-1 flex items-center gap-2 px-1">
+          {/* Author name header on first bubble of group */}
+          {!isGroupedWithPrev ? (
+            <div
+              className={`mb-1 flex items-center gap-2 px-1 ${
+                isSelf ? "justify-end" : "justify-start"
+              }`}
+            >
+              {isSelf && msg.is_pinned && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-[#f0b232]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#f0b232]">
+                  <Pin className="h-2.5 w-2.5" />
+                  Đã ghim
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => openMemberMenu(msg.author_id)}
                 className="cursor-pointer text-xs font-semibold hover:underline"
-                style={{ color: msg.author.role_color ?? "#ede9fe" }}
+                style={{ color: authorRoleColor }}
               >
                 {authorName}
               </button>
-              {msg.is_pinned && (
+              {!isSelf && msg.is_pinned && (
                 <span className="inline-flex items-center gap-0.5 rounded bg-[#f0b232]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#f0b232]">
                   <Pin className="h-2.5 w-2.5" />
                   Đã ghim
                 </span>
               )}
             </div>
-          )}
-
-          {isSelf && msg.is_pinned && (
-            <div className="mb-1 px-1">
-              <span className="inline-flex items-center gap-0.5 rounded bg-[#f0b232]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#f0b232]">
-                <Pin className="h-2.5 w-2.5" />
-                Đã ghim
-              </span>
-            </div>
+          ) : (
+            msg.is_pinned && (
+              <div
+                className={`mb-1 flex px-1 ${
+                  isSelf ? "justify-end" : "justify-start"
+                }`}
+              >
+                <span className="inline-flex items-center gap-0.5 rounded bg-[#f0b232]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#f0b232]">
+                  <Pin className="h-2.5 w-2.5" />
+                  Đã ghim
+                </span>
+              </div>
+            )
           )}
 
           {/* Reply Reference Bar */}
@@ -420,6 +440,20 @@ export const MessageItem = memo(function MessageItem({
             </div>
           )}
         </div>
+
+        {/* Right Avatar for current user */}
+        {isSelf &&
+          (isGroupedWithPrev ? (
+            <div className="w-9 shrink-0" />
+          ) : (
+            <button
+              type="button"
+              onClick={() => openMemberMenu(msg.author_id)}
+              className="mt-0.5 shrink-0 cursor-pointer rounded-full focus:outline-none"
+            >
+              <Avatar name={authorName} avatarUrl={authorAvatarUrl} size="md" />
+            </button>
+          ))}
       </div>
     </div>
   );

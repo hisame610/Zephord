@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  ChevronDown,
   MessageSquare,
   Monitor,
   MonitorOff,
@@ -24,28 +23,12 @@ import { useVoiceStore } from "../stores/voiceStore";
 import type {
   ChannelPermissionOverwrite,
   Role,
-  ScreenShareQuality,
 } from "../types/api";
+import { GoLiveModal } from "./GoLiveModal";
 import { SoundboardPopover } from "./SoundboardPopover";
 
 const EMPTY_ROLES: Role[] = [];
 const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
-
-const QUALITY_LABELS: {
-  value: ScreenShareQuality;
-  label: string;
-  badge?: string;
-}[] = [
-  { value: "720p30", label: "720p • 30fps (Tiết kiệm 2.5 Mbps)" },
-  { value: "1080p30", label: "1080p • 30fps (Sắc nét 4 Mbps)" },
-  { value: "1080p60", label: "1080p • 60fps (Mượt Game 6 Mbps)" },
-  {
-    value: "1080p120",
-    label: "1080p • 120fps (Siêu mượt 10 Mbps)",
-    badge: "Máy mạnh",
-  },
-  { value: "1440p60", label: "1440p • 60fps (Siêu nét 2K 10 Mbps)" },
-];
 
 export function UserPanel() {
   const token = useAuthStore((s) => s.token);
@@ -57,19 +40,16 @@ export function UserPanel() {
   const activeChannelName = useVoiceStore((s) => s.activeChannelName);
   const isPttActive = useVoiceStore((s) => s.isPttActive);
   const voicePingMs = useVoiceStore((s) => s.voicePingMs);
+  const voiceRegion = useVoiceStore((s) => s.voiceRegion);
+  const voiceTransportType = useVoiceStore((s) => s.voiceTransportType);
   const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
   const isCameraOn = useVoiceStore((s) => s.isCameraOn);
-  const screenShareQuality = useVoiceStore((s) => s.screenShareQuality);
-  const screenShareAudio = useVoiceStore((s) => s.screenShareAudio);
   const showVoiceStage = useVoiceStore((s) => s.showVoiceStage);
   const voiceError = useVoiceStore((s) => s.error);
 
   const disconnect = useVoiceStore((s) => s.disconnect);
-  const startScreenShare = useVoiceStore((s) => s.startScreenShare);
   const stopScreenShare = useVoiceStore((s) => s.stopScreenShare);
   const toggleCamera = useVoiceStore((s) => s.toggleCamera);
-  const setScreenShareQuality = useVoiceStore((s) => s.setScreenShareQuality);
-  const setScreenShareAudio = useVoiceStore((s) => s.setScreenShareAudio);
   const setShowVoiceStage = useVoiceStore((s) => s.setShowVoiceStage);
   const clearError = useVoiceStore((s) => s.clearError);
 
@@ -83,7 +63,7 @@ export function UserPanel() {
   const selectChannel = useChatStore((s) => s.selectChannel);
   const activeSoundToast = useChatStore((s) => s.activeSoundToast);
 
-  const [showSharePicker, setShowSharePicker] = useState(false);
+  const [showGoLiveModal, setShowGoLiveModal] = useState(false);
   const [showSoundboard, setShowSoundboard] = useState(false);
 
   if (!user) return null;
@@ -128,6 +108,11 @@ export function UserPanel() {
           ? "text-[#f0b232]"
           : "text-rose-400";
 
+  const pingTooltip =
+    voicePingMs !== null
+      ? `Độ trễ thoại WebRTC: ${voicePingMs} ms · Máy chủ: ${voiceRegion ?? "Đang xác định"}${voiceTransportType ? ` (${voiceTransportType})` : ""}`
+      : `Đang đo độ trễ thoại WebRTC · Máy chủ: ${voiceRegion ?? "Đang xác định"}`;
+
   return (
     <div className="relative border-t border-[#1e1f22] bg-[#232428]">
       {voiceError && (
@@ -154,14 +139,14 @@ export function UserPanel() {
                   <Radio className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">
                     {connectionState === "connecting"
-                      ? "Đang kết nối phòng thoại..."
-                      : "Đã kết nối phòng thoại"}
+                      ? "Đang kết nối..."
+                      : "Đã kết nối"}
                   </span>
                 </span>
                 {connectionState === "connected" && voicePingMs !== null && (
                   <span
-                    title="Độ trễ kết nối phòng thoại"
-                    className={`shrink-0 font-mono text-[10px] font-bold ${pingColorClass}`}
+                    title={pingTooltip}
+                    className={`shrink-0 cursor-help font-mono text-[10px] font-bold ${pingColorClass}`}
                   >
                     {voicePingMs} ms
                   </span>
@@ -231,7 +216,7 @@ export function UserPanel() {
                       ? "Tắt Camera"
                       : "Bật Camera"
                 }
-                className={`flex items-center justify-center gap-1 rounded px-1.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] font-semibold leading-tight transition disabled:cursor-not-allowed disabled:opacity-45 ${
                   isCameraOn
                     ? "bg-[#23a55a] text-white"
                     : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#35373c]"
@@ -250,11 +235,11 @@ export function UserPanel() {
                 disabled={!canStreamVideo && !isScreenSharing}
                 onClick={() => {
                   if (isScreenSharing) {
-                    setShowSharePicker(false);
+                    setShowGoLiveModal(false);
                     void stopScreenShare();
                   } else {
                     setShowSoundboard(false);
-                    setShowSharePicker((prev) => !prev);
+                    setShowGoLiveModal(true);
                   }
                 }}
                 title={
@@ -262,9 +247,9 @@ export function UserPanel() {
                     ? "Không có quyền chia sẻ màn hình trong kênh này"
                     : isScreenSharing
                       ? "Dừng chia sẻ màn hình"
-                      : "Chia sẻ màn hình (1080p 60fps)"
+                      : "Phát trực tiếp Zephord (1080p 60fps H.264)"
                 }
-                className={`flex items-center justify-center gap-0.5 rounded px-1.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] font-semibold leading-tight transition disabled:cursor-not-allowed disabled:opacity-45 ${
                   isScreenSharing
                     ? "bg-rose-600 text-white hover:bg-rose-700"
                     : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#35373c]"
@@ -275,15 +260,14 @@ export function UserPanel() {
                 ) : (
                   <Monitor className="h-3.5 w-3.5" />
                 )}
-                <span>{isScreenSharing ? "Dừng" : "Phát"}</span>
-                {!isScreenSharing && <ChevronDown className="h-3 w-3" />}
+                <span>{isScreenSharing ? "Dừng" : "Chia sẻ"}</span>
               </button>
 
               <button
                 type="button"
                 disabled={!canUseSoundboard}
                 onClick={() => {
-                  setShowSharePicker(false);
+                  setShowGoLiveModal(false);
                   setShowSoundboard((prev) => !prev);
                 }}
                 title={
@@ -291,7 +275,7 @@ export function UserPanel() {
                     ? "Không có quyền dùng Soundboard trong kênh này"
                     : "Soundboard phòng thoại"
                 }
-                className={`flex items-center justify-center gap-1 rounded px-1.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] font-semibold leading-tight transition disabled:cursor-not-allowed disabled:opacity-45 ${
                   showSoundboard
                     ? "bg-[#5865f2] text-white"
                     : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#35373c]"
@@ -307,77 +291,15 @@ export function UserPanel() {
                 title={
                   showVoiceStage ? "Ẩn Sân khấu phát" : "Mở Sân khấu phát"
                 }
-                className={`flex items-center justify-center gap-1 rounded px-1.5 py-1 text-[11px] font-semibold transition ${
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] font-semibold leading-tight transition ${
                   showVoiceStage
                     ? "bg-[#5865f2] text-white"
                     : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#35373c]"
                 }`}
               >
                 <Tv className="h-3.5 w-3.5" />
-                <span>Phát</span>
+                <span>Sân khấu</span>
               </button>
-
-              {showSharePicker && !isScreenSharing && (
-                <div className="absolute right-0 bottom-full left-0 z-40 mb-2 rounded-lg border border-[#3f4147] bg-[#1e1f22] p-3 shadow-2xl">
-                  <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
-                    Chất lượng chia sẻ màn hình
-                  </div>
-                  <div className="space-y-1">
-                    {QUALITY_LABELS.map((q) => (
-                      <button
-                        key={q.value}
-                        type="button"
-                        onClick={() => setScreenShareQuality(q.value)}
-                        className={`flex w-full items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition ${
-                          screenShareQuality === q.value
-                            ? "bg-[#5865f2] font-semibold text-white"
-                            : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#35373c]"
-                        }`}
-                      >
-                        <span className="truncate">{q.label}</span>
-                        {q.badge && (
-                          <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
-                            {q.badge}
-                          </span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-
-                  <label className="mt-2.5 flex cursor-pointer items-center justify-between rounded bg-[#2b2d31] px-2.5 py-1.5 text-xs text-[#dbdee1]">
-                    <span>Chia sẻ âm thanh hệ thống</span>
-                    <input
-                      type="checkbox"
-                      checked={screenShareAudio}
-                      onChange={(e) => setScreenShareAudio(e.target.checked)}
-                      className="h-3.5 w-3.5 accent-[#5865f2]"
-                    />
-                  </label>
-
-                  <div className="mt-2.5 flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowSharePicker(false)}
-                      className="flex-1 rounded bg-[#2b2d31] py-1.5 text-xs font-medium text-[#b5bac1] hover:text-white"
-                    >
-                      Hủy
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowSharePicker(false);
-                        void startScreenShare({
-                          quality: screenShareQuality,
-                          audio: screenShareAudio,
-                        });
-                      }}
-                      className="flex-1 rounded bg-[#23a55a] py-1.5 text-xs font-semibold text-white hover:opacity-90"
-                    >
-                      Bắt đầu chia sẻ
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -393,6 +315,13 @@ export function UserPanel() {
             onClose={() => setShowSoundboard(false)}
           />
         )}
+
+      {showGoLiveModal && (
+        <GoLiveModal
+          isOpen
+          onClose={() => setShowGoLiveModal(false)}
+        />
+      )}
     </div>
   );
 }

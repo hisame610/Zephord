@@ -30,7 +30,7 @@ import {
   keyboardEventToShortcut,
 } from "../hooks/usePushToTalk";
 import { api } from "../lib/api";
-import { computeRmsDb } from "../lib/audioPipeline";
+import { createMicDspChain, type MicDspChain } from "../lib/audioPipeline";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { isTauriRuntime, updateGlobalShortcuts } from "../lib/tauriBridge";
 import { ACCENT_PRESETS, type AccentColorKey } from "../lib/theme";
@@ -153,6 +153,9 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const [refreshingDevices, setRefreshingDevices] = useState(false);
 
   const [isMicTesting, setIsMicTesting] = useState(false);
+  const [micTestRnnoiseActive, setMicTestRnnoiseActive] = useState<
+    boolean | null
+  >(null);
   const [micTestError, setMicTestError] = useState<string | null>(null);
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -160,24 +163,18 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const micMeterBarRef = useRef<HTMLDivElement | null>(null);
   const micMeterDbTextRef = useRef<HTMLElement | null>(null);
   const micTestCleanupRef = useRef<(() => void) | null>(null);
-  const micTestGainRef = useRef<GainNode | null>(null);
-  const micTestLimiterRef = useRef<DynamicsCompressorNode | null>(null);
-  const micTestThresholdRef = useRef(voiceThresholdDb);
-  const micTestInputModeRef = useRef(inputMode);
-  const micTestAudioCtxRef = useRef<AudioContext | null>(null);
-
-  micTestThresholdRef.current = voiceThresholdDb;
-  micTestInputModeRef.current = inputMode;
+  const micTestChainRef = useRef<MicDspChain | null>(null);
+  const micTestSeqRef = useRef(0);
 
   const stopMicTest = useCallback(() => {
+    micTestSeqRef.current += 1;
     if (micTestCleanupRef.current) {
       micTestCleanupRef.current();
       micTestCleanupRef.current = null;
     }
-    micTestGainRef.current = null;
-    micTestLimiterRef.current = null;
-    micTestAudioCtxRef.current = null;
+    micTestChainRef.current = null;
     setIsMicTesting(false);
+    setMicTestRnnoiseActive(null);
     if (micMeterBarRef.current) {
       micMeterBarRef.current.style.transform = "scaleX(0)";
       micMeterBarRef.current.style.backgroundColor = "#2e2246";
@@ -261,24 +258,13 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   }, [stopMicTest]);
 
   useEffect(() => {
-    const ctx = micTestAudioCtxRef.current;
-    if (ctx && micTestGainRef.current) {
-      micTestGainRef.current.gain.setTargetAtTime(
-        micGain / 100,
-        ctx.currentTime,
-        0.015,
-      );
-    }
-    if (ctx && micTestLimiterRef.current) {
-      if (micLimiterEnabled) {
-        micTestLimiterRef.current.threshold.setValueAtTime(-6, ctx.currentTime);
-        micTestLimiterRef.current.ratio.setValueAtTime(12, ctx.currentTime);
-      } else {
-        micTestLimiterRef.current.threshold.setValueAtTime(0, ctx.currentTime);
-        micTestLimiterRef.current.ratio.setValueAtTime(1, ctx.currentTime);
-      }
-    }
-  }, [micGain, micLimiterEnabled]);
+    micTestChainRef.current?.updateConfig({
+      micGainPercent: micGain,
+      limiterEnabled: micLimiterEnabled,
+      voiceThresholdDb,
+      noiseGateEnabled: inputMode === "voice_activity",
+    });
+  }, [micGain, micLimiterEnabled, voiceThresholdDb, inputMode]);
 
   const applyHotkeyUpdate = useCallback(
     async (next: { pttKey: string; muteKey: string; deafenKey: string }) => {
@@ -349,6 +335,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       return;
     }
 
+    const sessionSeq = ++micTestSeqRef.current;
     setMicTestError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
       setMicTestError(
@@ -357,23 +344,38 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       return;
     }
 
+    let stream: MediaStream | null = null;
+    let ctx: AudioContext | null = null;
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           ...(audioInputId ? { deviceId: { exact: audioInputId } } : {}),
-          noiseSuppression: true,
+          noiseSuppression: false,
           echoCancellation: true,
           autoGainControl: true,
         },
       });
+      if (micTestSeqRef.current !== sessionSeq) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
       void refreshDevices();
+
+      const rawTrack = stream.getAudioTracks()[0];
+      if (!rawTrack) {
+        throw new Error("Không tìm thấy luồng âm thanh Micro.");
+      }
 
       const Ctor =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext })
           .webkitAudioContext;
-      const ctx = new Ctor();
-      micTestAudioCtxRef.current = ctx;
+      try {
+        ctx = new Ctor({ sampleRate: 48000 });
+      } catch {
+        ctx = new Ctor();
+      }
 
       const sinkCtx = ctx as AudioContext & {
         setSinkId?: (id: string) => Promise<void>;
@@ -382,96 +384,67 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         void sinkCtx.setSinkId(audioOutputId).catch(() => {});
       }
 
-      const source = ctx.createMediaStreamSource(stream);
-      const highPass = ctx.createBiquadFilter();
-      highPass.type = "highpass";
-      highPass.frequency.value = 85;
-      highPass.Q.value = 0.707;
-
-      const micGainNode = ctx.createGain();
-      micGainNode.gain.value = micGain / 100;
-      micTestGainRef.current = micGainNode;
-
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-
-      const gateGain = ctx.createGain();
-      gateGain.gain.value = 1;
-
-      const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = micLimiterEnabled ? -6 : 0;
-      limiter.knee.value = 6;
-      limiter.ratio.value = micLimiterEnabled ? 12 : 1;
-      limiter.attack.value = 0.003;
-      limiter.release.value = 0.15;
-      micTestLimiterRef.current = limiter;
-
-      source.connect(highPass);
-      highPass.connect(micGainNode);
-      micGainNode.connect(analyser);
-      analyser.connect(gateGain);
-      gateGain.connect(limiter);
-      limiter.connect(ctx.destination);
-
-      const sampleBuffer = new Float32Array(
-        new ArrayBuffer(analyser.fftSize * 4),
+      const chain = await createMicDspChain(
+        ctx,
+        rawTrack,
+        {
+          highPassFilter: true,
+          noiseGateEnabled: inputMode === "voice_activity",
+          voiceThresholdDb,
+          micGainPercent: micGain,
+          limiterEnabled: micLimiterEnabled,
+          onLevelDb: (db, gateOpen) => {
+            if (micTestSeqRef.current !== sessionSeq) return;
+            const meterPercent = Math.max(
+              0,
+              Math.min(100, ((db + 90) / 90) * 100),
+            );
+            if (micMeterBarRef.current) {
+              micMeterBarRef.current.style.transform = `scaleX(${meterPercent / 100})`;
+              micMeterBarRef.current.style.backgroundColor = gateOpen
+                ? "#23a55a"
+                : "rgba(245, 158, 11, 0.75)";
+            }
+            if (micMeterDbTextRef.current) {
+              micMeterDbTextRef.current.textContent = `${Math.round(db)} dB`;
+            }
+          },
+        },
+        ctx.destination,
       );
-      let lastOpenAt = performance.now();
 
-      const meterTimer = window.setInterval(() => {
-        analyser.getFloatTimeDomainData(sampleBuffer);
-        const db = computeRmsDb(sampleBuffer);
-        const meterPercent = Math.max(0, Math.min(100, ((db + 90) / 90) * 100));
-        const gateOpen =
-          micTestInputModeRef.current === "push_to_talk" ||
-          db >= micTestThresholdRef.current;
-
-        if (micMeterBarRef.current) {
-          micMeterBarRef.current.style.transform = `scaleX(${meterPercent / 100})`;
-          micMeterBarRef.current.style.backgroundColor = gateOpen
-            ? "#23a55a"
-            : "rgba(245, 158, 11, 0.75)";
-        }
-        if (micMeterDbTextRef.current) {
-          micMeterDbTextRef.current.textContent = `${Math.round(db)} dB`;
-        }
-
-        if (micTestInputModeRef.current === "push_to_talk") {
-          gateGain.gain.setTargetAtTime(1, ctx.currentTime, 0.015);
-          return;
-        }
-
-        const now = performance.now();
-        if (db >= micTestThresholdRef.current) {
-          lastOpenAt = now;
-          gateGain.gain.setTargetAtTime(1, ctx.currentTime, 0.015);
-        } else if (now - lastOpenAt > 200) {
-          gateGain.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
-        }
-      }, 60);
-
-      micTestCleanupRef.current = () => {
-        window.clearInterval(meterTimer);
-        try {
-          source.disconnect();
-          highPass.disconnect();
-          micGainNode.disconnect();
-          analyser.disconnect();
-          gateGain.disconnect();
-          limiter.disconnect();
-        } catch {
-          // Ignore disconnect errors
-        }
-        for (const track of stream.getTracks()) {
-          track.stop();
-        }
+      if (micTestSeqRef.current !== sessionSeq) {
+        await chain.destroy();
+        for (const track of stream.getTracks()) track.stop();
         if (ctx.state !== "closed") {
           void ctx.close().catch(() => {});
+        }
+        return;
+      }
+
+      micTestChainRef.current = chain;
+      setMicTestRnnoiseActive(chain.rnnoiseActive);
+
+      const capturedStream = stream;
+      const capturedCtx = ctx;
+      micTestCleanupRef.current = () => {
+        void chain.destroy();
+        for (const track of capturedStream.getTracks()) {
+          track.stop();
+        }
+        if (capturedCtx.state !== "closed") {
+          void capturedCtx.close().catch(() => {});
         }
       };
 
       setIsMicTesting(true);
     } catch (err) {
+      if (stream) {
+        for (const track of stream.getTracks()) track.stop();
+      }
+      if (ctx && ctx.state !== "closed") {
+        void ctx.close().catch(() => {});
+      }
       setMicTestError(
         formatVietnameseError(err, "Không thể mở Micro để kiểm tra."),
       );
@@ -964,10 +937,23 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                       <div>
                         <div className="flex items-center gap-1.5 text-xs font-bold text-white">
                           <Volume2 className="h-4 w-4 text-[#5865f2]" />
-                          Kiểm tra Micro & Ngưỡng lọc tiếng ồn
+                          <span>Kiểm tra Micro & Ngưỡng lọc tiếng ồn</span>
+                          {isMicTesting && micTestRnnoiseActive !== null && (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                micTestRnnoiseActive
+                                  ? "bg-[#23a55a]/20 text-[#23a55a]"
+                                  : "bg-amber-500/20 text-amber-300"
+                              }`}
+                            >
+                              {micTestRnnoiseActive
+                                ? "AI RNNoise"
+                                : "Bộ lọc chuẩn"}
+                            </span>
+                          )}
                         </div>
                         <p className="mt-0.5 text-[11px] text-[#949ba4]">
-                          Lọc ồn, khử vọng, cân bằng âm lượng và lọc tiếng quạt 85Hz luôn tự động chạy ngầm.
+                          Tự động chạy AI RNNoise khử phím cơ, khử nhiễu điện 50Hz/100Hz, lọc quạt 100Hz, Smart Noise Gate và chống vỡ tiếng.
                         </p>
                       </div>
 

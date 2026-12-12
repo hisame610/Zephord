@@ -571,6 +571,7 @@ export function ChannelSidebar({
                           {mergedMembers.map((member) => (
                             <div
                               key={member.userId}
+                              data-zephord-contextmenu="true"
                               onContextMenu={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
