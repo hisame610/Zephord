@@ -1,7 +1,7 @@
 param(
   [Parameter(Mandatory = $true)]
   [string]$Version,
-  [string]$Notes = "Cập nhật cải thiện hiệu năng và sửa lỗi.",
+  [string]$Notes = "Cap nhat cai thien hieu nang va sua loi.",
   [switch]$SkipUpload
 )
 
@@ -24,7 +24,7 @@ function Invoke-NativeExitCode {
 # Normalize leading "v" if user passes v0.1.1
 $Version = $Version.Trim().TrimStart("v", "V")
 if ($Version -notmatch '^\d+\.\d+\.\d+([\-+][0-9A-Za-z\.-]+)?$') {
-  throw "Phiên bản không hợp lệ ('$Version'). Hãy dùng định dạng SemVer, ví dụ: 0.1.1"
+  throw "Phien ban khong hop le ('$Version'). Hay dung dinh dang SemVer, vi du: 0.1.1"
 }
 $Tag = "v$Version"
 
@@ -37,7 +37,7 @@ $ReleaseOutDir = Join-Path $DesktopDir "release-out"
 
 $KeyPath = Join-Path $env:USERPROFILE ".tauri\zephord.key"
 if (-not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) {
-  Write-Error "Không tìm thấy file khóa ký Tauri tại: $KeyPath`nHãy tạo khóa ký bằng lệnh: npx tauri signer generate -w `"$KeyPath`""
+  Write-Error "Khong tim thay file khoa ky Tauri tai: $KeyPath`nHay tao khoa ky bang lenh: npx tauri signer generate -w `"$KeyPath`""
   exit 1
 }
 
@@ -54,13 +54,13 @@ if ($UpdaterEndpoint -and ($UpdaterEndpoint -match 'https://github\.com/([^/]+/[
   $ReleaseRepo = $Matches[1]
 }
 
-Write-Host "[1/6] Cập nhật phiên bản $Version vào tauri.conf.json, package.json và Cargo.toml..." -ForegroundColor Cyan
+Write-Host "[1/6] Cap nhat phien ban $Version vao tauri.conf.json, package.json va Cargo.toml..." -ForegroundColor Cyan
 
 # Update package.json ("version": "...")
 $pkgText = [System.IO.File]::ReadAllText($PackageJsonPath, $Utf8NoBom)
 $pkgRegex = [regex]'(?m)^(\s*"version"\s*:\s*")([^"]+)(")'
 if (-not $pkgRegex.IsMatch($pkgText)) {
-  throw "Không tìm thấy trường version trong $PackageJsonPath"
+  throw "Khong tim thay truong version trong $PackageJsonPath"
 }
 $pkgText = $pkgRegex.Replace($pkgText, "`${1}$Version`${3}", 1)
 [System.IO.File]::WriteAllText($PackageJsonPath, $pkgText, $Utf8NoBom)
@@ -69,7 +69,7 @@ $pkgText = $pkgRegex.Replace($pkgText, "`${1}$Version`${3}", 1)
 $confText = [System.IO.File]::ReadAllText($TauriConfPath, $Utf8NoBom)
 $confRegex = [regex]'(?m)^(\s*"version"\s*:\s*")([^"]+)(")'
 if (-not $confRegex.IsMatch($confText)) {
-  throw "Không tìm thấy trường version trong $TauriConfPath"
+  throw "Khong tim thay truong version trong $TauriConfPath"
 }
 $confText = $confRegex.Replace($confText, "`${1}$Version`${3}", 1)
 [System.IO.File]::WriteAllText($TauriConfPath, $confText, $Utf8NoBom)
@@ -78,30 +78,30 @@ $confText = $confRegex.Replace($confText, "`${1}$Version`${3}", 1)
 $cargoText = [System.IO.File]::ReadAllText($CargoTomlPath, $Utf8NoBom)
 $cargoRegex = [regex]'(?m)^(version\s*=\s*")([^"]+)(")'
 if (-not $cargoRegex.IsMatch($cargoText)) {
-  throw "Không tìm thấy trường version trong $CargoTomlPath"
+  throw "Khong tim thay truong version trong $CargoTomlPath"
 }
 $cargoText = $cargoRegex.Replace($cargoText, "`${1}$Version`${3}", 1)
 [System.IO.File]::WriteAllText($CargoTomlPath, $cargoText, $Utf8NoBom)
 
-Write-Host "[2/6] Dọn thư mục NSIS cũ..." -ForegroundColor Cyan
+Write-Host "[2/6] Don thu muc NSIS cu..." -ForegroundColor Cyan
 if (Test-Path -LiteralPath $NsisDir) {
   Remove-Item -LiteralPath $NsisDir -Recurse -Force
 }
 
-Write-Host "[3/6] Đóng gói Zephord Desktop (npm run tauri build)..." -ForegroundColor Cyan
+Write-Host "[3/6] Dong goi Zephord Desktop (npm run tauri build)..." -ForegroundColor Cyan
 Push-Location $DesktopDir
 try {
   npm.cmd run tauri build
   if ($LASTEXITCODE -ne 0) {
-    throw "Lệnh 'npm run tauri build' thất bại với mã thoát $LASTEXITCODE."
+    throw "Lenh 'npm run tauri build' that bai voi ma thoat $LASTEXITCODE."
   }
 } finally {
   Pop-Location
 }
 
-Write-Host "[4/6] Kiểm tra file cài đặt (*-setup.exe) và chữ ký (.sig)..." -ForegroundColor Cyan
+Write-Host "[4/6] Kiem tra file cai dat (*-setup.exe) va chu ky (.sig)..." -ForegroundColor Cyan
 if (-not (Test-Path -LiteralPath $NsisDir)) {
-  throw "Không tìm thấy thư mục output NSIS: $NsisDir"
+  throw "Khong tim thay thu muc output NSIS: $NsisDir"
 }
 
 $ExeFile = Get-ChildItem -LiteralPath $NsisDir -Filter "*-setup.exe" -File |
@@ -109,20 +109,20 @@ $ExeFile = Get-ChildItem -LiteralPath $NsisDir -Filter "*-setup.exe" -File |
   Select-Object -First 1
 
 if (-not $ExeFile) {
-  throw "Không tìm thấy file *-setup.exe trong $NsisDir"
+  throw "Khong tim thay file *-setup.exe trong $NsisDir"
 }
 
 $SigPath = "$($ExeFile.FullName).sig"
 if (-not (Test-Path -LiteralPath $SigPath -PathType Leaf)) {
-  throw "Không tìm thấy file chữ ký $SigPath. Kiểm tra lại bundle.createUpdaterArtifacts và TAURI_SIGNING_PRIVATE_KEY."
+  throw "Khong tim thay file chu ky $SigPath. Kiem tra lai bundle.createUpdaterArtifacts va TAURI_SIGNING_PRIVATE_KEY."
 }
 
 $Signature = ([System.IO.File]::ReadAllText($SigPath, $Utf8NoBom)).Trim()
 if ([string]::IsNullOrWhiteSpace($Signature)) {
-  throw "File chữ ký $SigPath bị rỗng."
+  throw "File chu ky $SigPath bi rong."
 }
 
-Write-Host "[5/6] Tạo latest.json (UTF-8 không BOM) và gom file ra desktop/release-out/..." -ForegroundColor Cyan
+Write-Host "[5/6] Tao latest.json (UTF-8 khong BOM) va gom file ra desktop/release-out/..." -ForegroundColor Cyan
 if (Test-Path -LiteralPath $ReleaseOutDir) {
   Remove-Item -LiteralPath $ReleaseOutDir -Recurse -Force
 }
@@ -151,55 +151,55 @@ $LatestJsonOutPath = Join-Path $ReleaseOutDir "latest.json"
 [System.IO.File]::WriteAllText($LatestJsonOutPath, $LatestJsonText, $Utf8NoBom)
 
 if ($SkipUpload) {
-  Write-Host "[6/6] Hoàn tất xuất bản cục bộ (bỏ qua upload do có cờ -SkipUpload)!" -ForegroundColor Green
+  Write-Host "[6/6] Hoan tat xuat ban cuc bo (bo qua upload do co co -SkipUpload)!" -ForegroundColor Green
   Write-Host ""
   Write-Host "============================================================" -ForegroundColor DarkGray
-  Write-Host "  Phiên bản      : $Tag" -ForegroundColor White
-  Write-Host "  Repo đích      : $ReleaseRepo" -ForegroundColor White
-  Write-Host "  Thư mục output : $ReleaseOutDir" -ForegroundColor White
-  Write-Host "  Upload 2 file lên GitHub Release tag ${Tag}:" -ForegroundColor Cyan
+  Write-Host "  Phien ban        : $Tag" -ForegroundColor White
+  Write-Host "  Repo dich        : $ReleaseRepo" -ForegroundColor White
+  Write-Host "  Thu muc output   : $ReleaseOutDir" -ForegroundColor White
+  Write-Host "  Upload 2 file len GitHub Release tag ${Tag}:" -ForegroundColor Cyan
   Write-Host "    1) $($ExeFile.Name)"
   Write-Host "    2) latest.json"
-  Write-Host "  URL kiểm tra cập nhật: https://github.com/$ReleaseRepo/releases/latest/download/latest.json" -ForegroundColor DarkGray
+  Write-Host "  URL kiem tra cap nhat: https://github.com/$ReleaseRepo/releases/latest/download/latest.json" -ForegroundColor DarkGray
   Write-Host "============================================================" -ForegroundColor DarkGray
 
   Start-Process explorer.exe -ArgumentList $ReleaseOutDir
   exit 0
 }
 
-Write-Host "[6/6] Đang đẩy bản phát hành $Tag lên GitHub Releases ($ReleaseRepo)..." -ForegroundColor Cyan
+Write-Host "[6/6] Dang day ban phat hanh $Tag len GitHub Releases ($ReleaseRepo)..." -ForegroundColor Cyan
 
 $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
 if (-not $ghCmd) {
-  Write-Host "Không tìm thấy GitHub CLI ('gh'). Hãy cài đặt bằng lệnh:" -ForegroundColor Yellow
+  Write-Host "Khong tim thay GitHub CLI ('gh'). Hay cai dat bang lenh:" -ForegroundColor Yellow
   Write-Host "  winget install --id GitHub.cli" -ForegroundColor White
-  Write-Host "Sau đó chạy 'gh auth login' hoặc dùng cờ '-SkipUpload' để chỉ build cục bộ." -ForegroundColor Yellow
+  Write-Host "Sau do chay 'gh auth login' hoac dung co '-SkipUpload' de chi build cuc bo." -ForegroundColor Yellow
   exit 1
 }
 
 $authExit = Invoke-NativeExitCode { gh auth status }
 if ($authExit -ne 0) {
-  Write-Host "GitHub CLI chưa đăng nhập. Vui lòng chạy lệnh sau trước khi xuất bản:" -ForegroundColor Yellow
+  Write-Host "GitHub CLI chua dang nhap. Vui long chay lenh sau truoc khi xuat ban:" -ForegroundColor Yellow
   Write-Host "  gh auth login" -ForegroundColor White
   exit 1
 }
 
 $viewExit = Invoke-NativeExitCode { gh release view $Tag --repo $ReleaseRepo }
 if ($viewExit -eq 0) {
-  Write-Host "  -> Release $Tag đã tồn tại trên $ReleaseRepo. Đang ghi đè file và cập nhật ghi chú..." -ForegroundColor Yellow
+  Write-Host "  -> Release $Tag da ton tai tren $ReleaseRepo. Dang ghi de file va cap nhat ghi chu..." -ForegroundColor Yellow
   gh release upload $Tag $ExeDestPath $LatestJsonOutPath --repo $ReleaseRepo --clobber
   if ($LASTEXITCODE -ne 0) {
-    throw "gh release upload thất bại với mã thoát $LASTEXITCODE."
+    throw "gh release upload that bai voi ma thoat $LASTEXITCODE."
   }
   gh release edit $Tag --repo $ReleaseRepo --notes $Notes --latest
   if ($LASTEXITCODE -ne 0) {
-    throw "gh release edit thất bại với mã thoát $LASTEXITCODE."
+    throw "gh release edit that bai voi ma thoat $LASTEXITCODE."
   }
 } else {
-  Write-Host "  -> Đang tạo Release mới $Tag trên $ReleaseRepo..." -ForegroundColor Cyan
+  Write-Host "  -> Dang tao Release moi $Tag tren $ReleaseRepo..." -ForegroundColor Cyan
   gh release create $Tag $ExeDestPath $LatestJsonOutPath --repo $ReleaseRepo --title "Zephord $Tag" --notes $Notes --latest
   if ($LASTEXITCODE -ne 0) {
-    throw "gh release create thất bại với mã thoát $LASTEXITCODE."
+    throw "gh release create that bai voi ma thoat $LASTEXITCODE."
   }
 }
 
@@ -207,6 +207,6 @@ $ReleasePageUrl = "https://github.com/$ReleaseRepo/releases/tag/$Tag"
 $LatestEndpointUrl = "https://github.com/$ReleaseRepo/releases/latest/download/latest.json"
 
 Write-Host ""
-Write-Host "Xuất bản Zephord $Tag lên GitHub Releases thành công!" -ForegroundColor Green
+Write-Host "Xuat ban Zephord $Tag len GitHub Releases thanh cong!" -ForegroundColor Green
 Write-Host "  Trang Release : $ReleasePageUrl" -ForegroundColor Cyan
 Write-Host "  Updater JSON  : $LatestEndpointUrl" -ForegroundColor DarkGray
