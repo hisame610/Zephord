@@ -241,7 +241,7 @@ export function ServerSidebar({
           <button
             type="button"
             title="Cài đặt tài khoản"
-            onClick={() => onOpenUserSettings("profile")}
+            onClick={() => onOpenUserSettings("account")}
             className="mt-1 rounded-full p-0.5 ring-2 ring-[#b545f0]/30 transition hover:ring-[#e879f9]"
           >
             <Avatar

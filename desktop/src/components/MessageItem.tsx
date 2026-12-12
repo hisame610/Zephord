@@ -68,7 +68,7 @@ export const MessageItem = memo(function MessageItem({
   const deleteMessage = useChatStore((s) => s.deleteMessage);
   const toggleReaction = useChatStore((s) => s.toggleReaction);
   const togglePinMessage = useChatStore((s) => s.togglePinMessage);
-  const openMemberMenu = useChatStore((s) => s.openMemberMenu);
+  const openProfilePopout = useChatStore((s) => s.openProfilePopout);
   const retryMessage = useChatStore((s) => s.retryMessage);
   const dismissFailedMessage = useChatStore((s) => s.dismissFailedMessage);
 
@@ -148,7 +148,12 @@ export const MessageItem = memo(function MessageItem({
           ) : (
             <button
               type="button"
-              onClick={() => openMemberMenu(msg.author_id)}
+              onClick={(e) =>
+                openProfilePopout(
+                  msg.author_id,
+                  e.currentTarget.getBoundingClientRect(),
+                )
+              }
               className="mt-0.5 shrink-0 cursor-pointer rounded-full focus:outline-none"
             >
               <Avatar name={authorName} avatarUrl={authorAvatarUrl} size="md" />
@@ -263,7 +268,12 @@ export const MessageItem = memo(function MessageItem({
               )}
               <button
                 type="button"
-                onClick={() => openMemberMenu(msg.author_id)}
+                onClick={(e) =>
+                  openProfilePopout(
+                    msg.author_id,
+                    e.currentTarget.getBoundingClientRect(),
+                  )
+                }
                 className="cursor-pointer text-xs font-semibold hover:underline"
                 style={{ color: authorRoleColor }}
               >
@@ -480,7 +490,12 @@ export const MessageItem = memo(function MessageItem({
           ) : (
             <button
               type="button"
-              onClick={() => openMemberMenu(msg.author_id)}
+              onClick={(e) =>
+                openProfilePopout(
+                  msg.author_id,
+                  e.currentTarget.getBoundingClientRect(),
+                )
+              }
               className="mt-0.5 shrink-0 cursor-pointer rounded-full focus:outline-none"
             >
               <Avatar name={authorName} avatarUrl={authorAvatarUrl} size="md" />

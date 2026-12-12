@@ -28,6 +28,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/servers/{id}/sounds", post(sounds::create_sound))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024));
 
+    let banner_upload_route = Router::new()
+        .route("/api/v1/users/me/banner", post(users::upload_banner))
+        .layer(DefaultBodyLimit::max(6 * 1024 * 1024));
+
     Router::new()
         .route("/health", get(health::health_check))
         .route("/ws", get(ws::handler::ws_handler))
@@ -52,6 +56,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/qr/approve/{ticket}", post(qr_auth::approve_qr))
         .route("/api/v1/auth/qr/cancel/{ticket}", post(qr_auth::cancel_qr))
         .route("/api/v1/users/me", patch(users::update_me))
+        .route(
+            "/api/v1/users/me/change-password",
+            post(users::change_password),
+        )
+        .route("/api/v1/users/me/username", patch(users::change_username))
+        .route("/api/v1/users/me/delete", post(users::delete_account))
+        .route("/api/v1/users/{user_id}/profile", get(users::get_user_profile))
         .route(
             "/api/v1/servers",
             post(servers::create_server).get(servers::list_servers),
@@ -142,5 +153,6 @@ pub fn router() -> Router<AppState> {
             delete(sounds::delete_sound),
         )
         .merge(sound_upload_route)
+        .merge(banner_upload_route)
         .merge(upload_route)
 }

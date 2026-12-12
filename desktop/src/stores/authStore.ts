@@ -4,8 +4,8 @@ import { formatVietnameseError } from "../lib/errorMessages";
 import type {
   AuthResponse,
   OtpActionResponse,
+  UpdateProfilePayload,
   User,
-  UserStatus,
 } from "../types/api";
 import { useChatStore } from "./chatStore";
 import { useVoiceStore } from "./voiceStore";
@@ -39,11 +39,20 @@ interface AuthState {
   resendRegisterOtp: (email: string) => Promise<OtpActionResponse | null>;
   completeAuth: (res: AuthResponse) => void;
   logout: () => Promise<void>;
-  updateProfile: (payload: {
-    display_name?: string | null;
-    avatar_url?: string | null;
-    status?: UserStatus;
+  updateProfile: (payload: UpdateProfilePayload) => Promise<User>;
+  uploadBanner: (file: File) => Promise<User>;
+  changePassword: (payload: {
+    current_password: string;
+    new_password: string;
+  }) => Promise<string>;
+  changeUsername: (payload: {
+    new_username: string;
+    current_password: string;
   }) => Promise<User>;
+  deleteAccount: (payload: {
+    current_password: string;
+    confirm_username: string;
+  }) => Promise<void>;
   clearError: () => void;
 }
 
@@ -208,14 +217,47 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         : prevUser.display_name;
     const nextAvatarUrl =
       payload.avatar_url !== undefined ? payload.avatar_url : prevUser.avatar_url;
+    const nextBannerUrl =
+      payload.banner_url !== undefined ? payload.banner_url : prevUser.banner_url;
+    const nextBannerColor =
+      payload.banner_color !== undefined
+        ? payload.banner_color
+        : prevUser.banner_color;
+    const nextBio = payload.bio !== undefined ? payload.bio : prevUser.bio;
+    const nextPronouns =
+      payload.pronouns !== undefined ? payload.pronouns : prevUser.pronouns;
     const nextStatus =
       payload.status !== undefined ? payload.status : prevUser.status;
+    const nextCustomStatusText =
+      payload.custom_status_text !== undefined
+        ? payload.custom_status_text
+        : prevUser.custom_status_text;
+    const nextCustomStatusEmoji =
+      payload.custom_status_emoji !== undefined
+        ? payload.custom_status_emoji
+        : prevUser.custom_status_emoji;
+    const nextCustomStatusExpiresAt =
+      payload.custom_status_expires_at !== undefined
+        ? payload.custom_status_expires_at
+        : prevUser.custom_status_expires_at;
+    const nextProfileAccentColor =
+      payload.profile_accent_color !== undefined
+        ? payload.profile_accent_color
+        : prevUser.profile_accent_color;
 
     const optimisticUser: User = {
       ...prevUser,
       display_name: nextDisplayName,
       avatar_url: nextAvatarUrl,
+      banner_url: nextBannerUrl,
+      banner_color: nextBannerColor,
+      bio: nextBio,
+      pronouns: nextPronouns,
       status: nextStatus,
+      custom_status_text: nextCustomStatusText,
+      custom_status_emoji: nextCustomStatusEmoji,
+      custom_status_expires_at: nextCustomStatusExpiresAt,
+      profile_accent_color: nextProfileAccentColor,
     };
 
     const prevChatState = useChatStore.getState();
@@ -234,7 +276,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
               ...m,
               display_name: nextDisplayName,
               avatar_url: nextAvatarUrl,
+              banner_url: nextBannerUrl,
+              banner_color: nextBannerColor,
+              bio: nextBio,
+              pronouns: nextPronouns,
               status: nextStatus,
+              custom_status_text: nextCustomStatusText,
+              custom_status_emoji: nextCustomStatusEmoji,
+              custom_status_expires_at: nextCustomStatusExpiresAt,
+              profile_accent_color: nextProfileAccentColor,
             }
           : m,
       );
@@ -283,6 +333,62 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       throw err;
     }
+  },
+
+  uploadBanner: async (file) => {
+    const token = get().token;
+    if (!token) {
+      throw new Error("Chưa đăng nhập");
+    }
+    const updatedUser = await api.uploadBanner(token, file);
+    set({ user: updatedUser });
+    useChatStore.setState((state) => {
+      const nextMembersByServer: typeof state.membersByServer = {};
+      for (const [sid, list] of Object.entries(state.membersByServer)) {
+        nextMembersByServer[sid] = list.map((m) =>
+          m.user_id === updatedUser.id
+            ? { ...m, banner_url: updatedUser.banner_url }
+            : m,
+        );
+      }
+      return { membersByServer: nextMembersByServer };
+    });
+    return updatedUser;
+  },
+
+  changePassword: async (payload) => {
+    const token = get().token;
+    if (!token) {
+      throw new Error("Chưa đăng nhập");
+    }
+    const res = await api.changePassword(token, payload);
+    return res.message;
+  },
+
+  changeUsername: async (payload) => {
+    const token = get().token;
+    if (!token) {
+      throw new Error("Chưa đăng nhập");
+    }
+    const res = await api.changeUsername(token, payload);
+    localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
+    set({ token: res.token, user: res.user });
+    useChatStore.getState().setCurrentSession(res.token, {
+      id: res.user.id,
+      username: res.user.username,
+      display_name: res.user.display_name,
+      avatar_url: res.user.avatar_url,
+    });
+    return res.user;
+  },
+
+  deleteAccount: async (payload) => {
+    const token = get().token;
+    if (!token) {
+      throw new Error("Chưa đăng nhập");
+    }
+    await api.deleteAccount(token, payload);
+    await get().logout();
   },
 
   clearError: () => set({ error: null }),

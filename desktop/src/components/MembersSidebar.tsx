@@ -5,6 +5,7 @@ import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import type { Role, ServerMember } from "../types/api";
 import { Avatar } from "./Avatar";
+import { getEffectiveCustomStatus } from "./UserProfileCard";
 
 const EMPTY_MEMBERS: ServerMember[] = [];
 const EMPTY_ROLES: Role[] = [];
@@ -30,7 +31,7 @@ interface MemberRowProps {
   isSelf: boolean;
   isOwner: boolean;
   rolesMap: Map<string, Role>;
-  onSelect: (userId: string) => void;
+  onSelect: (userId: string, anchorRect: DOMRect) => void;
 }
 
 const MemberRow = memo(function MemberRow({
@@ -43,6 +44,11 @@ const MemberRow = memo(function MemberRow({
   const displayName = getMemberDisplayName(member);
   const timedOut = isTimedOut(member.timeout_until);
   const isOffline = member.status === "offline";
+  const customStatus = getEffectiveCustomStatus(
+    member.custom_status_text,
+    member.custom_status_emoji,
+    member.custom_status_expires_at,
+  );
   const memberRoleNames = useMemo(
     () =>
       (member.role_ids ?? [])
@@ -56,7 +62,7 @@ const MemberRow = memo(function MemberRow({
   return (
     <button
       type="button"
-      onClick={() => onSelect(member.user_id)}
+      onClick={(e) => onSelect(member.user_id, e.currentTarget.getBoundingClientRect())}
       className={`group flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition hover:bg-[#251C38] ${
         isOffline ? "opacity-55 hover:opacity-90" : ""
       }`}
@@ -89,11 +95,25 @@ const MemberRow = memo(function MemberRow({
           )}
         </div>
 
-        {memberRoleNames.length > 0 && (
+        {customStatus ? (
+          <div
+            title={[customStatus.emoji, customStatus.text]
+              .filter(Boolean)
+              .join(" ")}
+            className="flex items-center gap-1 truncate text-[10px] text-[#c4b5fd]"
+          >
+            {customStatus.emoji && (
+              <span className="shrink-0">{customStatus.emoji}</span>
+            )}
+            {customStatus.text && (
+              <span className="truncate">{customStatus.text}</span>
+            )}
+          </div>
+        ) : memberRoleNames.length > 0 ? (
           <div className="truncate text-[10px] text-[#9A8EC2]">
             {memberRoleNames.slice(0, 2).join(" • ")}
           </div>
-        )}
+        ) : null}
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
@@ -131,7 +151,7 @@ export const MembersSidebar = memo(function MembersSidebar({
     (s) => s.rolesByServer[serverId] ?? EMPTY_ROLES,
   );
   const loadServerRoles = useChatStore((s) => s.loadServerRoles);
-  const openMemberMenu = useChatStore((s) => s.openMemberMenu);
+  const openProfilePopout = useChatStore((s) => s.openProfilePopout);
 
   useEffect(() => {
     if (!token || !serverId || hasLoadedRoles) return;
@@ -246,7 +266,7 @@ export const MembersSidebar = memo(function MembersSidebar({
                 isSelf={currentUser?.id === member.user_id}
                 isOwner={member.user_id === ownerId}
                 rolesMap={rolesMap}
-                onSelect={openMemberMenu}
+                onSelect={openProfilePopout}
               />
             ))}
           </div>

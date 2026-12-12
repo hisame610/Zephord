@@ -13,6 +13,7 @@ use crate::{
     models::{
         role::{ChannelPermissionOverwrite, Role},
         server::ServerMemberResponse,
+        user::resolve_effective_custom_status,
     },
     permissions::{
         has_permission, highest_role_color, load_channel_perm_context, load_member_perm_context,
@@ -29,8 +30,17 @@ struct TargetMemberProfileRow {
     username: String,
     display_name: Option<String>,
     avatar_url: Option<String>,
+    banner_url: Option<String>,
+    banner_color: String,
+    bio: String,
+    pronouns: String,
     role: String,
     status: String,
+    custom_status_text: String,
+    custom_status_emoji: String,
+    custom_status_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    profile_accent_color: String,
+    created_at: chrono::DateTime<chrono::Utc>,
     timeout_until: Option<chrono::DateTime<chrono::Utc>>,
     server_muted: bool,
     server_deafened: bool,
@@ -552,8 +562,17 @@ pub async fn set_member_roles(
             u.username,
             u.display_name,
             u.avatar_url,
+            u.banner_url,
+            u.banner_color,
+            u.bio,
+            u.pronouns,
             sm.role,
             u.status,
+            u.custom_status_text,
+            u.custom_status_emoji,
+            u.custom_status_expires_at,
+            u.profile_accent_color,
+            u.created_at,
             sm.timeout_until,
             sm.server_muted,
             sm.server_deafened
@@ -577,13 +596,29 @@ pub async fn set_member_roles(
         "offline".to_string()
     };
 
+    let (custom_status_text, custom_status_emoji, custom_status_expires_at) =
+        resolve_effective_custom_status(
+            row.custom_status_text,
+            row.custom_status_emoji,
+            row.custom_status_expires_at,
+        );
+
     let member = ServerMemberResponse {
         user_id: row.user_id,
         username: row.username,
         display_name: row.display_name,
         avatar_url: row.avatar_url,
+        banner_url: row.banner_url,
+        banner_color: row.banner_color,
+        bio: row.bio,
+        pronouns: row.pronouns,
         role: row.role,
         status,
+        custom_status_text,
+        custom_status_emoji,
+        custom_status_expires_at,
+        profile_accent_color: row.profile_accent_color,
+        created_at: row.created_at,
         role_ids: unique_role_ids,
         role_color,
         timeout_until: row.timeout_until,

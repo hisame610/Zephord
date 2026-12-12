@@ -37,6 +37,15 @@ export interface TypingUser {
   expiresAt: number;
 }
 
+export interface ProfilePopoutAnchor {
+  top: number;
+  left: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
 export interface ChatSessionUser {
   id: string;
   username: string;
@@ -60,6 +69,10 @@ interface ChatState {
     triggeredByName: string;
   } | null;
   inspectedMemberUserId: string | null;
+  profilePopout: {
+    userId: string;
+    anchorRect: ProfilePopoutAnchor;
+  } | null;
   moderationNotice: string | null;
   pendingVoiceModeration: {
     server_id: string;
@@ -92,6 +105,8 @@ interface ChatState {
   clearWsError: () => void;
   openMemberMenu: (userId: string) => void;
   closeMemberMenu: () => void;
+  openProfilePopout: (userId: string, anchorRect: ProfilePopoutAnchor) => void;
+  closeProfilePopout: () => void;
   clearModerationNotice: () => void;
   consumePendingVoiceModeration: () => void;
 
@@ -380,6 +395,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   soundsByServer: {},
   activeSoundToast: null,
   inspectedMemberUserId: null,
+  profilePopout: null,
   moderationNotice: null,
   pendingVoiceModeration: null,
   activeServerId: null,
@@ -450,6 +466,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       soundsByServer: {},
       activeSoundToast: null,
       inspectedMemberUserId: null,
+      profilePopout: null,
       moderationNotice: null,
       pendingVoiceModeration: null,
       activeServerId: null,
@@ -470,8 +487,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   clearWsError: () => set({ wsError: null }),
-  openMemberMenu: (userId) => set({ inspectedMemberUserId: userId }),
+  openMemberMenu: (userId) =>
+    set({ inspectedMemberUserId: userId, profilePopout: null }),
   closeMemberMenu: () => set({ inspectedMemberUserId: null }),
+  openProfilePopout: (userId, anchorRect) =>
+    set({
+      profilePopout: {
+        userId,
+        anchorRect: {
+          top: anchorRect.top,
+          left: anchorRect.left,
+          right: anchorRect.right,
+          bottom: anchorRect.bottom,
+          width: anchorRect.width,
+          height: anchorRect.height,
+        },
+      },
+    }),
+  closeProfilePopout: () => set({ profilePopout: null }),
   clearModerationNotice: () => set({ moderationNotice: null }),
   consumePendingVoiceModeration: () => set({ pendingVoiceModeration: null }),
   pruneInactiveChannelCaches: () =>
@@ -2557,9 +2590,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
               listChanged = true;
               return {
                 ...m,
+                ...(event.username !== undefined
+                  ? { username: event.username }
+                  : {}),
                 display_name: event.display_name,
                 avatar_url: event.avatar_url,
+                ...(event.banner_url !== undefined
+                  ? { banner_url: event.banner_url }
+                  : {}),
+                ...(event.banner_color !== undefined
+                  ? { banner_color: event.banner_color }
+                  : {}),
+                ...(event.bio !== undefined ? { bio: event.bio } : {}),
+                ...(event.pronouns !== undefined
+                  ? { pronouns: event.pronouns }
+                  : {}),
                 status: event.status,
+                ...(event.custom_status_text !== undefined
+                  ? { custom_status_text: event.custom_status_text }
+                  : {}),
+                ...(event.custom_status_emoji !== undefined
+                  ? { custom_status_emoji: event.custom_status_emoji }
+                  : {}),
+                ...(event.custom_status_expires_at !== undefined
+                  ? { custom_status_expires_at: event.custom_status_expires_at }
+                  : {}),
+                ...(event.profile_accent_color !== undefined
+                  ? { profile_accent_color: event.profile_accent_color }
+                  : {}),
               };
             });
             if (listChanged) {
@@ -2581,6 +2639,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
               listChanged = true;
               return {
                 ...v,
+                ...(event.username !== undefined
+                  ? { username: event.username }
+                  : {}),
                 display_name: event.display_name,
                 avatar_url: event.avatar_url,
               };
@@ -2595,7 +2656,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
           const patchProfile = (msg: Message): Message | null => {
             if (msg.author_id !== event.user_id) return null;
+            const nextUsername = event.username ?? msg.author.username;
             if (
+              msg.author.username === nextUsername &&
               msg.author.display_name === event.display_name &&
               msg.author.avatar_url === event.avatar_url
             ) {
@@ -2605,6 +2668,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               ...msg,
               author: {
                 ...msg.author,
+                username: nextUsername,
                 display_name: event.display_name,
                 avatar_url: event.avatar_url,
               },
@@ -2626,6 +2690,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             state.currentUser && state.currentUser.id === event.user_id
               ? {
                   ...state.currentUser,
+                  username: event.username ?? state.currentUser.username,
                   display_name: event.display_name,
                   avatar_url: event.avatar_url,
                 }

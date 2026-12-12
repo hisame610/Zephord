@@ -9,6 +9,7 @@ import type {
   Invite,
   Message,
   OtpActionResponse,
+  PublicUserProfile,
   QrInitResponse,
   QrScanResponse,
   QrStatusResponse,
@@ -17,8 +18,8 @@ import type {
   ServerMember,
   ServerSound,
   ServerWithChannels,
+  UpdateProfilePayload,
   User,
-  UserStatus,
   VoiceTokenResponse,
 } from "../types/api";
 
@@ -199,18 +200,74 @@ export const api = {
     );
   },
 
-  updateProfile(
-    token: string,
-    payload: {
-      display_name?: string | null;
-      avatar_url?: string | null;
-      status?: UserStatus;
-    },
-  ): Promise<User> {
+  getUserProfile(token: string, userId: string): Promise<PublicUserProfile> {
+    return request<PublicUserProfile>(
+      `/api/v1/users/${encodeURIComponent(userId)}/profile`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  updateProfile(token: string, payload: UpdateProfilePayload): Promise<User> {
     return request<User>(
       "/api/v1/users/me",
       {
         method: "PATCH",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  uploadBanner(token: string, file: File): Promise<User> {
+    const formData = new FormData();
+    formData.append("file", file);
+    return request<User>(
+      "/api/v1/users/me/banner",
+      {
+        method: "POST",
+        body: formData,
+      },
+      token,
+    );
+  },
+
+  changePassword(
+    token: string,
+    payload: { current_password: string; new_password: string },
+  ): Promise<{ message: string }> {
+    return request<{ message: string }>(
+      "/api/v1/users/me/change-password",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  changeUsername(
+    token: string,
+    payload: { new_username: string; current_password: string },
+  ): Promise<{ user: User; token: string }> {
+    return request<{ user: User; token: string }>(
+      "/api/v1/users/me/username",
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  deleteAccount(
+    token: string,
+    payload: { current_password: string; confirm_username: string },
+  ): Promise<{ message: string }> {
+    return request<{ message: string }>(
+      "/api/v1/users/me/delete",
+      {
+        method: "POST",
         body: JSON.stringify(payload),
       },
       token,

@@ -14,6 +14,7 @@ import { ServerSettingsModal } from "./components/ServerSettingsModal";
 import { ServerSidebar } from "./components/ServerSidebar";
 import { SettingsModal, type UserSettingsTab } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { UserProfilePopout } from "./components/UserProfilePopout";
 import { usePushToTalk } from "./hooks/usePushToTalk";
 import { initAppPowerMonitor } from "./lib/appPower";
 import {
@@ -65,6 +66,7 @@ export function App() {
   const moderationNotice = useChatStore((s) => s.moderationNotice);
   const pendingVoiceModeration = useChatStore((s) => s.pendingVoiceModeration);
   const inspectedMemberUserId = useChatStore((s) => s.inspectedMemberUserId);
+  const profilePopout = useChatStore((s) => s.profilePopout);
   const setCurrentSession = useChatStore((s) => s.setCurrentSession);
   const connectWs = useChatStore((s) => s.connectWs);
   const disconnectWs = useChatStore((s) => s.disconnectWs);
@@ -107,7 +109,7 @@ export function App() {
   const [userSettingsTab, setUserSettingsTab] =
     useState<UserSettingsTab | null>(null);
   const openUserSettings = useCallback(
-    (initialTab: UserSettingsTab = "profile") => {
+    (initialTab: UserSettingsTab = "account") => {
       setUserSettingsTab(initialTab);
     },
     [],
@@ -497,6 +499,13 @@ export function App() {
 
       {inspectedMemberUserId && activeServer && (
         <MemberActionMenu server={activeServer} />
+      )}
+
+      {profilePopout && (
+        <UserProfilePopout
+          server={activeServer}
+          onOpenProfileSettings={() => openUserSettings("profile")}
+        />
       )}
 
       {channelModalKind && activeServer && (

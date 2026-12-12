@@ -177,9 +177,18 @@ pub enum ServerWsEvent {
     },
     UserProfileUpdated {
         user_id: Uuid,
+        username: String,
         display_name: Option<String>,
         avatar_url: Option<String>,
+        banner_url: Option<String>,
+        banner_color: String,
+        bio: String,
+        pronouns: String,
         status: String,
+        custom_status_text: String,
+        custom_status_emoji: String,
+        custom_status_expires_at: Option<DateTime<Utc>>,
+        profile_accent_color: String,
     },
     SoundboardUpdated {
         server_id: Uuid,

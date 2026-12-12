@@ -299,7 +299,11 @@ pub async fn verify_register_otp(
         r#"
         INSERT INTO users (username, email, password_hash, display_name)
         VALUES ($1, $2, $3, $4)
-        RETURNING id, username, email, password_hash, display_name, avatar_url, status, created_at, updated_at
+        RETURNING
+            id, username, email, password_hash, display_name, avatar_url,
+            banner_url, banner_color, bio, pronouns, status,
+            custom_status_text, custom_status_emoji, custom_status_expires_at,
+            profile_accent_color, created_at, updated_at
         "#,
     )
     .bind(&registration.username)
@@ -409,7 +413,11 @@ pub async fn login(
 
     let user = sqlx::query_as::<_, User>(
         r#"
-        SELECT id, username, email, password_hash, display_name, avatar_url, status, created_at, updated_at
+        SELECT
+            id, username, email, password_hash, display_name, avatar_url,
+            banner_url, banner_color, bio, pronouns, status,
+            custom_status_text, custom_status_emoji, custom_status_expires_at,
+            profile_accent_color, created_at, updated_at
         FROM users
         WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($1)
         "#,
@@ -448,7 +456,11 @@ pub async fn me(
 ) -> AppResult<Json<MeResponse>> {
     let user = sqlx::query_as::<_, User>(
         r#"
-        SELECT id, username, email, password_hash, display_name, avatar_url, status, created_at, updated_at
+        SELECT
+            id, username, email, password_hash, display_name, avatar_url,
+            banner_url, banner_color, bio, pronouns, status,
+            custom_status_text, custom_status_emoji, custom_status_expires_at,
+            profile_accent_color, created_at, updated_at
         FROM users
         WHERE id = $1
         "#,

@@ -207,7 +207,11 @@ pub async fn approve_qr(
 
     let user = sqlx::query_as::<_, User>(
         r#"
-        SELECT id, username, email, password_hash, display_name, avatar_url, status, created_at, updated_at
+        SELECT
+            id, username, email, password_hash, display_name, avatar_url,
+            banner_url, banner_color, bio, pronouns, status,
+            custom_status_text, custom_status_emoji, custom_status_expires_at,
+            profile_accent_color, created_at, updated_at
         FROM users
         WHERE id = $1
         "#,

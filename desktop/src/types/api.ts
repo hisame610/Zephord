@@ -6,10 +6,49 @@ export interface User {
   email: string;
   display_name: string | null;
   avatar_url: string | null;
+  banner_url?: string | null;
+  banner_color?: string;
+  bio?: string;
+  pronouns?: string;
   status: UserStatus;
+  custom_status_text?: string;
+  custom_status_emoji?: string;
+  custom_status_expires_at?: string | null;
+  profile_accent_color?: string;
   created_at: string;
   updated_at: string;
   livekit_url?: string;
+}
+
+export interface PublicUserProfile {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  banner_url: string | null;
+  banner_color: string;
+  bio: string;
+  pronouns: string;
+  status: UserStatus;
+  custom_status_text: string;
+  custom_status_emoji: string;
+  custom_status_expires_at: string | null;
+  profile_accent_color: string;
+  created_at: string;
+}
+
+export interface UpdateProfilePayload {
+  display_name?: string | null;
+  avatar_url?: string | null;
+  banner_url?: string | null;
+  banner_color?: string;
+  bio?: string;
+  pronouns?: string;
+  status?: UserStatus;
+  custom_status_text?: string;
+  custom_status_emoji?: string;
+  custom_status_expires_at?: string | null;
+  profile_accent_color?: string;
 }
 
 export interface AuthResponse {
@@ -86,8 +125,17 @@ export interface ServerMember {
   username: string;
   display_name: string | null;
   avatar_url: string | null;
+  banner_url?: string | null;
+  banner_color?: string;
+  bio?: string;
+  pronouns?: string;
   role: string;
   status: string;
+  custom_status_text?: string;
+  custom_status_emoji?: string;
+  custom_status_expires_at?: string | null;
+  profile_accent_color?: string;
+  created_at?: string;
   role_ids: string[];
   role_color: string | null;
   timeout_until: string | null;
@@ -380,9 +428,18 @@ export type ServerWsEvent =
   | {
       type: "user_profile_updated";
       user_id: string;
+      username?: string;
       display_name: string | null;
       avatar_url: string | null;
+      banner_url?: string | null;
+      banner_color?: string;
+      bio?: string;
+      pronouns?: string;
       status: string;
+      custom_status_text?: string;
+      custom_status_emoji?: string;
+      custom_status_expires_at?: string | null;
+      profile_accent_color?: string;
     }
   | {
       type: "soundboard_updated";
