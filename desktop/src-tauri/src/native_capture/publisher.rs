@@ -18,7 +18,6 @@ pub struct NativeShareConfig {
     pub target_height: u32,
     pub target_fps: u32,
     pub max_bitrate_kbps: u32,
-    #[allow(dead_code)]
     pub include_audio: bool,
     pub source_pid: Option<u32>,
 }
@@ -42,6 +41,7 @@ pub struct NativeCaptureSession {
         >,
     >,
     pub stats_task: Option<tauri::async_runtime::JoinHandle<()>>,
+    pub audio_handle: Option<super::audio::NativeAudioCaptureHandle>,
     pub room: Arc<livekit::Room>,
 }
 
@@ -254,7 +254,7 @@ mod win_impl {
                 let session_id = self.session_id;
 
                 tauri::async_runtime::spawn(async move {
-                    {
+                    let audio_handle = {
                         let mut guard = state_arc.lock().await;
                         if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
                             if let Some(mut s) = guard.take() {
@@ -262,8 +262,16 @@ mod win_impl {
                                     handle.abort();
                                 }
                                 let _ = s.capture_control.take();
+                                s.audio_handle.take()
+                            } else {
+                                None
                             }
+                        } else {
+                            None
                         }
+                    };
+                    if let Some(ah) = audio_handle {
+                        ah.stop_and_join().await;
                     }
                     let _ = room.close().await;
                     let _ = app.emit("native-screen-stopped", ());
@@ -380,6 +388,9 @@ mod win_impl {
         session.stop_flag.store(true, Ordering::SeqCst);
         if let Some(stats_task) = session.stats_task.take() {
             stats_task.abort();
+        }
+        if let Some(audio_handle) = session.audio_handle.take() {
+            audio_handle.stop_and_join().await;
         }
         if let Some(control) = session.capture_control.take() {
             let _ = tauri::async_runtime::spawn_blocking(move || control.stop()).await;
@@ -505,6 +516,27 @@ mod win_impl {
             }
         };
 
+        let audio_handle = if config.include_audio {
+            match crate::native_capture::audio::start_native_audio_capture(
+                &room,
+                stop_flag.clone(),
+                &config.source_kind,
+                config.source_pid,
+            )
+            .await
+            {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    eprintln!(
+                        "[Zephord NativeAudio] Bỏ qua âm thanh stream (video vẫn tiếp tục): {err}"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let stats_stop = stop_flag.clone();
         let stats_app = app.clone();
         let stats_counter = frame_counter.clone();
@@ -538,6 +570,7 @@ mod win_impl {
             stop_flag,
             capture_control: Some(capture_control),
             stats_task: Some(stats_task),
+            audio_handle,
             room,
         });
 

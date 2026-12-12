@@ -32,3 +32,4 @@ webview2-com = "0.39"
 windows-core = "0.62"
 livekit = { version = "0.13", features = ["native-tls"] }
 windows-capture = "2.0"
+wasapi = "0.21"
