@@ -124,7 +124,7 @@ export const MessageItem = memo(function MessageItem({
   return (
     <div
       ref={(el) => registerRef(msg.id, el)}
-      className={`group relative flex flex-col px-2 transition-colors ${
+      className={`zp-msg-row group relative flex flex-col px-2 transition-colors ${
         isGroupedWithPrev ? "pt-0.5" : "pt-2.5"
       } ${isGroupedWithNext ? "pb-0.5" : "pb-1"} ${
         msg.optimistic && !msg.sendFailed ? "opacity-[0.92]" : ""

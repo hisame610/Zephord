@@ -16,6 +16,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { isAppBackgroundPaused, subscribeAppPower } from "../lib/appPower";
 import { useSettingsStore } from "../stores/settingsStore";
 import {
   useVoiceStore,
@@ -199,15 +200,48 @@ const VideoTile = memo(function VideoTile({
       }
     };
 
+    const getPollIntervalMs = () => {
+      if (isAppBackgroundPaused()) return 12_000;
+      if (useSettingsStore.getState().gamingMode) return 10_000;
+      return 3_500;
+    };
+
+    let statsTimer: number | null = null;
+    const scheduleNextPoll = () => {
+      if (disposed) return;
+      if (statsTimer !== null) {
+        window.clearTimeout(statsTimer);
+      }
+      statsTimer = window.setTimeout(() => {
+        statsTimer = null;
+        if (disposed) return;
+        if (!isAppBackgroundPaused()) {
+          void pollWebRtcStats();
+        }
+        scheduleNextPoll();
+      }, getPollIntervalMs());
+    };
+
     updateFallbackStats();
-    void pollWebRtcStats();
-    const statsTimer = window.setInterval(() => {
+    if (!isAppBackgroundPaused()) {
       void pollWebRtcStats();
-    }, 2000);
+    }
+    scheduleNextPoll();
+
+    const unsubscribePower = subscribeAppPower((paused) => {
+      if (disposed) return;
+      if (!paused) {
+        void pollWebRtcStats();
+      }
+      scheduleNextPoll();
+    });
 
     return () => {
       disposed = true;
-      window.clearInterval(statsTimer);
+      unsubscribePower();
+      if (statsTimer !== null) {
+        window.clearTimeout(statsTimer);
+      }
     };
   }, [item.track, item.isLocal, isWatching]);
 
@@ -333,7 +367,7 @@ const VideoTile = memo(function VideoTile({
         </div>
       ) : !item.track ? (
         <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-[#B4A7D6]">
-          <MonitorPlay className="h-6 w-6 animate-pulse text-[#D946EF]" />
+          <MonitorPlay className="h-6 w-6 text-[#D946EF]" />
           <span>Đang kết nối luồng hình...</span>
         </div>
       ) : (
@@ -351,7 +385,7 @@ const VideoTile = memo(function VideoTile({
           className={`pointer-events-none absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5 transition-opacity duration-200 ${chromeOpacityClass}`}
         >
           {item.source === "screen_share" ? (
-            <span className="inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold tracking-wide text-white shadow-[0_0_12px_rgba(236,72,153,0.55)]">
+            <span className="inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold tracking-wide text-white">
               <Monitor className="h-2.5 w-2.5" />
               TRỰC TIẾP
             </span>
@@ -373,7 +407,7 @@ const VideoTile = memo(function VideoTile({
       {!minimized && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`absolute right-2.5 bottom-2.5 left-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-purple-500/20 bg-[#140F20]/90 px-3 py-1.5 text-xs shadow-xl transition-opacity duration-200 ${chromeOpacityClass}`}
+          className={`absolute right-2.5 bottom-2.5 left-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-purple-500/25 bg-[rgba(20,14,32,0.92)] px-3 py-1.5 text-xs transition-opacity duration-200 ${chromeOpacityClass}`}
         >
           <span className="truncate font-semibold text-white">
             {item.participantName}
@@ -542,11 +576,15 @@ export function VoiceStage({
     [setSpotlightTrackKey, spotlightTrackKey],
   );
 
+  const handleStopScreenShare = useCallback(() => {
+    void stopScreenShare();
+  }, [stopScreenShare]);
+
   return (
     <section
       className={
         minimized
-          ? "fixed right-4 bottom-4 z-40 flex w-80 flex-col overflow-hidden rounded-2xl border border-purple-500/35 bg-[#120D1B] shadow-[0_12px_36px_rgba(0,0,0,0.65)]"
+          ? "fixed right-4 bottom-4 z-40 flex w-80 flex-col overflow-hidden rounded-2xl border border-purple-500/35 bg-[rgba(20,14,32,0.92)] shadow-lg"
           : `flex min-h-0 flex-1 flex-col bg-[#1a1b1e] ${layoutMode === "side" ? "min-w-0" : ""
           }`
       }
@@ -731,7 +769,7 @@ export function VoiceStage({
                     onToggleSpotlight={handleToggleSpotlight}
                     onSetStreamVolume={setStreamVolume}
                     onToggleLayout={onToggleLayout}
-                    onStopScreenShare={() => void stopScreenShare()}
+                    onStopScreenShare={handleStopScreenShare}
                   />
                 </div>
               );

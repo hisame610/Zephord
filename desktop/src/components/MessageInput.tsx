@@ -30,6 +30,7 @@ import {
 import { api } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { useChatStore, type TypingUser } from "../stores/chatStore";
+import { useSettingsStore } from "../stores/settingsStore";
 import type {
   Attachment,
   ChannelKind,
@@ -96,13 +97,18 @@ function TypingIndicator({
   channelId: string;
   currentUserId: string | null;
 }) {
+  const gamingMode = useSettingsStore((s) => s.gamingMode);
   const typingRaw = useChatStore(
     (s) => s.typingByChannel[channelId] ?? EMPTY_TYPING,
   );
   const typingUsers = useMemo(
-    () => typingRaw.filter((t) => t.userId !== currentUserId),
-    [typingRaw, currentUserId],
+    () => (gamingMode ? EMPTY_TYPING : typingRaw.filter((t) => t.userId !== currentUserId)),
+    [gamingMode, typingRaw, currentUserId],
   );
+
+  if (gamingMode) {
+    return <div className="mb-1 h-4 px-1" />;
+  }
 
   return (
     <div className="mb-1 h-4 px-1 text-xs text-[#b5bac1]">

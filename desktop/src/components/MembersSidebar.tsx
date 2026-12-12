@@ -25,6 +25,98 @@ function getMemberDisplayName(member: ServerMember): string {
   return member.display_name || member.username;
 }
 
+interface MemberRowProps {
+  member: ServerMember;
+  isSelf: boolean;
+  isOwner: boolean;
+  rolesMap: Map<string, Role>;
+  onSelect: (userId: string) => void;
+}
+
+const MemberRow = memo(function MemberRow({
+  member,
+  isSelf,
+  isOwner,
+  rolesMap,
+  onSelect,
+}: MemberRowProps) {
+  const displayName = getMemberDisplayName(member);
+  const timedOut = isTimedOut(member.timeout_until);
+  const isOffline = member.status === "offline";
+  const memberRoleNames = useMemo(
+    () =>
+      (member.role_ids ?? [])
+        .map((rid) => rolesMap.get(rid))
+        .filter((r): r is Role => Boolean(r && !r.is_default))
+        .sort((a, b) => b.position - a.position)
+        .map((r) => r.name),
+    [member.role_ids, rolesMap],
+  );
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(member.user_id)}
+      className={`group flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition hover:bg-[#251C38] ${
+        isOffline ? "opacity-55 hover:opacity-90" : ""
+      }`}
+    >
+      <Avatar
+        name={displayName}
+        avatarUrl={member.avatar_url}
+        size="sm"
+        status={member.status}
+        ringOffsetClass="ring-offset-[#161122]"
+      />
+
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1">
+          <span
+            className="truncate text-sm font-medium group-hover:brightness-110"
+            style={{
+              color: member.role_color || "#E9E3F5",
+            }}
+          >
+            {displayName}
+          </span>
+          {isSelf && (
+            <span className="shrink-0 text-[10px] text-[#9A8EC2]">(bạn)</span>
+          )}
+          {isOwner && (
+            <span title="Chủ máy chủ" className="shrink-0">
+              <Crown className="h-3.5 w-3.5 text-amber-400" />
+            </span>
+          )}
+        </div>
+
+        {memberRoleNames.length > 0 && (
+          <div className="truncate text-[10px] text-[#9A8EC2]">
+            {memberRoleNames.slice(0, 2).join(" • ")}
+          </div>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1">
+        {timedOut && (
+          <span title="Đang bị tạm khóa">
+            <Clock className="h-3.5 w-3.5 text-amber-400" />
+          </span>
+        )}
+        {member.server_muted && (
+          <span title="Bị tắt mic bởi quản trị viên">
+            <MicOff className="h-3.5 w-3.5 text-rose-400" />
+          </span>
+        )}
+        {member.server_deafened && (
+          <span title="Bị tắt tiếng bởi quản trị viên">
+            <HeadphoneOff className="h-3.5 w-3.5 text-rose-400" />
+          </span>
+        )}
+      </div>
+    </button>
+  );
+});
+
 export const MembersSidebar = memo(function MembersSidebar({
   serverId,
   ownerId,
@@ -147,84 +239,16 @@ export const MembersSidebar = memo(function MembersSidebar({
               </span>
             </div>
 
-            {section.members.map((member) => {
-              const displayName = getMemberDisplayName(member);
-              const isSelf = currentUser?.id === member.user_id;
-              const isOwner = member.user_id === ownerId;
-              const timedOut = isTimedOut(member.timeout_until);
-              const isOffline = member.status === "offline";
-              const memberRoleNames = (member.role_ids ?? [])
-                .map((rid) => rolesMap.get(rid))
-                .filter((r): r is Role => Boolean(r && !r.is_default))
-                .sort((a, b) => b.position - a.position)
-                .map((r) => r.name);
-
-              return (
-                <button
-                  key={member.user_id}
-                  type="button"
-                  onClick={() => openMemberMenu(member.user_id)}
-                  className={`group flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition hover:bg-[#251C38] ${
-                    isOffline ? "opacity-55 hover:opacity-90" : ""
-                  }`}
-                >
-                  <Avatar
-                    name={displayName}
-                    avatarUrl={member.avatar_url}
-                    size="sm"
-                    status={member.status}
-                    ringOffsetClass="ring-offset-[#161122]"
-                  />
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1">
-                      <span
-                        className="truncate text-sm font-medium group-hover:brightness-110"
-                        style={{
-                          color: member.role_color || "#E9E3F5",
-                        }}
-                      >
-                        {displayName}
-                      </span>
-                      {isSelf && (
-                        <span className="shrink-0 text-[10px] text-[#9A8EC2]">
-                          (bạn)
-                        </span>
-                      )}
-                      {isOwner && (
-                        <span title="Chủ máy chủ" className="shrink-0">
-                          <Crown className="h-3.5 w-3.5 text-amber-400" />
-                        </span>
-                      )}
-                    </div>
-
-                    {memberRoleNames.length > 0 && (
-                      <div className="truncate text-[10px] text-[#9A8EC2]">
-                        {memberRoleNames.slice(0, 2).join(" • ")}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1">
-                    {timedOut && (
-                      <span title="Đang bị tạm khóa">
-                        <Clock className="h-3.5 w-3.5 text-amber-400" />
-                      </span>
-                    )}
-                    {member.server_muted && (
-                      <span title="Bị tắt mic bởi quản trị viên">
-                        <MicOff className="h-3.5 w-3.5 text-rose-400" />
-                      </span>
-                    )}
-                    {member.server_deafened && (
-                      <span title="Bị tắt tiếng bởi quản trị viên">
-                        <HeadphoneOff className="h-3.5 w-3.5 text-rose-400" />
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
+            {section.members.map((member) => (
+              <MemberRow
+                key={member.user_id}
+                member={member}
+                isSelf={currentUser?.id === member.user_id}
+                isOwner={member.user_id === ownerId}
+                rolesMap={rolesMap}
+                onSelect={openMemberMenu}
+              />
+            ))}
           </div>
         ))}
       </div>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   MessageSquare,
   Monitor,
@@ -30,6 +30,35 @@ import { SoundboardPopover } from "./SoundboardPopover";
 const EMPTY_ROLES: Role[] = [];
 const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 
+const VoicePingBadge = memo(function VoicePingBadge() {
+  const connectionState = useVoiceStore((s) => s.connectionState);
+  const voicePingMs = useVoiceStore((s) => s.voicePingMs);
+  const voiceRegion = useVoiceStore((s) => s.voiceRegion);
+  const voiceTransportType = useVoiceStore((s) => s.voiceTransportType);
+
+  if (connectionState !== "connected" || voicePingMs === null) {
+    return null;
+  }
+
+  const pingColorClass =
+    voicePingMs < 80
+      ? "text-[#23a55a]"
+      : voicePingMs <= 150
+        ? "text-[#f0b232]"
+        : "text-rose-400";
+
+  const pingTooltip = `Độ trễ thoại WebRTC: ${voicePingMs} ms · Máy chủ: ${voiceRegion ?? "Đang xác định"}${voiceTransportType ? ` (${voiceTransportType})` : ""}`;
+
+  return (
+    <span
+      title={pingTooltip}
+      className={`shrink-0 cursor-help font-mono text-[10px] font-bold ${pingColorClass}`}
+    >
+      {voicePingMs} ms
+    </span>
+  );
+});
+
 export function UserPanel() {
   const token = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
@@ -39,9 +68,6 @@ export function UserPanel() {
   const voiceChannelId = useVoiceStore((s) => s.activeChannelId);
   const activeChannelName = useVoiceStore((s) => s.activeChannelName);
   const isPttActive = useVoiceStore((s) => s.isPttActive);
-  const voicePingMs = useVoiceStore((s) => s.voicePingMs);
-  const voiceRegion = useVoiceStore((s) => s.voiceRegion);
-  const voiceTransportType = useVoiceStore((s) => s.voiceTransportType);
   const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
   const isCameraOn = useVoiceStore((s) => s.isCameraOn);
   const showVoiceStage = useVoiceStore((s) => s.showVoiceStage);
@@ -99,20 +125,6 @@ export function UserPanel() {
     isEffectiveOwner ||
     hasPermission(channelPerms, PERM.USE_SOUNDBOARD);
 
-  const pingColorClass =
-    voicePingMs === null
-      ? "text-[#949ba4]"
-      : voicePingMs < 80
-        ? "text-[#23a55a]"
-        : voicePingMs <= 150
-          ? "text-[#f0b232]"
-          : "text-rose-400";
-
-  const pingTooltip =
-    voicePingMs !== null
-      ? `Độ trễ thoại WebRTC: ${voicePingMs} ms · Máy chủ: ${voiceRegion ?? "Đang xác định"}${voiceTransportType ? ` (${voiceTransportType})` : ""}`
-      : `Đang đo độ trễ thoại WebRTC · Máy chủ: ${voiceRegion ?? "Đang xác định"}`;
-
   return (
     <div className="relative border-t border-[#1e1f22] bg-[#232428]">
       {voiceError && (
@@ -143,14 +155,7 @@ export function UserPanel() {
                       : "Đã kết nối"}
                   </span>
                 </span>
-                {connectionState === "connected" && voicePingMs !== null && (
-                  <span
-                    title={pingTooltip}
-                    className={`shrink-0 cursor-help font-mono text-[10px] font-bold ${pingColorClass}`}
-                  >
-                    {voicePingMs} ms
-                  </span>
-                )}
+                <VoicePingBadge />
               </div>
               <div className="truncate text-xs text-[#949ba4]">
                 {activeChannelName}

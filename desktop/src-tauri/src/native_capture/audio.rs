@@ -26,6 +26,8 @@ const FRAME_SAMPLES_10MS: usize = (SAMPLES_PER_CHANNEL_10MS * NUM_CHANNELS) as u
 const BLOCK_ALIGN: usize = (NUM_CHANNELS as usize) * std::mem::size_of::<i16>();
 const BUFFER_DURATION_HNS: i64 = 100_000; // 10 ms
 const EVENT_WAIT_TIMEOUT_MS: u32 = 10;
+const AUDIO_CHANNEL_CAPACITY: usize = 3;
+const RECYCLE_POOL_SIZE: usize = 6;
 
 pub struct NativeAudioCaptureHandle {
     audio_stop: Arc<AtomicBool>,
@@ -141,6 +143,7 @@ fn run_wasapi_capture_thread(
     source_kind: String,
     source_pid: Option<u32>,
     audio_tx: mpsc::Sender<Vec<i16>>,
+    recycle_rx: std::sync::mpsc::Receiver<Vec<i16>>,
     init_tx: oneshot::Sender<Result<String, String>>,
 ) {
     let _com = ComGuard(wasapi::initialize_mta().is_ok());
@@ -159,8 +162,11 @@ fn run_wasapi_capture_thread(
         return;
     }
 
-    let mut raw_buf: Vec<u8> = Vec::with_capacity(FRAME_SAMPLES_10MS * std::mem::size_of::<i16>() * 4);
+    let mut raw_buf: Vec<u8> = vec![0u8; FRAME_SAMPLES_10MS * std::mem::size_of::<i16>() * 4];
     let mut pending: Vec<i16> = Vec::with_capacity(FRAME_SAMPLES_10MS * 8);
+    let mut buffer_pool: Vec<Vec<i16>> = (0..RECYCLE_POOL_SIZE)
+        .map(|_| Vec::with_capacity(FRAME_SAMPLES_10MS))
+        .collect();
 
     'capture: while !stop_flag.load(Ordering::Relaxed) && !audio_stop.load(Ordering::Relaxed) {
         match h_event.wait_for_event(EVENT_WAIT_TIMEOUT_MS) {
@@ -175,7 +181,14 @@ fn run_wasapi_capture_thread(
             break 'capture;
         }
 
-        loop {
+        while let Ok(mut recycled) = recycle_rx.try_recv() {
+            recycled.clear();
+            if buffer_pool.len() < RECYCLE_POOL_SIZE * 2 {
+                buffer_pool.push(recycled);
+            }
+        }
+
+        while !stop_flag.load(Ordering::Relaxed) && !audio_stop.load(Ordering::Relaxed) {
             let next_frames = match capture_client.get_next_packet_size() {
                 Ok(Some(frames)) => frames,
                 Ok(None) => 0,
@@ -224,10 +237,16 @@ fn run_wasapi_capture_thread(
                 pending.resize(pending.len() + zero_samples, 0);
             } else {
                 let bytes_read = (frames_read as usize).saturating_mul(BLOCK_ALIGN);
-                for bytes in raw_buf[..bytes_read].chunks_exact(2) {
-                    pending.push(i16::from_le_bytes([bytes[0], bytes[1]]));
-                }
+                pending.extend(
+                    raw_buf[..bytes_read]
+                        .chunks_exact(2)
+                        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]])),
+                );
             }
+        }
+
+        if stop_flag.load(Ordering::Relaxed) || audio_stop.load(Ordering::Relaxed) {
+            break 'capture;
         }
 
         if pending.len() > FRAME_SAMPLES_10MS * 4 {
@@ -235,16 +254,37 @@ fn run_wasapi_capture_thread(
             pending.drain(..drop_count);
         }
 
-        while pending.len() >= FRAME_SAMPLES_10MS {
-            let chunk: Vec<i16> = pending.drain(..FRAME_SAMPLES_10MS).collect();
+        let mut consumed = 0usize;
+        while pending.len().saturating_sub(consumed) >= FRAME_SAMPLES_10MS {
+            if stop_flag.load(Ordering::Relaxed) || audio_stop.load(Ordering::Relaxed) {
+                break 'capture;
+            }
+            let mut chunk = buffer_pool
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(FRAME_SAMPLES_10MS));
+            chunk.clear();
+            chunk.extend_from_slice(&pending[consumed..consumed + FRAME_SAMPLES_10MS]);
+            consumed += FRAME_SAMPLES_10MS;
+
             match audio_tx.try_send(chunk) {
                 Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    // Drop oldest/excess frame rather than stalling the WASAPI capture thread
+                Err(mpsc::error::TrySendError::Full(mut returned)) => {
+                    returned.clear();
+                    if buffer_pool.len() < RECYCLE_POOL_SIZE * 2 {
+                        buffer_pool.push(returned);
+                    }
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
                     break 'capture;
                 }
+            }
+        }
+
+        if consumed > 0 {
+            if consumed == pending.len() {
+                pending.clear();
+            } else {
+                pending.drain(..consumed);
             }
         }
     }
@@ -260,7 +300,8 @@ pub async fn start_native_audio_capture(
     source_kind: &str,
     source_pid: Option<u32>,
 ) -> Result<NativeAudioCaptureHandle, String> {
-    let (audio_tx, mut audio_rx) = mpsc::channel::<Vec<i16>>(3);
+    let (audio_tx, mut audio_rx) = mpsc::channel::<Vec<i16>>(AUDIO_CHANNEL_CAPACITY);
+    let (recycle_tx, recycle_rx) = std::sync::mpsc::sync_channel::<Vec<i16>>(RECYCLE_POOL_SIZE * 2);
     let (init_tx, init_rx) = oneshot::channel::<Result<String, String>>();
     let audio_stop = Arc::new(AtomicBool::new(false));
 
@@ -277,6 +318,7 @@ pub async fn start_native_audio_capture(
                 kind_owned,
                 source_pid,
                 audio_tx,
+                recycle_rx,
                 init_tx,
             );
         })
@@ -351,13 +393,16 @@ pub async fn start_native_audio_capture(
         while !feeder_stop.load(Ordering::Relaxed) && !feeder_audio_stop.load(Ordering::Relaxed) {
             match audio_rx.recv().await {
                 Some(samples) => {
-                    let frame = AudioFrame {
-                        data: Cow::Owned(samples),
-                        sample_rate: SAMPLE_RATE,
-                        num_channels: NUM_CHANNELS,
-                        samples_per_channel: SAMPLES_PER_CHANNEL_10MS,
-                    };
-                    let _ = audio_source.capture_frame(&frame).await;
+                    {
+                        let frame = AudioFrame {
+                            data: Cow::Borrowed(&samples),
+                            sample_rate: SAMPLE_RATE,
+                            num_channels: NUM_CHANNELS,
+                            samples_per_channel: SAMPLES_PER_CHANNEL_10MS,
+                        };
+                        let _ = audio_source.capture_frame(&frame).await;
+                    }
+                    let _ = recycle_tx.try_send(samples);
                 }
                 None => break,
             }

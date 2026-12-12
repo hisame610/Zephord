@@ -59,6 +59,10 @@ static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 mod win_impl {
     use std::time::{Duration, Instant};
 
+    use fast_image_resize::{
+        images::{Image, ImageRef},
+        FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+    };
     use livekit::{
         options::{TrackPublishOptions, VideoCodec, VideoEncoding},
         prelude::*,
@@ -115,6 +119,34 @@ mod win_impl {
         state_arc: Arc<Mutex<Option<NativeCaptureSession>>>,
         room: Arc<Room>,
         closed_notified: Arc<AtomicBool>,
+        resizer: Resizer,
+        resize_options: ResizeOptions,
+        src_packed_bgra: Vec<u8>,
+        dst_resized_bgra: Vec<u8>,
+        i420_ring: Vec<VideoFrame<I420Buffer>>,
+        i420_ring_dims: (u32, u32),
+        i420_ring_idx: usize,
+    }
+
+    fn copy_bgra_rows_packed(
+        dst: &mut Vec<u8>,
+        raw_bgra: &[u8],
+        row_pitch: u32,
+        even_w: u32,
+        even_h: u32,
+    ) {
+        let row_bytes = (even_w as usize) * 4;
+        let total_bytes = row_bytes * (even_h as usize);
+        if dst.len() != total_bytes {
+            dst.resize(total_bytes, 0);
+        }
+        let pitch = row_pitch as usize;
+        for row in 0..(even_h as usize) {
+            let src_start = row * pitch;
+            let dst_start = row * row_bytes;
+            dst[dst_start..dst_start + row_bytes]
+                .copy_from_slice(&raw_bgra[src_start..src_start + row_bytes]);
+        }
     }
 
     fn fit_even_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
@@ -138,10 +170,12 @@ mod win_impl {
         fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
             let f = ctx.flags;
             let fps = f.target_fps.clamp(15, 120) as u64;
+            let target_w = (f.target_width & !1).max(320);
+            let target_h = (f.target_height & !1).max(240);
             Ok(Self {
                 session_id: f.session_id,
-                target_width: (f.target_width & !1).max(320),
-                target_height: (f.target_height & !1).max(240),
+                target_width: target_w,
+                target_height: target_h,
                 frame_interval: Duration::from_micros(1_000_000 / fps),
                 started_at: Instant::now(),
                 last_frame_at: None,
@@ -154,6 +188,15 @@ mod win_impl {
                 state_arc: f.state_arc,
                 room: f.room,
                 closed_notified: f.closed_notified,
+                resizer: Resizer::new(),
+                resize_options: ResizeOptions::new()
+                    .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
+                    .use_alpha(false),
+                src_packed_bgra: Vec::new(),
+                dst_resized_bgra: Vec::with_capacity((target_w as usize) * (target_h as usize) * 4),
+                i420_ring: Vec::with_capacity(3),
+                i420_ring_dims: (0, 0),
+                i420_ring_idx: 0,
             })
         }
 
@@ -167,6 +210,7 @@ mod win_impl {
                 return Ok(());
             }
 
+            // Frame pacing MUST run BEFORE frame.buffer() to avoid copying VRAM -> RAM on skipped frames
             let now = Instant::now();
             if let Some(prev) = self.last_frame_at {
                 if now.duration_since(prev) < self.frame_interval {
@@ -195,10 +239,32 @@ mod win_impl {
                 return Ok(());
             }
 
-            let mut i420 = I420Buffer::new(even_w, even_h);
-            let (stride_y, stride_u, stride_v) = i420.strides();
-            {
-                let (dst_y, dst_u, dst_v) = i420.data_mut();
+            let (out_w, out_h) = fit_even_dimensions(
+                even_w,
+                even_h,
+                self.target_width,
+                self.target_height,
+            );
+
+            if self.i420_ring_dims != (out_w, out_h) || self.i420_ring.len() != 3 {
+                self.i420_ring.clear();
+                for _ in 0..3 {
+                    self.i420_ring.push(VideoFrame::new(
+                        VideoRotation::VideoRotation0,
+                        I420Buffer::new(out_w, out_h),
+                    ));
+                }
+                self.i420_ring_dims = (out_w, out_h);
+                self.i420_ring_idx = 0;
+            }
+
+            let ring_len = self.i420_ring.len();
+            let slot = &mut self.i420_ring[self.i420_ring_idx];
+            self.i420_ring_idx = (self.i420_ring_idx + 1) % ring_len;
+
+            if out_w == even_w && out_h == even_h {
+                let (stride_y, stride_u, stride_v) = slot.buffer.strides();
+                let (dst_y, dst_u, dst_v) = slot.buffer.data_mut();
                 // Windows DXGI BGRA8 bytes [B, G, R, A] map directly to libyuv's ARGBToI420 layout
                 yuv_helper::argb_to_i420(
                     raw_bgra,
@@ -209,33 +275,74 @@ mod win_impl {
                     stride_u,
                     dst_v,
                     stride_v,
-                    even_w as i32,
-                    even_h as i32,
+                    out_w as i32,
+                    out_h as i32,
+                );
+            } else {
+                let src_row_bytes = even_w.saturating_mul(4);
+                let src_packed_bytes = (src_row_bytes as usize) * (even_h as usize);
+                let direct_src = if row_pitch == src_row_bytes {
+                    ImageRef::new(even_w, even_h, &raw_bgra[..src_packed_bytes], PixelType::U8x4)
+                        .ok()
+                } else {
+                    None
+                };
+
+                let dst_bytes = (out_w as usize) * (out_h as usize) * 4;
+                if self.dst_resized_bgra.len() != dst_bytes {
+                    self.dst_resized_bgra.resize(dst_bytes, 0);
+                }
+
+                let mut dst_img = Image::from_slice_u8(
+                    out_w,
+                    out_h,
+                    &mut self.dst_resized_bgra,
+                    PixelType::U8x4,
+                )
+                .map_err(|err| format!("Lỗi tạo buffer ảnh đích: {err}"))?;
+
+                if let Some(src_img) = direct_src {
+                    self.resizer
+                        .resize(&src_img, &mut dst_img, &self.resize_options)
+                        .map_err(|err| format!("Lỗi thu phóng SIMD: {err}"))?;
+                } else {
+                    copy_bgra_rows_packed(
+                        &mut self.src_packed_bgra,
+                        raw_bgra,
+                        row_pitch,
+                        even_w,
+                        even_h,
+                    );
+                    let src_img = ImageRef::new(
+                        even_w,
+                        even_h,
+                        &self.src_packed_bgra,
+                        PixelType::U8x4,
+                    )
+                    .map_err(|err| format!("Lỗi tạo buffer ảnh nguồn: {err}"))?;
+                    self.resizer
+                        .resize(&src_img, &mut dst_img, &self.resize_options)
+                        .map_err(|err| format!("Lỗi thu phóng SIMD: {err}"))?;
+                }
+
+                let (stride_y, stride_u, stride_v) = slot.buffer.strides();
+                let (dst_y, dst_u, dst_v) = slot.buffer.data_mut();
+                yuv_helper::argb_to_i420(
+                    &self.dst_resized_bgra,
+                    out_w * 4,
+                    dst_y,
+                    stride_y,
+                    dst_u,
+                    stride_u,
+                    dst_v,
+                    stride_v,
+                    out_w as i32,
+                    out_h as i32,
                 );
             }
 
-            let (out_w, out_h) = fit_even_dimensions(
-                even_w,
-                even_h,
-                self.target_width,
-                self.target_height,
-            );
-
-            let final_i420 = if out_w != even_w || out_h != even_h {
-                i420.scale(out_w as i32, out_h as i32)
-            } else {
-                i420
-            };
-
-            let timestamp_us = now.duration_since(self.started_at).as_micros() as i64;
-            let video_frame = VideoFrame {
-                rotation: VideoRotation::VideoRotation0,
-                timestamp_us,
-                frame_metadata: None,
-                buffer: final_i420,
-            };
-
-            self.video_source.capture_frame(&video_frame);
+            slot.timestamp_us = now.duration_since(self.started_at).as_micros() as i64;
+            self.video_source.capture_frame(slot);
             self.frame_counter.fetch_add(1, Ordering::Relaxed);
             self.latest_width.store(out_w, Ordering::Relaxed);
             self.latest_height.store(out_h, Ordering::Relaxed);
@@ -544,7 +651,7 @@ mod win_impl {
         let stats_h = latest_height.clone();
 
         let stats_task = tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(2));
+            let mut interval = tokio::time::interval(Duration::from_secs(3));
             // Skip immediate first tick
             interval.tick().await;
             while !stats_stop.load(Ordering::Relaxed) {
@@ -553,7 +660,7 @@ mod win_impl {
                     break;
                 }
                 let frames = stats_counter.swap(0, Ordering::Relaxed);
-                let fps = (frames / 2).max(0);
+                let fps = (frames + 1) / 3;
                 let payload = NativeScreenStatsPayload {
                     fps,
                     width: stats_w.load(Ordering::Relaxed),

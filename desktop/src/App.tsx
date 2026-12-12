@@ -15,6 +15,7 @@ import { ServerSidebar } from "./components/ServerSidebar";
 import { SettingsModal } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { usePushToTalk } from "./hooks/usePushToTalk";
+import { initAppPowerMonitor } from "./lib/appPower";
 import {
   isTauriRuntime,
   listenTauri,
@@ -188,11 +189,16 @@ export function App() {
   }, [token, user, setCurrentSession, connectWs, disconnectWs, loadServers]);
 
   useEffect(() => {
+    return initAppPowerMonitor();
+  }, []);
+
+  useEffect(() => {
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
         markActiveChannelRead();
         if (!useSettingsStore.getState().gamingMode) {
           document.body.classList.remove("gaming-mode");
+          document.documentElement.classList.remove("gaming-mode");
         }
       }
     };
@@ -200,6 +206,7 @@ export function App() {
       markActiveChannelRead();
       if (!useSettingsStore.getState().gamingMode) {
         document.body.classList.remove("gaming-mode");
+        document.documentElement.classList.remove("gaming-mode");
       }
     };
     window.addEventListener("focus", handleFocus);
@@ -212,8 +219,10 @@ export function App() {
 
   useEffect(() => {
     document.body.classList.toggle("gaming-mode", gamingMode);
+    document.documentElement.classList.toggle("gaming-mode", gamingMode);
     if (gamingMode) {
       pruneInactiveChannelCaches();
+      useVoiceStore.getState().stopSelfStreamPreview();
     }
   }, [gamingMode, pruneInactiveChannelCaches]);
 

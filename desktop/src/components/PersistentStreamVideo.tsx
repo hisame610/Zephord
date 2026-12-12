@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef } from "react";
 import type { VideoTrack } from "livekit-client";
+import { isAppBackgroundPaused, subscribeAppPower } from "../lib/appPower";
 
 interface PersistentStreamVideoProps {
   track: VideoTrack | null;
@@ -32,7 +33,7 @@ export const PersistentStreamVideo = memo(function PersistentStreamVideo({
     videoEl.muted = true;
 
     const ensurePlaying = () => {
-      if (disposed || !videoEl) return;
+      if (disposed || !videoEl || isAppBackgroundPaused()) return;
       videoEl.muted = true;
       if (videoEl.paused && videoEl.readyState >= 0) {
         void videoEl.play().catch(() => {});
@@ -40,10 +41,14 @@ export const PersistentStreamVideo = memo(function PersistentStreamVideo({
     };
 
     track.attach(videoEl);
-    ensurePlaying();
+    if (isAppBackgroundPaused()) {
+      if (!videoEl.paused) videoEl.pause();
+    } else {
+      ensurePlaying();
+    }
 
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && !isAppBackgroundPaused()) {
         ensurePlaying();
       }
     };
@@ -54,10 +59,21 @@ export const PersistentStreamVideo = memo(function PersistentStreamVideo({
       ensurePlaying();
     };
     const onPause = () => {
-      if (!disposed) {
+      if (!disposed && !isAppBackgroundPaused()) {
         requestAnimationFrame(ensurePlaying);
       }
     };
+
+    const unsubscribePower = subscribeAppPower((paused) => {
+      if (disposed || !videoEl) return;
+      if (paused) {
+        if (!videoEl.paused) {
+          videoEl.pause();
+        }
+      } else {
+        ensurePlaying();
+      }
+    });
 
     document.addEventListener("visibilitychange", onVisibility);
     document.addEventListener("fullscreenchange", onFullscreen);
@@ -68,6 +84,7 @@ export const PersistentStreamVideo = memo(function PersistentStreamVideo({
 
     return () => {
       disposed = true;
+      unsubscribePower();
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("fullscreenchange", onFullscreen);
       window.removeEventListener("resize", onResize);

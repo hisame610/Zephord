@@ -15,6 +15,7 @@ import {
 } from "livekit-client";
 import { create } from "zustand";
 import { api } from "../lib/api";
+import { isAppBackgroundPaused, subscribeAppPower } from "../lib/appPower";
 import {
   isMobileBrowser,
   RemoteAudioController,
@@ -115,6 +116,7 @@ let activeMicProcessor: ZephordMicProcessor | null = null;
 let pttReleaseTimer: number | null = null;
 let pingPollTimer: number | null = null;
 let pingWarmTimer: number | null = null;
+let pingPowerUnsubscribe: (() => void) | null = null;
 let hideShareBarTimer: number | null = null;
 let screenTrackEndedCleanup: (() => void) | null = null;
 
@@ -128,12 +130,16 @@ function clearPttReleaseTimer(): void {
 }
 
 function stopPingPolling(): void {
+  if (pingPowerUnsubscribe) {
+    pingPowerUnsubscribe();
+    pingPowerUnsubscribe = null;
+  }
   if (pingWarmTimer !== null) {
     window.clearTimeout(pingWarmTimer);
     pingWarmTimer = null;
   }
   if (pingPollTimer !== null) {
-    window.clearInterval(pingPollTimer);
+    window.clearTimeout(pingPollTimer);
     pingPollTimer = null;
   }
 }
@@ -583,7 +589,10 @@ function ensureMicProcessorConfig(): ZephordMicProcessor {
   return activeMicProcessor;
 }
 
-async function attachMicProcessorIfPresent(room: Room): Promise<void> {
+async function attachMicProcessorIfPresent(
+  room: Room,
+  shouldSuspend = false,
+): Promise<void> {
   if (isMobileBrowser()) return;
   const pub = room.localParticipant.getTrackPublication(
     Track.Source.Microphone,
@@ -591,12 +600,32 @@ async function attachMicProcessorIfPresent(room: Room): Promise<void> {
   const track = pub?.track;
   if (!(track instanceof LocalAudioTrack)) return;
   const processor = ensureMicProcessorConfig();
+  processor.setSuspended(shouldSuspend);
   if (track.getProcessor() === processor) return;
   try {
     await track.setProcessor(processor);
   } catch (err) {
     console.warn("Could not attach Web Audio DSP mic processor:", err);
   }
+}
+
+function shouldSuspendMicProcessor(state: {
+  isMuted: boolean;
+  isDeafened: boolean;
+  serverMuted: boolean;
+  serverDeafened: boolean;
+  canSpeak: boolean;
+  isPttActive: boolean;
+}): boolean {
+  const inputMode = useSettingsStore.getState().inputMode;
+  return (
+    state.isDeafened ||
+    state.serverDeafened ||
+    state.serverMuted ||
+    !state.canSpeak ||
+    state.isMuted ||
+    (inputMode === "push_to_talk" && !state.isPttActive)
+  );
 }
 
 interface VoiceState {
@@ -686,6 +715,7 @@ interface VoiceState {
   setShowVoiceStage: (show: boolean) => void;
   startWatchingStream: (streamKey: string) => void;
   stopWatchingStream: (streamKey: string) => void;
+  stopSelfStreamPreview: () => void;
   clearWatchedStreams: () => void;
   applyAudioDeviceChanges: () => Promise<void>;
   applyVideoDeviceChange: () => Promise<void>;
@@ -1138,17 +1168,23 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             try {
               await room.localParticipant.setMicrophoneEnabled(true);
               if (activeRoom !== room || joinSeq !== activeJoinSeq) return;
-              await attachMicProcessorIfPresent(room);
+              await attachMicProcessorIfPresent(
+                room,
+                shouldSuspendMicProcessor(get()),
+              );
               syncParticipants();
             } catch (micErr) {
               console.warn("Could not initialize microphone:", micErr);
               if (activeRoom === room && joinSeq === activeJoinSeq) {
+                activeMicProcessor?.setSuspended(true);
                 set({ isMuted: true });
                 syncParticipants();
                 notifyWsVoiceStateChange(true, get().isDeafened);
               }
             }
           })();
+        } else {
+          activeMicProcessor?.setSuspended(true);
         }
 
         stopPingPolling();
@@ -1180,9 +1216,35 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           });
         };
 
+        const getPingPollDelayMs = (): number => {
+          if (isAppBackgroundPaused()) return 12_000;
+          if (useSettingsStore.getState().gamingMode) return 10_000;
+          return 3_500;
+        };
+
+        const scheduleNextPingPoll = () => {
+          if (activeRoom !== room) return;
+          if (pingPollTimer !== null) {
+            window.clearTimeout(pingPollTimer);
+          }
+          pingPollTimer = window.setTimeout(() => {
+            pingPollTimer = null;
+            if (activeRoom !== room) return;
+            refreshMetrics();
+            scheduleNextPingPoll();
+          }, getPingPollDelayMs());
+        };
+
         refreshMetrics();
         pingWarmTimer = window.setTimeout(refreshMetrics, 1200);
-        pingPollTimer = window.setInterval(refreshMetrics, 3000);
+        scheduleNextPingPoll();
+        pingPowerUnsubscribe = subscribeAppPower((paused) => {
+          if (activeRoom !== room) return;
+          if (!paused) {
+            refreshMetrics();
+          }
+          scheduleNextPingPoll();
+        });
       } catch (err) {
         console.error("[Voice] LiveKit connection failed:", {
           channelId: channel.id,
@@ -1331,6 +1393,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
       if (!nextCanSpeak && (state.canSpeak || !state.isMuted)) {
         clearPttReleaseTimer();
+        activeMicProcessor?.setSuspended(true);
         if (activeRoom) {
           try {
             await activeRoom.localParticipant.setMicrophoneEnabled(false);
@@ -1358,6 +1421,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           canStream: nextCanStream,
           canUseSoundboard: nextCanUseSoundboard,
         });
+        activeMicProcessor?.setSuspended(
+          shouldSuspendMicProcessor({
+            ...state,
+            canSpeak: nextCanSpeak,
+          }),
+        );
       }
     },
 
@@ -1396,11 +1465,23 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       remoteAudioController.setDeafenedAll(nextDeafened, getVolumeForStreamKey);
       if (activeRoom && (nextServerMuted || nextDeafened)) {
         clearPttReleaseTimer();
+        activeMicProcessor?.setSuspended(true);
         try {
           await activeRoom.localParticipant.setMicrophoneEnabled(false);
         } catch (err) {
           console.warn("Failed to apply server voice moderation mute:", err);
         }
+      } else {
+        activeMicProcessor?.setSuspended(
+          shouldSuspendMicProcessor({
+            isMuted: nextMuted,
+            isDeafened: nextDeafened,
+            serverMuted: nextServerMuted,
+            serverDeafened: nextServerDeafened,
+            canSpeak: state.canSpeak,
+            isPttActive: false,
+          }),
+        );
       }
 
       set({
@@ -1438,11 +1519,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (state.isDeafened) {
         remoteAudioController.setDeafenedAll(false, getVolumeForStreamKey);
         const canOpenMic = micMode === "voice_activity";
+        activeMicProcessor?.setSuspended(!canOpenMic);
         if (activeRoom) {
           try {
             await activeRoom.localParticipant.setMicrophoneEnabled(canOpenMic);
             if (canOpenMic) {
-              await attachMicProcessorIfPresent(activeRoom);
+              await attachMicProcessorIfPresent(activeRoom, false);
             }
           } catch (err) {
             console.warn("Failed to toggle mic:", err);
@@ -1466,13 +1548,15 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
 
       const nextMuted = !state.isMuted;
+      activeMicProcessor?.setSuspended(nextMuted);
       if (activeRoom) {
         try {
           await activeRoom.localParticipant.setMicrophoneEnabled(!nextMuted);
           if (!nextMuted) {
-            await attachMicProcessorIfPresent(activeRoom);
+            await attachMicProcessorIfPresent(activeRoom, false);
           }
         } catch (err) {
+          activeMicProcessor?.setSuspended(state.isMuted);
           set({
             error:
               err instanceof Error ? err.message : "Không thể bật/tắt micro",
@@ -1502,6 +1586,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
       if (nextDeafened) {
         clearPttReleaseTimer();
+        activeMicProcessor?.setSuspended(true);
         const prevMuted = state.isMuted;
         if (activeRoom) {
           try {
@@ -1526,13 +1611,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           state.canSpeak &&
           settings.inputMode === "voice_activity" &&
           !state.wasMutedBeforeDeafen;
+        activeMicProcessor?.setSuspended(!shouldOpenMic);
         if (activeRoom) {
           try {
             await activeRoom.localParticipant.setMicrophoneEnabled(
               shouldOpenMic,
             );
             if (shouldOpenMic) {
-              await attachMicProcessorIfPresent(activeRoom);
+              await attachMicProcessorIfPresent(activeRoom, false);
             }
           } catch (err) {
             console.warn("Failed to restore mic on undeafen:", err);
@@ -1579,6 +1665,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
       const state = get();
       if (mode === "push_to_talk") {
+        activeMicProcessor?.setSuspended(true);
         if (activeRoom) {
           try {
             await activeRoom.localParticipant.setMicrophoneEnabled(false);
@@ -1591,13 +1678,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       } else {
         const shouldOpenMic =
           !state.isDeafened && !state.serverMuted && state.canSpeak;
+        activeMicProcessor?.setSuspended(!shouldOpenMic);
         if (activeRoom) {
           try {
             await activeRoom.localParticipant.setMicrophoneEnabled(
               shouldOpenMic,
             );
             if (shouldOpenMic) {
-              await attachMicProcessorIfPresent(activeRoom);
+              await attachMicProcessorIfPresent(activeRoom, false);
             }
           } catch (err) {
             console.warn("Failed to enable mic for Voice Activity:", err);
@@ -1640,12 +1728,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           playPttBeep(true);
         }
         try {
+          activeMicProcessor?.setSuspended(false);
           await activeRoom.localParticipant.setMicrophoneEnabled(true);
-          await attachMicProcessorIfPresent(activeRoom);
+          await attachMicProcessorIfPresent(activeRoom, false);
           set({ isPttActive: true, isMuted: false });
           syncParticipants();
           notifyWsVoiceStateChange(false, state.isDeafened);
         } catch (err) {
+          activeMicProcessor?.setSuspended(true);
           console.warn("Failed to enable PTT microphone:", err);
         }
       } else {
@@ -1668,6 +1758,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           ) {
             playPttBeep(false);
           }
+          activeMicProcessor?.setSuspended(true);
           void activeRoom.localParticipant
             .setMicrophoneEnabled(false)
             .then(() => {
@@ -2057,6 +2148,31 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
       syncParticipants();
     },
+    stopSelfStreamPreview: () => {
+      const current = get().watchedStreamKeys;
+      const localId = activeRoom?.localParticipant.identity ?? null;
+      const candidateKeys = new Set<string>();
+      if (localId) {
+        candidateKeys.add(`${localId}:screen_share`);
+        candidateKeys.add(`${localId}__screen:screen_share`);
+      }
+      for (const item of get().videoTracks) {
+        if (item.isLocal && item.source === "screen_share") {
+          candidateKeys.add(item.key);
+        }
+      }
+      let changed = false;
+      const nextWatched: Record<string, boolean> = { ...current };
+      for (const key of candidateKeys) {
+        if (nextWatched[key]) {
+          delete nextWatched[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        set({ watchedStreamKeys: nextWatched });
+      }
+    },
     clearWatchedStreams: () => {
       set({ watchedStreamKeys: {} });
     },
@@ -2080,7 +2196,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             settings.audioOutputId,
           );
         }
-        await attachMicProcessorIfPresent(activeRoom);
+        await attachMicProcessorIfPresent(
+          activeRoom,
+          shouldSuspendMicProcessor(get()),
+        );
       } catch (err) {
         console.warn("Failed to switch active audio device:", err);
       }
@@ -2118,7 +2237,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         try {
           await track.restartTrack(getMicCaptureOptions(settings.audioInputId));
           if (!mobile) {
-            await attachMicProcessorIfPresent(activeRoom);
+            await attachMicProcessorIfPresent(
+              activeRoom,
+              shouldSuspendMicProcessor(get()),
+            );
           }
         } catch (err) {
           console.warn("Failed to apply mic processing constraints:", err);
