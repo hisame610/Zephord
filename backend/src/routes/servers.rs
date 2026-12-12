@@ -21,7 +21,7 @@ use crate::{
         compute_base_permissions, compute_channel_permissions, has_permission, highest_role_color,
         load_member_perm_context, perm,
     },
-    routes::permissions::get_server_member_ids,
+    routes::permissions::spawn_server_broadcast,
     state::AppState,
     ws::protocol::ServerWsEvent,
 };
@@ -501,31 +501,28 @@ pub async fn create_channel(
         ));
     }
 
-    let next_position = sqlx::query_scalar::<_, i32>(
-        "SELECT COALESCE(MAX(position) + 1, 0) FROM channels WHERE server_id = $1",
-    )
-    .bind(server_id)
-    .fetch_one(&state.pool)
-    .await?;
-
     let channel = sqlx::query_as::<_, Channel>(
         r#"
         INSERT INTO channels (server_id, name, kind, position)
-        VALUES ($1, $2, $3, $4)
+        SELECT
+            $1,
+            $2,
+            $3,
+            COALESCE((SELECT MAX(position) + 1 FROM channels WHERE server_id = $1), 0)
         RETURNING id, server_id, name, kind, position, created_at, updated_at
         "#,
     )
     .bind(server_id)
     .bind(&name)
     .bind(&kind)
-    .bind(next_position)
     .fetch_one(&state.pool)
     .await?;
 
-    let member_ids = get_server_member_ids(&state.pool, server_id).await?;
-    state.ws_hub.broadcast_to_users(
-        &member_ids,
-        &ServerWsEvent::ChannelCreated {
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        ServerWsEvent::ChannelCreated {
             server_id,
             channel: channel.clone(),
         },

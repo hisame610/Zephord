@@ -37,13 +37,19 @@ pub enum ClientWsEvent {
         reply_to_id: Option<Uuid>,
         #[serde(default)]
         attachment_ids: Option<Vec<Uuid>>,
+        #[serde(default)]
+        client_temp_id: Option<String>,
     },
     EditMessage {
         message_id: Uuid,
         content: String,
+        #[serde(default)]
+        client_temp_id: Option<String>,
     },
     DeleteMessage {
         message_id: Uuid,
+        #[serde(default)]
+        client_temp_id: Option<String>,
     },
     Typing {
         channel_id: Uuid,
@@ -52,6 +58,8 @@ pub enum ClientWsEvent {
         channel_id: Uuid,
         message_id: Uuid,
         emoji: String,
+        #[serde(default)]
+        client_temp_id: Option<String>,
     },
     VoiceJoin {
         channel_id: Uuid,
@@ -91,6 +99,8 @@ pub enum ServerWsEvent {
     MessageCreated {
         server_id: Uuid,
         message: MessageResponse,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_temp_id: Option<String>,
     },
     MessageUpdated {
         server_id: Uuid,
@@ -186,5 +196,7 @@ pub enum ServerWsEvent {
     },
     Error {
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_temp_id: Option<String>,
     },
 }

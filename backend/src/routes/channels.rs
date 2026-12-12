@@ -17,7 +17,7 @@ use crate::{
     },
     permissions::{has_permission, load_channel_perm_context, perm},
     routes::permissions::{
-        fetch_message_response, get_server_member_ids, hydrate_messages, MESSAGE_SELECT_SQL,
+        fetch_message_response, hydrate_messages, spawn_server_broadcast, MESSAGE_SELECT_SQL,
     },
     state::AppState,
     ws::protocol::ServerWsEvent,
@@ -202,23 +202,23 @@ pub async fn pin_message(
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
-    let (message, member_ids) = tokio::try_join!(
-        fetch_message_response(
-            &state.pool,
-            channel.server_id,
-            updated_id,
-            Some(auth_user.user_id),
-        ),
-        get_server_member_ids(&state.pool, channel.server_id),
-    )?;
+    let message = fetch_message_response(
+        &state.pool,
+        channel.server_id,
+        updated_id,
+        Some(auth_user.user_id),
+    )
+    .await?;
     let mut broadcast_message = message.clone();
     for reaction in &mut broadcast_message.reactions {
         reaction.me_reacted = false;
     }
 
-    state.ws_hub.broadcast_to_users(
-        &member_ids,
-        &ServerWsEvent::MessagePinUpdate {
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        channel.server_id,
+        ServerWsEvent::MessagePinUpdate {
             server_id: channel.server_id,
             channel_id,
             message_id: updated_id,
@@ -267,23 +267,23 @@ pub async fn unpin_message(
     .await?
     .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
-    let (message, member_ids) = tokio::try_join!(
-        fetch_message_response(
-            &state.pool,
-            channel.server_id,
-            updated_id,
-            Some(auth_user.user_id),
-        ),
-        get_server_member_ids(&state.pool, channel.server_id),
-    )?;
+    let message = fetch_message_response(
+        &state.pool,
+        channel.server_id,
+        updated_id,
+        Some(auth_user.user_id),
+    )
+    .await?;
     let mut broadcast_message = message.clone();
     for reaction in &mut broadcast_message.reactions {
         reaction.me_reacted = false;
     }
 
-    state.ws_hub.broadcast_to_users(
-        &member_ids,
-        &ServerWsEvent::MessagePinUpdate {
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        channel.server_id,
+        ServerWsEvent::MessagePinUpdate {
             server_id: channel.server_id,
             channel_id,
             message_id: updated_id,

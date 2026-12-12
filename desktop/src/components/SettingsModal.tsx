@@ -140,7 +140,6 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [status, setStatus] = useState<UserStatus>("online");
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSaved, setProfileSaved] = useState(false);
 
@@ -354,6 +353,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           noiseSuppression: false,
           echoCancellation: true,
           autoGainControl: true,
+          channelCount: 1,
         },
       });
       if (micTestSeqRef.current !== sessionSeq) {
@@ -482,28 +482,24 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     }
   };
 
-  const handleSaveProfile = async (e: FormEvent) => {
+  const handleSaveProfile = (e: FormEvent) => {
     e.preventDefault();
     if (displayName.trim().length > 64) {
       setProfileError("Tên hiển thị không được vượt quá 64 ký tự.");
       return;
     }
-    setSavingProfile(true);
     setProfileError(null);
-    setProfileSaved(false);
-    try {
-      await updateProfile({
-        display_name: displayName.trim() || null,
-        avatar_url: avatarUrl,
-        status,
-      });
-      setProfileSaved(true);
-      window.setTimeout(() => setProfileSaved(false), 2500);
-    } catch (err) {
+    setProfileSaved(true);
+    window.setTimeout(() => setProfileSaved(false), 2500);
+
+    void updateProfile({
+      display_name: displayName.trim() || null,
+      avatar_url: avatarUrl,
+      status,
+    }).catch((err) => {
+      setProfileSaved(false);
       setProfileError(formatVietnameseError(err, "Lưu hồ sơ thất bại."));
-    } finally {
-      setSavingProfile(false);
-    }
+    });
   };
 
   const thresholdPercent = Math.max(
@@ -727,12 +723,9 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                   <div className="flex justify-end pt-2">
                     <button
                       type="submit"
-                      disabled={savingProfile || uploadingAvatar}
+                      disabled={uploadingAvatar}
                       className="btn-accent-gradient flex items-center gap-2 rounded-lg px-5 py-2.5 text-xs font-semibold text-white transition disabled:opacity-60"
                     >
-                      {savingProfile && (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      )}
                       Lưu thay đổi
                     </button>
                   </div>

@@ -13,9 +13,10 @@ use uuid::Uuid;
 use crate::{
     auth::jwt,
     error::{AppError, AppResult},
-    models::sound::ServerSound,
+    models::{message::MessageRow, sound::ServerSound},
     permissions::{
-        has_permission, load_channel_perm_context, load_member_perm_context, perm,
+        has_permission, highest_role_color, load_channel_perm_context, load_member_perm_context,
+        perm,
     },
     routes::permissions::{
         fetch_message_response, fetch_reactions_rows, get_server_member_ids,
@@ -73,6 +74,16 @@ fn contains_mass_mention(content: &str) -> bool {
         }
     }
     false
+}
+
+fn extract_client_temp_id(event: &ClientWsEvent) -> Option<String> {
+    match event {
+        ClientWsEvent::SendMessage { client_temp_id, .. }
+        | ClientWsEvent::EditMessage { client_temp_id, .. }
+        | ClientWsEvent::DeleteMessage { client_temp_id, .. }
+        | ClientWsEvent::ToggleReaction { client_temp_id, .. } => client_temp_id.clone(),
+        _ => None,
+    }
 }
 
 pub async fn ws_handler(
@@ -137,6 +148,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
         match msg_result {
             Ok(Message::Text(text)) => match serde_json::from_str::<ClientWsEvent>(&text) {
                 Ok(event) => {
+                    let temp_id = extract_client_temp_id(&event);
                     if let Err(err) =
                         handle_client_event(&state, user_id, conn_id, &username, event).await
                     {
@@ -157,6 +169,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
                             conn_id,
                             &ServerWsEvent::Error {
                                 message: client_msg,
+                                client_temp_id: temp_id,
                             },
                         );
                     }
@@ -167,6 +180,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
                         conn_id,
                         &ServerWsEvent::Error {
                             message: format!("Dữ liệu WebSocket không hợp lệ: {err}"),
+                            client_temp_id: None,
                         },
                     );
                 }
@@ -224,6 +238,7 @@ async fn handle_client_event(
             content,
             reply_to_id,
             attachment_ids,
+            client_temp_id,
         } => {
             let content = content.trim().to_string();
 
@@ -254,8 +269,26 @@ async fn handle_client_event(
                 ));
             }
 
-            let (channel, ctx, ch_perms) =
-                load_channel_perm_context(&state.pool, channel_id, user_id).await?;
+            let ((channel, ctx, ch_perms), reply_valid) = if let Some(target_id) = reply_to_id {
+                tokio::try_join!(
+                    load_channel_perm_context(&state.pool, channel_id, user_id),
+                    async {
+                        sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2)",
+                        )
+                        .bind(target_id)
+                        .bind(channel_id)
+                        .fetch_one(&state.pool)
+                        .await
+                        .map_err(AppError::from)
+                    }
+                )?
+            } else {
+                (
+                    load_channel_perm_context(&state.pool, channel_id, user_id).await?,
+                    true,
+                )
+            };
 
             if !has_permission(ch_perms, perm::VIEW_CHANNEL)
                 || !has_permission(ch_perms, perm::SEND_MESSAGES)
@@ -280,36 +313,58 @@ async fn handle_client_event(
 
             ctx.ensure_not_timed_out()?;
 
-            if let Some(target_id) = reply_to_id {
-                let target_exists = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2)",
-                )
-                .bind(target_id)
-                .bind(channel.id)
-                .fetch_one(&state.pool)
-                .await?;
-
-                if !target_exists {
-                    return Err(AppError::BadRequest(
-                        "Không tìm thấy tin nhắn gốc để trả lời.".to_string(),
-                    ));
-                }
+            if !reply_valid {
+                return Err(AppError::BadRequest(
+                    "Không tìm thấy tin nhắn gốc để trả lời.".to_string(),
+                ));
             }
 
-            let message_id = if unique_attachment_ids.is_empty() {
-                sqlx::query_scalar::<_, Uuid>(
+            let (message, member_ids) = if unique_attachment_ids.is_empty() {
+                let insert_fut = sqlx::query_as::<_, MessageRow>(
                     r#"
-                    INSERT INTO messages (channel_id, author_id, content, reply_to_id)
-                    VALUES ($1, $2, $3, $4)
-                    RETURNING id
+                    WITH inserted AS (
+                        INSERT INTO messages (channel_id, author_id, content, reply_to_id)
+                        VALUES ($1, $2, $3, $4)
+                        RETURNING id, channel_id, author_id, content, edited_at, created_at, reply_to_id, is_pinned, pinned_at, pinned_by
+                    )
+                    SELECT
+                        m.id,
+                        m.channel_id,
+                        m.author_id,
+                        m.content,
+                        m.edited_at,
+                        m.created_at,
+                        m.reply_to_id,
+                        m.is_pinned,
+                        m.pinned_at,
+                        m.pinned_by,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        u.avatar_url AS author_avatar_url,
+                        COALESCE(NULLIF(TRIM(ru.display_name), ''), ru.username) AS reply_to_author_display_name,
+                        rm.content AS reply_to_content
+                    FROM inserted m
+                    INNER JOIN users u ON u.id = m.author_id
+                    LEFT JOIN messages rm ON rm.id = m.reply_to_id
+                    LEFT JOIN users ru ON ru.id = rm.author_id
                     "#,
                 )
                 .bind(channel.id)
                 .bind(user_id)
                 .bind(&content)
                 .bind(reply_to_id)
-                .fetch_one(&state.pool)
-                .await?
+                .fetch_one(&state.pool);
+
+                let (row, member_ids) = tokio::try_join!(
+                    async { insert_fut.await.map_err(AppError::from) },
+                    get_server_member_ids(&state.pool, channel.server_id),
+                )?;
+
+                let role_color = highest_role_color(&ctx.server_roles, &ctx.member_role_ids);
+                (
+                    row.into_response(Vec::new(), Vec::new(), role_color),
+                    member_ids,
+                )
             } else {
                 let mut tx = state.pool.begin().await?;
 
@@ -349,25 +404,26 @@ async fn handle_client_event(
                 }
 
                 tx.commit().await?;
-                inserted_id
-            };
 
-            let (message, member_ids) = tokio::try_join!(
-                fetch_message_response(&state.pool, channel.server_id, message_id, None),
-                get_server_member_ids(&state.pool, channel.server_id),
-            )?;
+                tokio::try_join!(
+                    fetch_message_response(&state.pool, channel.server_id, inserted_id, None),
+                    get_server_member_ids(&state.pool, channel.server_id),
+                )?
+            };
 
             state.ws_hub.broadcast_to_users(
                 &member_ids,
                 &ServerWsEvent::MessageCreated {
                     server_id: channel.server_id,
                     message,
+                    client_temp_id,
                 },
             );
         }
         ClientWsEvent::EditMessage {
             message_id,
             content,
+            client_temp_id: _,
         } => {
             let content = content.trim().to_string();
             if content.is_empty() || content.len() > 4000 {
@@ -425,7 +481,10 @@ async fn handle_client_event(
                 },
             );
         }
-        ClientWsEvent::DeleteMessage { message_id } => {
+        ClientWsEvent::DeleteMessage {
+            message_id,
+            client_temp_id: _,
+        } => {
             let lookup = sqlx::query_as::<_, DeleteMessageLookup>(
                 r#"
                 SELECT m.channel_id, m.author_id, c.server_id
@@ -496,6 +555,7 @@ async fn handle_client_event(
             channel_id,
             message_id,
             emoji,
+            client_temp_id: _,
         } => {
             let emoji = emoji.trim().to_string();
             if emoji.is_empty() || emoji.len() > 64 {
@@ -504,8 +564,19 @@ async fn handle_client_event(
                 ));
             }
 
-            let (channel, ctx, ch_perms) =
-                load_channel_perm_context(&state.pool, channel_id, user_id).await?;
+            let ((channel, ctx, ch_perms), message_exists) = tokio::try_join!(
+                load_channel_perm_context(&state.pool, channel_id, user_id),
+                async {
+                    sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2)",
+                    )
+                    .bind(message_id)
+                    .bind(channel_id)
+                    .fetch_one(&state.pool)
+                    .await
+                    .map_err(AppError::from)
+                }
+            )?;
             if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
                 return Err(AppError::Forbidden(
                     "Bạn không có quyền thực hiện thao tác này.".to_string(),
@@ -513,39 +584,23 @@ async fn handle_client_event(
             }
             ctx.ensure_not_timed_out()?;
 
-            let message_exists = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2)",
-            )
-            .bind(message_id)
-            .bind(channel.id)
-            .fetch_one(&state.pool)
-            .await?;
-
             if !message_exists {
                 return Err(AppError::NotFound(
                     "Không tìm thấy dữ liệu yêu cầu.".to_string(),
                 ));
             }
 
-            let deleted = sqlx::query(
-                "DELETE FROM message_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3",
-            )
-            .bind(message_id)
-            .bind(user_id)
-            .bind(&emoji)
-            .execute(&state.pool)
-            .await?;
-
-            if deleted.rows_affected() == 0 {
-                if !has_permission(ch_perms, perm::ADD_REACTIONS) {
-                    return Err(AppError::Forbidden(
-                        "Bạn không có quyền thả cảm xúc trong kênh này.".to_string(),
-                    ));
-                }
+            if has_permission(ch_perms, perm::ADD_REACTIONS) {
                 sqlx::query(
                     r#"
+                    WITH deleted AS (
+                        DELETE FROM message_reactions
+                        WHERE message_id = $1 AND user_id = $2 AND emoji = $3
+                        RETURNING message_id
+                    )
                     INSERT INTO message_reactions (message_id, user_id, emoji)
-                    VALUES ($1, $2, $3)
+                    SELECT $1, $2, $3
+                    WHERE NOT EXISTS (SELECT 1 FROM deleted)
                     ON CONFLICT (message_id, user_id, emoji) DO NOTHING
                     "#,
                 )
@@ -554,6 +609,21 @@ async fn handle_client_event(
                 .bind(&emoji)
                 .execute(&state.pool)
                 .await?;
+            } else {
+                let deleted = sqlx::query(
+                    "DELETE FROM message_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3",
+                )
+                .bind(message_id)
+                .bind(user_id)
+                .bind(&emoji)
+                .execute(&state.pool)
+                .await?;
+
+                if deleted.rows_affected() == 0 {
+                    return Err(AppError::Forbidden(
+                        "Bạn không có quyền thả cảm xúc trong kênh này.".to_string(),
+                    ));
+                }
             }
 
             let message_ids = [message_id];

@@ -69,6 +69,8 @@ export const MessageItem = memo(function MessageItem({
   const toggleReaction = useChatStore((s) => s.toggleReaction);
   const togglePinMessage = useChatStore((s) => s.togglePinMessage);
   const openMemberMenu = useChatStore((s) => s.openMemberMenu);
+  const retryMessage = useChatStore((s) => s.retryMessage);
+  const dismissFailedMessage = useChatStore((s) => s.dismissFailedMessage);
 
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState("");
@@ -84,9 +86,9 @@ export const MessageItem = memo(function MessageItem({
     (isSelf
       ? (currentRoleColor ?? msg.author.role_color)
       : msg.author.role_color) ?? "#ede9fe";
-  const canEdit = isSelf && !msg.optimistic;
-  const canDelete = (isSelf || canManageMessages) && !msg.optimistic;
-  const canPin = canManageMessages && !msg.optimistic;
+  const canEdit = isSelf && !msg.optimistic && !msg.sendFailed;
+  const canDelete = (isSelf || canManageMessages) && !msg.optimistic && !msg.sendFailed;
+  const canPin = canManageMessages && !msg.optimistic && !msg.sendFailed;
   const isMentioned = !isSelf && hasMentionForUser(msg.content, currentUsername);
 
   const startEdit = () => {
@@ -105,9 +107,11 @@ export const MessageItem = memo(function MessageItem({
 
   const hasText = msg.content.trim().length > 0;
   const hasAttachments = (msg.attachments?.length ?? 0) > 0;
-  const timeText = msg.optimistic
-    ? "Đang gửi..."
-    : formatTimestamp(msg.created_at);
+  const timeText = msg.sendFailed
+    ? "Gửi thất bại"
+    : msg.optimistic
+      ? "Đang gửi..."
+      : formatTimestamp(msg.created_at);
 
   const bubbleRadiusClass = isSelf
     ? `rounded-2xl ${isGroupedWithPrev ? "rounded-tr-md" : ""} ${
@@ -123,7 +127,7 @@ export const MessageItem = memo(function MessageItem({
       className={`group relative flex flex-col px-2 transition-colors ${
         isGroupedWithPrev ? "pt-0.5" : "pt-2.5"
       } ${isGroupedWithNext ? "pb-0.5" : "pb-1"} ${
-        msg.optimistic ? "opacity-65" : ""
+        msg.optimistic && !msg.sendFailed ? "opacity-[0.92]" : ""
       } ${
         isHighlighted
           ? "rounded-xl bg-[#5865f2]/20"
@@ -158,7 +162,7 @@ export const MessageItem = memo(function MessageItem({
           }`}
         >
           {/* Floating Hover Action Bar */}
-          {!isEditing && !msg.optimistic && (
+          {!isEditing && !msg.optimistic && !msg.sendFailed && (
             <div
               className={`absolute -top-7 z-20 hidden items-center gap-0.5 rounded-lg border border-[#3f4147] bg-[#161122] p-0.5 shadow-xl group-hover:flex ${
                 isSelf ? "right-0" : "left-0"
@@ -350,11 +354,13 @@ export const MessageItem = memo(function MessageItem({
               className={`max-w-full ${
                 hasText
                   ? `${bubbleRadiusClass} px-3.5 py-2 ${
-                      isSelf
-                        ? "zp-self-bubble text-white"
-                        : isMentioned
-                          ? "zp-other-bubble border-amber-400/60 text-[#ede9fe]"
-                          : "zp-other-bubble text-[#ede9fe]"
+                      msg.sendFailed
+                        ? "bg-rose-500/15 text-rose-100 ring-1 ring-rose-500/70"
+                        : isSelf
+                          ? "zp-self-bubble text-white"
+                          : isMentioned
+                            ? "zp-other-bubble border-amber-400/60 text-[#ede9fe]"
+                            : "zp-other-bubble text-[#ede9fe]"
                     }`
                   : ""
               }`}
@@ -417,16 +423,42 @@ export const MessageItem = memo(function MessageItem({
             </div>
           )}
 
-          {/* Timestamp / Edited Row (only on last bubble of group, or if edited/optimistic) */}
-          {(!isGroupedWithNext || msg.edited_at || msg.optimistic) && (
+          {/* Timestamp / Edited / Failed Row */}
+          {msg.sendFailed ? (
             <div
-              className={`mt-0.5 flex items-center gap-1.5 px-1 text-[10px] text-[#949ba4] ${
+              className={`mt-1 flex flex-wrap items-center gap-2 px-1 text-[11px] text-rose-300 ${
                 isSelf ? "justify-end" : "justify-start"
               }`}
             >
-              <span>{timeText}</span>
-              {msg.edited_at && <span>(đã sửa)</span>}
+              <span>{msg.sendError || "Không thể gửi tin nhắn."}</span>
+              <button
+                type="button"
+                onClick={() => retryMessage(channelId, msg.tempId ?? msg.id)}
+                className="rounded bg-rose-500/20 px-2 py-0.5 font-semibold text-rose-200 transition hover:bg-rose-500/35 hover:text-white"
+              >
+                Thử lại
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  dismissFailedMessage(channelId, msg.tempId ?? msg.id)
+                }
+                className="text-[#949ba4] transition hover:text-white"
+              >
+                Xóa
+              </button>
             </div>
+          ) : (
+            (!isGroupedWithNext || msg.edited_at || msg.optimistic) && (
+              <div
+                className={`mt-0.5 flex items-center gap-1.5 px-1 text-[10px] text-[#949ba4] ${
+                  isSelf ? "justify-end" : "justify-start"
+                }`}
+              >
+                <span>{timeText}</span>
+                {msg.edited_at && <span>(đã sửa)</span>}
+              </div>
+            )
           )}
 
           {showEmojiPicker && (

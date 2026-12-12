@@ -345,6 +345,8 @@ pub fn run() {
             update_global_shortcuts,
             hide_screen_share_bar,
             native_capture::sources::list_capture_sources,
+            native_capture::sources::list_capture_sources_fast,
+            native_capture::sources::capture_source_thumbnails,
             native_capture::publisher::start_native_screen_share,
             native_capture::publisher::stop_native_screen_share
         ])

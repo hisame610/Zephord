@@ -1,6 +1,5 @@
 import { FormEvent, useState } from "react";
-import { Hash, Loader2, Volume2, X } from "lucide-react";
-import { formatVietnameseError } from "../lib/errorMessages";
+import { Hash, Volume2, X } from "lucide-react";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import type { ChannelKind } from "../types/api";
@@ -18,7 +17,6 @@ export function CreateChannelModal({
 }: CreateChannelModalProps) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ChannelKind>(defaultKind);
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const token = useAuthStore((s) => s.token);
@@ -26,7 +24,7 @@ export function CreateChannelModal({
 
   if (!serverId) return null;
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!token || !serverId) return;
     const trimmed = name.trim();
@@ -39,20 +37,16 @@ export function CreateChannelModal({
       return;
     }
 
-    setSubmitting(true);
     setError(null);
-    try {
-      await createChannel(token, serverId, {
-        name: trimmed,
-        kind,
-      });
-      setName("");
-      onClose();
-    } catch (err) {
-      setError(formatVietnameseError(err, "Không thể tạo kênh."));
-    } finally {
-      setSubmitting(false);
-    }
+    setName("");
+    onClose();
+
+    void createChannel(token, serverId, {
+      name: trimmed,
+      kind,
+    }).catch(() => {
+      // chatStore rolls back optimistic channel and shows wsError
+    });
   };
 
   return (
@@ -149,10 +143,8 @@ export function CreateChannelModal({
             </button>
             <button
               type="submit"
-              disabled={submitting}
-              className="flex items-center gap-2 rounded-md bg-[#5865f2] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#4752c4] disabled:opacity-60"
+              className="flex items-center gap-2 rounded-md bg-[#5865f2] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#4752c4]"
             >
-              {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
               Tạo Kênh
             </button>
           </div>

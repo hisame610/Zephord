@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AppWindow,
   Gamepad2,
@@ -12,10 +12,22 @@ import {
   X,
 } from "lucide-react";
 import { formatVietnameseError } from "../lib/errorMessages";
-import { isTauriRuntime, listCaptureSources } from "../lib/tauriBridge";
+import {
+  captureSourceThumbnails,
+  isTauriRuntime,
+  listCaptureSourcesFast,
+} from "../lib/tauriBridge";
 import { useAuthStore } from "../stores/authStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { CaptureSource, ScreenShareQuality } from "../types/api";
+
+const CAPTURE_CACHE_TTL_MS = 10_000;
+let captureSourceCache: {
+  screens: CaptureSource[];
+  windows: CaptureSource[];
+  thumbnails: Record<string, string>;
+  updatedAt: number;
+} | null = null;
 
 interface GoLiveModalProps {
   isOpen: boolean;
@@ -85,51 +97,137 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
   const [sourceTab, setSourceTab] = useState<"windows" | "screens">("windows");
   const [screens, setScreens] = useState<CaptureSource[]>([]);
   const [windows, setWindows] = useState<CaptureSource[]>([]);
+  const [thumbnailsById, setThumbnailsById] = useState<Record<string, string>>(
+    {},
+  );
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
   const [loadingSources, setLoadingSources] = useState(false);
+  const [loadingThumbnails, setLoadingThumbnails] = useState(false);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const refreshSeqRef = useRef(0);
+  const hasVisibleSourcesRef = useRef(false);
+  hasVisibleSourcesRef.current = screens.length > 0 || windows.length > 0;
 
-  const refreshSources = useCallback(async () => {
-    if (!isDesktop) return;
-    setLoadingSources(true);
-    setSourcesError(null);
-    try {
-      const res = await listCaptureSources();
-      setScreens(res.screens);
-      setWindows(res.windows);
+  const refreshSources = useCallback(
+    async (force = false) => {
+      if (!isDesktop) return;
+      const seq = ++refreshSeqRef.current;
 
-      const allSources = [...res.windows, ...res.screens];
-      setSelectedSourceId((prev) => {
-        if (prev && allSources.some((item) => item.id === prev)) {
-          return prev;
+      if (force) {
+        captureSourceCache = null;
+        if (!hasVisibleSourcesRef.current) {
+          setLoadingSources(true);
         }
-        const primaryScreen =
-          res.screens.find((s) => s.is_primary) ?? res.screens[0];
-        return primaryScreen?.id ?? res.windows[0]?.id ?? null;
-      });
-
-      if (res.windows.length === 0 && res.screens.length > 0) {
-        setSourceTab("screens");
+        setThumbnailsById({});
+      } else if (!captureSourceCache) {
+        setLoadingSources(true);
       }
-    } catch (err) {
-      setSourcesError(
-        formatVietnameseError(
-          err,
-          "Không thể quét danh sách màn hình và ứng dụng.",
-        ),
-      );
-    } finally {
-      setLoadingSources(false);
-    }
-  }, [isDesktop]);
+
+      setSourcesError(null);
+      setLoadingThumbnails(true);
+
+      try {
+        // Phase 1 (<30ms): metadata only so user can click and start immediately
+        const fast = await listCaptureSourcesFast();
+        if (refreshSeqRef.current !== seq) return;
+
+        setScreens(fast.screens);
+        setWindows(fast.windows);
+        setLoadingSources(false);
+
+        const allSources = [...fast.windows, ...fast.screens];
+        setSelectedSourceId((prev) => {
+          if (prev && allSources.some((item) => item.id === prev)) {
+            return prev;
+          }
+          const primaryScreen =
+            fast.screens.find((s) => s.is_primary) ?? fast.screens[0];
+          return primaryScreen?.id ?? fast.windows[0]?.id ?? null;
+        });
+
+        if (fast.windows.length === 0 && fast.screens.length > 0) {
+          setSourceTab("screens");
+        }
+
+        // Phase 2: parallel multi-threaded thumbnail capture
+        const allIds = allSources.map((s) => s.id);
+        if (allIds.length === 0) {
+          captureSourceCache = {
+            screens: fast.screens,
+            windows: fast.windows,
+            thumbnails: {},
+            updatedAt: Date.now(),
+          };
+          setLoadingThumbnails(false);
+          return;
+        }
+
+        const freshThumbs = await captureSourceThumbnails(allIds);
+        if (refreshSeqRef.current !== seq) return;
+
+        setThumbnailsById((prev) => {
+          const next = force ? freshThumbs : { ...prev, ...freshThumbs };
+          captureSourceCache = {
+            screens: fast.screens,
+            windows: fast.windows,
+            thumbnails: next,
+            updatedAt: Date.now(),
+          };
+          return next;
+        });
+      } catch (err) {
+        if (refreshSeqRef.current === seq) {
+          setSourcesError(
+            formatVietnameseError(
+              err,
+              "Không thể quét danh sách màn hình và ứng dụng.",
+            ),
+          );
+        }
+      } finally {
+        if (refreshSeqRef.current === seq) {
+          setLoadingSources(false);
+          setLoadingThumbnails(false);
+        }
+      }
+    },
+    [isDesktop],
+  );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      refreshSeqRef.current += 1;
+      return;
+    }
     setQuality(storedQuality);
     setShareAudio(storedAudio);
     setMode(storedQuality === "1080p30" ? "detail" : "fps");
+
     if (isDesktop) {
-      void refreshSources();
+      const now = Date.now();
+      if (
+        captureSourceCache &&
+        now - captureSourceCache.updatedAt < CAPTURE_CACHE_TTL_MS
+      ) {
+        const cached = captureSourceCache;
+        setScreens(cached.screens);
+        setWindows(cached.windows);
+        setThumbnailsById(cached.thumbnails);
+        const allCached = [...cached.windows, ...cached.screens];
+        setSelectedSourceId((prev) => {
+          if (prev && allCached.some((item) => item.id === prev)) return prev;
+          const primary =
+            cached.screens.find((s) => s.is_primary) ?? cached.screens[0];
+          return primary?.id ?? cached.windows[0]?.id ?? null;
+        });
+        if (cached.windows.length === 0 && cached.screens.length > 0) {
+          setSourceTab("screens");
+        }
+        setLoadingSources(false);
+        void refreshSources(false);
+      } else {
+        void refreshSources(true);
+      }
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -266,12 +364,12 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
 
                 <button
                   type="button"
-                  disabled={loadingSources}
-                  onClick={() => void refreshSources()}
+                  disabled={loadingSources || loadingThumbnails}
+                  onClick={() => void refreshSources(true)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/25 bg-[#251C38] px-3 py-1.5 text-xs font-medium text-[#E9E3F5] transition hover:border-[#D946EF] hover:text-white disabled:opacity-50"
                 >
                   <RefreshCw
-                    className={`h-3.5 w-3.5 ${loadingSources ? "animate-spin" : ""}`}
+                    className={`h-3.5 w-3.5 ${loadingSources || loadingThumbnails ? "animate-spin" : ""}`}
                   />
                   <span>Làm mới</span>
                 </button>
@@ -307,6 +405,7 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
                 <div className="grid max-h-60 grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3">
                   {visibleSources.map((src) => {
                     const isSelected = selectedSourceId === src.id;
+                    const thumb = thumbnailsById[src.id] || src.thumbnail;
                     return (
                       <button
                         key={src.id}
@@ -319,14 +418,25 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
                         }`}
                       >
                         <div className="relative aspect-video w-full overflow-hidden bg-[#0E0A16]">
-                          {src.thumbnail ? (
+                          {thumb ? (
                             <img
-                              src={src.thumbnail}
+                              src={thumb}
                               alt={src.title}
                               loading="lazy"
                               decoding="async"
                               className="h-full w-full object-cover transition duration-150 group-hover:scale-[1.02]"
                             />
+                          ) : loadingThumbnails ? (
+                            <div className="flex h-full w-full animate-pulse flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-[#231936] via-[#2e2246] to-[#1a1328] px-2 text-center">
+                              {src.kind === "screen" ? (
+                                <Monitor className="h-6 w-6 text-[#B4A7D6]/70" />
+                              ) : (
+                                <AppWindow className="h-6 w-6 text-[#B4A7D6]/70" />
+                              )}
+                              <span className="text-[10px] font-medium text-[#9A8EC2]">
+                                Đang tải ảnh...
+                              </span>
+                            </div>
                           ) : (
                             <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-2 text-center">
                               {src.kind === "screen" ? (

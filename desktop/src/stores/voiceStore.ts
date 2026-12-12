@@ -1,4 +1,5 @@
 import {
+  AudioPresets,
   LocalAudioTrack,
   LocalVideoTrack,
   Participant,
@@ -9,10 +10,16 @@ import {
   RoomEvent,
   Track,
   VideoTrack,
+  type AudioCaptureOptions,
+  type TrackPublishDefaults,
 } from "livekit-client";
 import { create } from "zustand";
 import { api } from "../lib/api";
-import { RemoteAudioController, ZephordMicProcessor } from "../lib/audioPipeline";
+import {
+  isMobileBrowser,
+  RemoteAudioController,
+  ZephordMicProcessor,
+} from "../lib/audioPipeline";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { hasPermission, PERM } from "../lib/permissions";
 import { playPttBeep, playVoiceCue } from "../lib/sound";
@@ -527,6 +534,33 @@ function buildVideoTrackList(room: Room): VoiceVideoTrackItem[] {
   return tracks;
 }
 
+const SPEECH_PUBLISH_DEFAULTS: TrackPublishDefaults = {
+  audioPreset: {
+    ...AudioPresets.speech,
+    maxBitrate: 64_000,
+  },
+  dtx: true,
+  red: true,
+};
+
+function getMicCaptureOptions(audioInputId?: string): AudioCaptureOptions {
+  if (isMobileBrowser()) {
+    return {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+    };
+  }
+  return {
+    ...(audioInputId ? { deviceId: audioInputId } : {}),
+    echoCancellation: true,
+    autoGainControl: true,
+    noiseSuppression: false,
+    channelCount: 1,
+  };
+}
+
 function ensureMicProcessorConfig(): ZephordMicProcessor {
   const settings = useSettingsStore.getState();
   remoteAudioController.setMasterVolume(settings.masterOutputVolume);
@@ -550,6 +584,7 @@ function ensureMicProcessorConfig(): ZephordMicProcessor {
 }
 
 async function attachMicProcessorIfPresent(room: Room): Promise<void> {
+  if (isMobileBrowser()) return;
   const pub = room.localParticipant.getTrackPublication(
     Track.Source.Microphone,
   );
@@ -843,12 +878,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         const room = new Room({
           adaptiveStream: false,
           dynacast: true,
-          audioCaptureDefaults: {
-            ...(settings.audioInputId ? { deviceId: settings.audioInputId } : {}),
-            noiseSuppression: false,
-            echoCancellation: true,
-            autoGainControl: true,
-          },
+          audioCaptureDefaults: getMicCaptureOptions(settings.audioInputId),
+          publishDefaults: SPEECH_PUBLISH_DEFAULTS,
           videoCaptureDefaults: {
             ...(settings.videoInputId ? { deviceId: settings.videoInputId } : {}),
             resolution:
@@ -949,14 +980,35 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             pub: RemoteTrackPublication,
             participant: RemoteParticipant,
           ) => {
+            try {
+              if (typeof track.setPlayoutDelay === "function") {
+                track.setPlayoutDelay(0);
+              }
+              const receiver = (
+                track as unknown as {
+                  receiver?: RTCRtpReceiver & { playoutDelayHint?: number };
+                }
+              ).receiver;
+              if (receiver && "playoutDelayHint" in receiver) {
+                receiver.playoutDelayHint = 0;
+              }
+            } catch {
+              // Ignore unsupported playoutDelayHint
+            }
+
             if (track.kind === Track.Kind.Audio) {
               const { ownerId } = resolvePublisherOwner(room, participant);
               const isScreenAudio =
                 pub.source === Track.Source.ScreenShareAudio;
+              const localId = room.localParticipant.identity;
               if (
                 isScreenAudio &&
-                ownerId === room.localParticipant.identity
+                (ownerId === localId ||
+                  (Boolean(localId) &&
+                    participant.identity === `${localId}__screen`))
               ) {
+                pub.setSubscribed(false);
+                remoteAudioController.detach(`${ownerId}:screen_audio`);
                 syncParticipants();
                 return;
               }
@@ -2050,7 +2102,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     },
 
     applyMicProcessingSettings: async () => {
-      ensureMicProcessorConfig();
+      const mobile = isMobileBrowser();
+      if (!mobile) {
+        ensureMicProcessorConfig();
+      }
       if (!activeRoom) return;
 
       const settings = useSettingsStore.getState();
@@ -2061,13 +2116,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const track = pub?.track;
       if (track instanceof LocalAudioTrack) {
         try {
-          await track.restartTrack({
-            ...(settings.audioInputId ? { deviceId: settings.audioInputId } : {}),
-            noiseSuppression: false,
-            echoCancellation: true,
-            autoGainControl: true,
-          });
-          await attachMicProcessorIfPresent(activeRoom);
+          await track.restartTrack(getMicCaptureOptions(settings.audioInputId));
+          if (!mobile) {
+            await attachMicProcessorIfPresent(activeRoom);
+          }
         } catch (err) {
           console.warn("Failed to apply mic processing constraints:", err);
         }

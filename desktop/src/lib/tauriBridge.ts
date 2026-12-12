@@ -88,6 +88,24 @@ export async function listCaptureSources(): Promise<CaptureSourcesResponse> {
   return invoke<CaptureSourcesResponse>("list_capture_sources");
 }
 
+export async function listCaptureSourcesFast(): Promise<CaptureSourcesResponse> {
+  if (!isTauriRuntime()) {
+    return { screens: [], windows: [] };
+  }
+  return invoke<CaptureSourcesResponse>("list_capture_sources_fast");
+}
+
+export async function captureSourceThumbnails(
+  sourceIds?: string[],
+): Promise<Record<string, string>> {
+  if (!isTauriRuntime()) {
+    return {};
+  }
+  return invoke<Record<string, string>>("capture_source_thumbnails", {
+    sourceIds: sourceIds ?? null,
+  });
+}
+
 export async function startNativeScreenShare(
   config: NativeShareConfig,
 ): Promise<void> {

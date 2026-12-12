@@ -26,10 +26,28 @@ export interface MicDspChain {
 }
 
 const GATE_POLL_MS = 20;
-const GATE_ATTACK_SEC = 0.01;
-const GATE_HOLD_MS = 180;
-const GATE_RELEASE_SEC = 0.12;
-const HIGH_PASS_HZ = 100;
+const GATE_ATTACK_SEC = 0.008;
+const GATE_HOLD_MS = 240;
+const GATE_RELEASE_SEC = 0.15;
+const HIGH_PASS_HZ = 85;
+
+export function isMobileBrowser(): boolean {
+  if (typeof window === "undefined" || typeof navigator === "undefined") {
+    return false;
+  }
+  const ua = navigator.userAgent || "";
+  if ("__TAURI_INTERNALS__" in window || /tauri/i.test(ua)) {
+    return false;
+  }
+  if (
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(
+      ua,
+    )
+  ) {
+    return true;
+  }
+  return navigator.maxTouchPoints > 1 && window.innerWidth <= 1024;
+}
 
 let cachedRnnoiseWasmPromise: Promise<ArrayBuffer> | null = null;
 const rnnoiseContextLoads = new WeakMap<AudioContext, Promise<void>>();
@@ -122,12 +140,12 @@ export async function createMicDspChain(
   const notch50Node = ctx.createBiquadFilter();
   notch50Node.type = "notch";
   notch50Node.frequency.value = 50;
-  notch50Node.Q.value = 10;
+  notch50Node.Q.value = 15;
 
   const notch100Node = ctx.createBiquadFilter();
   notch100Node.type = "notch";
   notch100Node.frequency.value = 100;
-  notch100Node.Q.value = 12;
+  notch100Node.Q.value = 15;
 
   const analyserNode = ctx.createAnalyser();
   analyserNode.fftSize = 512;
@@ -142,9 +160,9 @@ export async function createMicDspChain(
     const gainVal = Math.max(50, Math.min(200, config.micGainPercent)) / 100;
     micGainNode.gain.setTargetAtTime(gainVal, ctx.currentTime, 0.015);
     if (config.limiterEnabled) {
-      limiterNode.threshold.setValueAtTime(-6, ctx.currentTime);
-      limiterNode.knee.setValueAtTime(6, ctx.currentTime);
-      limiterNode.ratio.setValueAtTime(12, ctx.currentTime);
+      limiterNode.threshold.setValueAtTime(-8, ctx.currentTime);
+      limiterNode.knee.setValueAtTime(12, ctx.currentTime);
+      limiterNode.ratio.setValueAtTime(6, ctx.currentTime);
       limiterNode.attack.setValueAtTime(0.003, ctx.currentTime);
       limiterNode.release.setValueAtTime(0.15, ctx.currentTime);
     } else {
@@ -364,9 +382,12 @@ export class ZephordMicProcessor
 }
 
 interface RemoteAudioEntry {
-  elements: Set<HTMLAudioElement>;
-  source: MediaStreamAudioSourceNode;
-  gain: GainNode;
+  track: RemoteTrack;
+  el: HTMLAudioElement;
+  volumePercent: number;
+  isDeafened: boolean;
+  source: MediaStreamAudioSourceNode | null;
+  gain: GainNode | null;
 }
 
 type AudioContextWithSinkId = AudioContext & {
@@ -391,8 +412,6 @@ export function getSharedAudioContext(): AudioContext {
 
 export class RemoteAudioController {
   private audioCtx: AudioContext | null = null;
-  private duckingGain: GainNode | null = null;
-  private masterGain: GainNode | null = null;
   private masterVolumePercent = 100;
   private isAttenuated = false;
   private entries = new Map<string, RemoteAudioEntry>();
@@ -400,21 +419,10 @@ export class RemoteAudioController {
 
   private ensureContext(): AudioContext {
     const ctx = getSharedAudioContext();
-    const isNewRef = this.audioCtx !== ctx || !this.masterGain || !this.duckingGain;
+    const isNewRef = this.audioCtx !== ctx;
     this.audioCtx = ctx;
-    if (isNewRef) {
-      const ducking = ctx.createGain();
-      ducking.gain.value = this.isAttenuated ? 0.5 : 1;
-      const master = ctx.createGain();
-      master.gain.value =
-        Math.max(0, Math.min(200, this.masterVolumePercent)) / 100;
-      ducking.connect(master);
-      master.connect(ctx.destination);
-      this.duckingGain = ducking;
-      this.masterGain = master;
-      if (this.outputDeviceId) {
-        void this.applySinkId(ctx, this.outputDeviceId);
-      }
+    if (isNewRef && this.outputDeviceId) {
+      void this.applySinkId(ctx, this.outputDeviceId);
     }
     return ctx;
   }
@@ -429,26 +437,84 @@ export class RemoteAudioController {
     }
   }
 
+  private computeEffectiveGain(
+    volumePercent: number,
+    isDeafened: boolean,
+  ): number {
+    if (isDeafened) return 0;
+    const clampedVol = Math.max(0, Math.min(200, volumePercent)) / 100;
+    const clampedMaster =
+      Math.max(0, Math.min(200, this.masterVolumePercent)) / 100;
+    const duckMultiplier = this.isAttenuated ? 0.5 : 1;
+    return clampedVol * clampedMaster * duckMultiplier;
+  }
+
+  private teardownEntryWebAudio(entry: RemoteAudioEntry): void {
+    try {
+      entry.source?.disconnect();
+      entry.gain?.disconnect();
+    } catch {
+      // Ignore already disconnected
+    }
+    entry.source = null;
+    entry.gain = null;
+  }
+
+  private applyEntryPlayback(entry: RemoteAudioEntry): void {
+    const effectiveGain = this.computeEffectiveGain(
+      entry.volumePercent,
+      entry.isDeafened,
+    );
+    const shouldUseBoostWebAudio =
+      !isMobileBrowser() &&
+      !entry.isDeafened &&
+      effectiveGain > 1.001 &&
+      Boolean(entry.track.mediaStreamTrack);
+
+    if (!shouldUseBoostWebAudio) {
+      // Standard <audio> element path preserves OS/browser hardware AEC echo reference
+      this.teardownEntryWebAudio(entry);
+      entry.el.muted = entry.isDeafened || effectiveGain <= 0;
+      entry.el.volume = Math.max(0, Math.min(1, effectiveGain));
+      if (entry.el.paused && !entry.el.muted) {
+        void entry.el.play().catch(() => {});
+      }
+      return;
+    }
+
+    // Desktop >100% volume boost path via GainNode (mute raw <audio> to avoid double playback)
+    const ctx = this.ensureContext();
+    entry.el.muted = true;
+    if (!entry.source || !entry.gain) {
+      const stream = new MediaStream([entry.track.mediaStreamTrack!]);
+      const source = ctx.createMediaStreamSource(stream);
+      const gain = ctx.createGain();
+      gain.gain.value = Math.min(4, effectiveGain);
+      source.connect(gain);
+      gain.connect(ctx.destination);
+      entry.source = source;
+      entry.gain = gain;
+    } else {
+      entry.gain.gain.setTargetAtTime(
+        Math.min(4, effectiveGain),
+        ctx.currentTime,
+        0.015,
+      );
+    }
+  }
+
   setMasterVolume(volumePercent: number): void {
     this.masterVolumePercent = Math.max(0, Math.min(200, volumePercent));
-    if (this.audioCtx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(
-        this.masterVolumePercent / 100,
-        this.audioCtx.currentTime,
-        0.02,
-      );
+    for (const entry of this.entries.values()) {
+      this.applyEntryPlayback(entry);
     }
   }
 
   setAttenuated(active: boolean): void {
     if (this.isAttenuated === active) return;
     this.isAttenuated = active;
-    if (this.audioCtx && this.duckingGain) {
-      this.duckingGain.gain.setTargetAtTime(
-        active ? 0.5 : 1,
-        this.audioCtx.currentTime,
-        active ? 0.04 : 0.22,
-      );
+    for (const entry of this.entries.values()) {
+      this.applyEntryPlayback(entry);
     }
   }
 
@@ -458,13 +524,11 @@ export class RemoteAudioController {
       await this.applySinkId(this.audioCtx, deviceId);
     }
     for (const entry of this.entries.values()) {
-      for (const el of entry.elements) {
-        const mediaEl = el as HTMLAudioElement & {
-          setSinkId?: (id: string) => Promise<void>;
-        };
-        if (typeof mediaEl.setSinkId === "function") {
-          void mediaEl.setSinkId(deviceId || "default").catch(() => {});
-        }
+      const mediaEl = entry.el as HTMLAudioElement & {
+        setSinkId?: (id: string) => Promise<void>;
+      };
+      if (typeof mediaEl.setSinkId === "function") {
+        void mediaEl.setSinkId(deviceId || "default").catch(() => {});
       }
     }
   }
@@ -479,50 +543,46 @@ export class RemoteAudioController {
 
     const el = track.attach() as HTMLAudioElement;
     el.autoplay = true;
-    // Mute the raw <audio> element so WebRTC pumps audio while GainNode handles 0-200% boost without echo
-    el.muted = true;
+    el.setAttribute("playsinline", "true");
     el.style.display = "none";
-    document.body.appendChild(el);
 
-    const mediaTrack = track.mediaStreamTrack;
-    if (!mediaTrack) {
-      el.muted = isDeafened;
-      el.volume = Math.max(0, Math.min(1, volumePercent / 100));
-      return;
+    if (this.outputDeviceId) {
+      const mediaEl = el as HTMLAudioElement & {
+        setSinkId?: (id: string) => Promise<void>;
+      };
+      if (typeof mediaEl.setSinkId === "function") {
+        void mediaEl.setSinkId(this.outputDeviceId).catch(() => {});
+      }
     }
 
-    const ctx = this.ensureContext();
-    const stream = new MediaStream([mediaTrack]);
-    const source = ctx.createMediaStreamSource(stream);
-    const gain = ctx.createGain();
-    const clamped = Math.max(0, Math.min(200, volumePercent));
-    gain.gain.value = isDeafened ? 0 : clamped / 100;
+    document.body.appendChild(el);
 
-    source.connect(gain);
-    gain.connect(this.duckingGain ?? ctx.destination);
+    const entry: RemoteAudioEntry = {
+      track,
+      el,
+      volumePercent: Math.max(0, Math.min(200, volumePercent)),
+      isDeafened,
+      source: null,
+      gain: null,
+    };
 
-    this.entries.set(identity, {
-      elements: new Set([el]),
-      source,
-      gain,
-    });
+    this.entries.set(identity, entry);
+    this.applyEntryPlayback(entry);
   }
 
   detach(identity: string): void {
     const entry = this.entries.get(identity);
     if (!entry) return;
 
+    this.teardownEntryWebAudio(entry);
     try {
-      entry.source.disconnect();
-      entry.gain.disconnect();
+      entry.track.detach(entry.el);
     } catch {
-      // Ignore already disconnected
+      // Ignore detach failures
     }
-    for (const el of entry.elements) {
-      el.pause();
-      el.srcObject = null;
-      el.remove();
-    }
+    entry.el.pause();
+    entry.el.srcObject = null;
+    entry.el.remove();
     this.entries.delete(identity);
   }
 
@@ -540,35 +600,25 @@ export class RemoteAudioController {
     isDeafened: boolean,
   ): void {
     const entry = this.entries.get(streamKey);
-    if (!entry || !this.audioCtx) return;
-    const clamped = Math.max(0, Math.min(200, volumePercent));
-    const targetGain = isDeafened ? 0 : clamped / 100;
-    entry.gain.gain.setTargetAtTime(
-      targetGain,
-      this.audioCtx.currentTime,
-      0.015,
-    );
+    if (!entry) return;
+    entry.volumePercent = Math.max(0, Math.min(200, volumePercent));
+    entry.isDeafened = isDeafened;
+    this.applyEntryPlayback(entry);
   }
 
   setDeafenedAll(
     isDeafened: boolean,
     getVolume: (streamKey: string) => number,
   ): void {
-    if (!this.audioCtx) return;
     for (const [streamKey, entry] of this.entries.entries()) {
-      const vol = getVolume(streamKey);
-      const targetGain =
-        isDeafened ? 0 : Math.max(0, Math.min(200, vol)) / 100;
-      entry.gain.gain.setTargetAtTime(
-        targetGain,
-        this.audioCtx.currentTime,
-        0.015,
-      );
+      entry.isDeafened = isDeafened;
+      entry.volumePercent = Math.max(0, Math.min(200, getVolume(streamKey)));
+      this.applyEntryPlayback(entry);
     }
   }
 
   cleanupAll(): void {
-    this.setAttenuated(false);
+    this.isAttenuated = false;
     for (const identity of Array.from(this.entries.keys())) {
       this.detach(identity);
     }

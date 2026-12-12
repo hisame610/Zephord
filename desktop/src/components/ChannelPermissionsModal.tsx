@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Hash,
@@ -35,6 +35,7 @@ interface ChannelPermissionsModalProps {
 type OverwriteState = "deny" | "inherit" | "allow";
 
 const EMPTY_ROLES: Role[] = [];
+const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 
 export function ChannelPermissionsModal({
   isOpen,
@@ -46,11 +47,25 @@ export function ChannelPermissionsModal({
   const roles = useChatStore(
     (s) => s.rolesByServer[server.id] ?? EMPTY_ROLES,
   );
+  const cachedServerOverwrites = useChatStore(
+    (s) => s.overwritesByServer[server.id] ?? EMPTY_OVERWRITES,
+  );
   const loadServerRoles = useChatStore((s) => s.loadServerRoles);
   const loadServers = useChatStore((s) => s.loadServers);
   const setOverwritesForChannel = useChatStore(
     (s) => s.setOverwritesForChannel,
   );
+  const setServerOverwrites = useChatStore((s) => s.setServerOverwrites);
+
+  const cachedChannelOverwrites = useMemo(
+    () =>
+      channel
+        ? cachedServerOverwrites.filter((o) => o.channel_id === channel.id)
+        : EMPTY_OVERWRITES,
+    [cachedServerOverwrites, channel],
+  );
+  const cachedOverwritesRef = useRef(cachedChannelOverwrites);
+  cachedOverwritesRef.current = cachedChannelOverwrites;
 
   const [overwrites, setOverwrites] = useState<ChannelPermissionOverwrite[]>([]);
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
@@ -58,9 +73,9 @@ export function ChannelPermissionsModal({
   const [denyBits, setDenyBits] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastRoleSyncKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -74,9 +89,18 @@ export function ChannelPermissionsModal({
   }, [isOpen, onClose]);
 
   useEffect(() => {
-    if (!isOpen || !token || !channel) return;
+    if (!isOpen || !token || !channel) {
+      lastRoleSyncKeyRef.current = null;
+      return;
+    }
     let cancelled = false;
-    setLoading(true);
+    const cached = cachedOverwritesRef.current;
+    if (cached.length > 0) {
+      setOverwrites(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     setSaved(false);
     setSearchQuery("");
@@ -88,7 +112,7 @@ export function ChannelPermissionsModal({
         if (!cancelled) setOverwrites(list);
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && cached.length === 0) {
           setError(
             formatVietnameseError(err, "Không thể tải phân quyền kênh."),
           );
@@ -129,13 +153,30 @@ export function ChannelPermissionsModal({
   );
 
   useEffect(() => {
-    if (!selectedRoleId) return;
+    if (!selectedRoleId || !channel) return;
+    const syncKey = `${channel.id}:${selectedRoleId}`;
     const ow = overwrites.find((o) => o.role_id === selectedRoleId);
-    setAllowBits(ow?.allow_bits ?? 0);
-    setDenyBits(ow?.deny_bits ?? 0);
-    setSaved(false);
-    setError(null);
-  }, [selectedRoleId, overwrites]);
+    if (lastRoleSyncKeyRef.current !== syncKey) {
+      lastRoleSyncKeyRef.current = syncKey;
+      setAllowBits(ow?.allow_bits ?? 0);
+      setDenyBits(ow?.deny_bits ?? 0);
+      setSaved(false);
+      setError(null);
+    }
+  }, [selectedRoleId, channel, overwrites]);
+
+  const currentRoleOverwrite = useMemo(
+    () => overwrites.find((o) => o.role_id === selectedRoleId) ?? null,
+    [overwrites, selectedRoleId],
+  );
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!selectedRoleId) return false;
+    return (
+      allowBits !== (currentRoleOverwrite?.allow_bits ?? 0) ||
+      denyBits !== (currentRoleOverwrite?.deny_bits ?? 0)
+    );
+  }, [selectedRoleId, currentRoleOverwrite, allowBits, denyBits]);
 
   const filteredSections = useMemo(() => {
     if (!channel) return [];
@@ -190,35 +231,59 @@ export function ChannelPermissionsModal({
     }
   };
 
-  const handleSave = async () => {
-    if (!token || !selectedRoleId || saving) return;
-    setSaving(true);
+  const handleSave = () => {
+    if (!token || !selectedRoleId || !channel) return;
+    const targetRoleId = selectedRoleId;
+    const targetChannelId = channel.id;
+    const nextAllow = allowBits;
+    const nextDeny = denyBits;
+    const prevLocalOverwrites = overwrites;
+    const prevStoreOverwrites =
+      useChatStore.getState().overwritesByServer[server.id] ?? EMPTY_OVERWRITES;
+
+    const optimisticOverwrite: ChannelPermissionOverwrite = {
+      channel_id: targetChannelId,
+      role_id: targetRoleId,
+      allow_bits: nextAllow,
+      deny_bits: nextDeny,
+    };
+
+    // 0ms Optimistic UI update
     setError(null);
-    setSaved(false);
-    try {
-      const updated = await api.upsertChannelOverwrite(
-        token,
-        channel.id,
-        selectedRoleId,
-        {
-          allow_bits: allowBits,
-          deny_bits: denyBits,
-        },
-      );
-      setOverwrites((prev) => {
-        const exists = prev.some((o) => o.role_id === updated.role_id);
-        return exists
-          ? prev.map((o) => (o.role_id === updated.role_id ? updated : o))
-          : [...prev, updated];
+    setOverwrites((prev) => {
+      const exists = prev.some((o) => o.role_id === targetRoleId);
+      return exists
+        ? prev.map((o) =>
+            o.role_id === targetRoleId ? optimisticOverwrite : o,
+          )
+        : [...prev, optimisticOverwrite];
+    });
+    setOverwritesForChannel(server.id, targetChannelId, optimisticOverwrite);
+    setSaved(true);
+
+    void api
+      .upsertChannelOverwrite(token, targetChannelId, targetRoleId, {
+        allow_bits: nextAllow,
+        deny_bits: nextDeny,
+      })
+      .then((updated) => {
+        setOverwrites((prev) => {
+          const exists = prev.some((o) => o.role_id === updated.role_id);
+          return exists
+            ? prev.map((o) => (o.role_id === updated.role_id ? updated : o))
+            : [...prev, updated];
+        });
+        setOverwritesForChannel(server.id, targetChannelId, updated);
+        void loadServers(token);
+      })
+      .catch((err) => {
+        setOverwrites(prevLocalOverwrites);
+        setServerOverwrites(server.id, prevStoreOverwrites);
+        setAllowBits(nextAllow);
+        setDenyBits(nextDeny);
+        setSaved(false);
+        setError(formatVietnameseError(err, "Không thể lưu phân quyền kênh."));
       });
-      setOverwritesForChannel(server.id, channel.id, updated);
-      await loadServers(token);
-      setSaved(true);
-    } catch (err) {
-      setError(formatVietnameseError(err, "Không thể lưu phân quyền kênh."));
-    } finally {
-      setSaving(false);
-    }
   };
 
   return (
@@ -451,7 +516,11 @@ export function ChannelPermissionsModal({
 
           <div className="flex items-center justify-between gap-3 border-t border-purple-500/15 bg-[#161122] px-6 py-4">
             <div className="text-xs text-[#9A8EC2]">
-              {saved ? (
+              {hasUnsavedChanges ? (
+                <span className="font-medium text-amber-300">
+                  Có thay đổi chưa lưu cho vai trò {selectedRole?.name}
+                </span>
+              ) : saved ? (
                 <span className="inline-flex items-center gap-1.5 font-medium text-[#23a55a]">
                   <Check className="h-4 w-4" />
                   Đã lưu phân quyền cho vai trò {selectedRole?.name}
@@ -461,15 +530,29 @@ export function ChannelPermissionsModal({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={saving || loading || !selectedRoleId}
-              className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-5 py-2 text-sm font-semibold text-white shadow-lg transition hover:brightness-110 disabled:opacity-50"
-            >
-              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-              Lưu phân quyền
-            </button>
+            <div className="flex items-center gap-2">
+              {hasUnsavedChanges && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAllowBits(currentRoleOverwrite?.allow_bits ?? 0);
+                    setDenyBits(currentRoleOverwrite?.deny_bits ?? 0);
+                    setSaved(false);
+                  }}
+                  className="rounded-lg border border-purple-500/25 bg-[#251C38] px-3.5 py-2 text-xs font-semibold text-[#E9E3F5] transition hover:text-white"
+                >
+                  Đặt lại
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={loading || !selectedRoleId}
+                className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-5 py-2 text-sm font-semibold text-white shadow-lg transition hover:brightness-110 disabled:opacity-50"
+              >
+                Lưu phân quyền
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -197,24 +197,92 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   updateProfile: async (payload) => {
     const token = get().token;
-    if (!token) {
+    const prevUser = get().user;
+    if (!token || !prevUser) {
       throw new Error("Chưa đăng nhập");
     }
-    const updatedUser = await api.updateProfile(token, payload);
-    set({ user: updatedUser });
 
-    const { activeServerId, loadServerMembers, setCurrentSession } =
-      useChatStore.getState();
-    setCurrentSession(token, {
-      id: updatedUser.id,
-      username: updatedUser.username,
-      display_name: updatedUser.display_name,
-      avatar_url: updatedUser.avatar_url,
-    });
-    if (activeServerId) {
-      void loadServerMembers(token, activeServerId);
+    const nextDisplayName =
+      payload.display_name !== undefined
+        ? payload.display_name
+        : prevUser.display_name;
+    const nextAvatarUrl =
+      payload.avatar_url !== undefined ? payload.avatar_url : prevUser.avatar_url;
+    const nextStatus =
+      payload.status !== undefined ? payload.status : prevUser.status;
+
+    const optimisticUser: User = {
+      ...prevUser,
+      display_name: nextDisplayName,
+      avatar_url: nextAvatarUrl,
+      status: nextStatus,
+    };
+
+    const prevChatState = useChatStore.getState();
+    const prevChatUser = prevChatState.currentUser;
+    const prevMembersByServer = prevChatState.membersByServer;
+    const prevVoicePresence = prevChatState.voicePresenceByChannel;
+
+    // 0ms Optimistic propagation across Auth + Chat + Members + Voice Presence
+    set({ user: optimisticUser });
+
+    const nextMembersByServer: typeof prevMembersByServer = {};
+    for (const [sid, list] of Object.entries(prevMembersByServer)) {
+      nextMembersByServer[sid] = list.map((m) =>
+        m.user_id === prevUser.id
+          ? {
+              ...m,
+              display_name: nextDisplayName,
+              avatar_url: nextAvatarUrl,
+              status: nextStatus,
+            }
+          : m,
+      );
     }
-    return updatedUser;
+
+    const nextVoicePresence: typeof prevVoicePresence = {};
+    for (const [cid, list] of Object.entries(prevVoicePresence)) {
+      nextVoicePresence[cid] = list.map((v) =>
+        v.user_id === prevUser.id
+          ? {
+              ...v,
+              display_name: nextDisplayName,
+              avatar_url: nextAvatarUrl,
+            }
+          : v,
+      );
+    }
+
+    useChatStore.setState({
+      currentUser: {
+        id: prevUser.id,
+        username: prevUser.username,
+        display_name: nextDisplayName,
+        avatar_url: nextAvatarUrl,
+      },
+      membersByServer: nextMembersByServer,
+      voicePresenceByChannel: nextVoicePresence,
+    });
+
+    try {
+      const updatedUser = await api.updateProfile(token, payload);
+      set({ user: updatedUser });
+      useChatStore.getState().setCurrentSession(token, {
+        id: updatedUser.id,
+        username: updatedUser.username,
+        display_name: updatedUser.display_name,
+        avatar_url: updatedUser.avatar_url,
+      });
+      return updatedUser;
+    } catch (err) {
+      set({ user: prevUser });
+      useChatStore.setState({
+        currentUser: prevChatUser,
+        membersByServer: prevMembersByServer,
+        voicePresenceByChannel: prevVoicePresence,
+      });
+      throw err;
+    }
   },
 
   clearError: () => set({ error: null }),

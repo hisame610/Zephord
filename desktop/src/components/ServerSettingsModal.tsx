@@ -1,4 +1,4 @@
-import { DragEvent, useEffect, useMemo, useState } from "react";
+import { DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -65,6 +65,23 @@ function normalizeSearchText(raw: string): string {
     .replace(/[\u0300-\u036f]/g, "");
 }
 
+function computeHighestRoleColor(
+  serverRoles: Role[],
+  roleIds: string[],
+): string | null {
+  let bestPos = -1;
+  let bestColor: string | null = null;
+  for (const r of serverRoles) {
+    if (!roleIds.includes(r.id)) continue;
+    const trimmed = r.color?.trim();
+    if (trimmed && r.position >= bestPos) {
+      bestPos = r.position;
+      bestColor = trimmed;
+    }
+  }
+  return bestColor;
+}
+
 export function ServerSettingsModal({
   isOpen,
   onClose,
@@ -79,6 +96,7 @@ export function ServerSettingsModal({
     (s) => s.membersByServer[server.id] ?? EMPTY_MEMBERS,
   );
   const setRolesForServer = useChatStore((s) => s.setRolesForServer);
+  const setMembersForServer = useChatStore((s) => s.setMembersForServer);
   const loadServerRoles = useChatStore((s) => s.loadServerRoles);
   const loadServerMembers = useChatStore((s) => s.loadServerMembers);
   const loadServers = useChatStore((s) => s.loadServers);
@@ -93,25 +111,22 @@ export function ServerSettingsModal({
   const [activeTab, setActiveTab] = useState<SettingsTab>("roles");
   const [roleSubTab, setRoleSubTab] = useState<RoleSubTab>("permissions");
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
+  const lastSyncedRoleIdRef = useRef<string | null>(null);
 
   const [editName, setEditName] = useState("");
   const [editColor, setEditColor] = useState<string | null>(DEFAULT_ROLE_COLOR);
   const [editHoist, setEditHoist] = useState(false);
   const [editPermissions, setEditPermissions] = useState(0);
   const [permSearch, setPermSearch] = useState("");
-  const [savingRole, setSavingRole] = useState(false);
-  const [creatingRole, setCreatingRole] = useState(false);
   const [reorderingRoles, setReorderingRoles] = useState(false);
   const [draggingRoleId, setDraggingRoleId] = useState<string | null>(null);
   const [dragOverRoleId, setDragOverRoleId] = useState<string | null>(null);
-  const [togglingMemberId, setTogglingMemberId] = useState<string | null>(null);
   const [startingPreview, setStartingPreview] = useState(false);
   const [roleError, setRoleError] = useState<string | null>(null);
   const [roleSaved, setRoleSaved] = useState(false);
 
   const [bans, setBans] = useState<ServerBan[]>([]);
   const [loadingBans, setLoadingBans] = useState(false);
-  const [unbanningUserId, setUnbanningUserId] = useState<string | null>(null);
   const [bansError, setBansError] = useState<string | null>(null);
 
   const myMember = useMemo(
@@ -126,7 +141,10 @@ export function ServerSettingsModal({
     isOwner || hasPermission(server.my_permissions, PERM.ADMINISTRATOR);
 
   useEffect(() => {
-    if (!isOpen || !token) return;
+    if (!isOpen || !token) {
+      lastSyncedRoleIdRef.current = null;
+      return;
+    }
     setRoleError(null);
     setBansError(null);
     setRoleSaved(false);
@@ -200,14 +218,33 @@ export function ServerSettingsModal({
   );
 
   useEffect(() => {
-    if (!selectedRole) return;
-    setEditName(selectedRole.name);
-    setEditColor(selectedRole.color);
-    setEditHoist(Boolean(selectedRole.hoist));
-    setEditPermissions(selectedRole.permissions);
-    setRoleError(null);
-    setRoleSaved(false);
+    if (!selectedRole) {
+      lastSyncedRoleIdRef.current = null;
+      return;
+    }
+    if (lastSyncedRoleIdRef.current !== selectedRole.id) {
+      lastSyncedRoleIdRef.current = selectedRole.id;
+      setEditName(selectedRole.name);
+      setEditColor(selectedRole.color);
+      setEditHoist(Boolean(selectedRole.hoist));
+      setEditPermissions(selectedRole.permissions);
+      setRoleError(null);
+      setRoleSaved(false);
+    }
   }, [selectedRole]);
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!selectedRole) return false;
+    if (selectedRole.is_default) {
+      return editPermissions !== selectedRole.permissions;
+    }
+    return (
+      (editName.trim() || selectedRole.name) !== selectedRole.name ||
+      (editColor ?? null) !== (selectedRole.color ?? null) ||
+      Boolean(editHoist) !== Boolean(selectedRole.hoist) ||
+      editPermissions !== selectedRole.permissions
+    );
+  }, [selectedRole, editName, editColor, editHoist, editPermissions]);
 
   const filteredPermissionGroups = useMemo(() => {
     const q = normalizeSearchText(permSearch.trim());
@@ -230,80 +267,170 @@ export function ServerSettingsModal({
     return role.position < actorHighestPos;
   };
 
-  const handleCreateRole = async () => {
-    if (!token || creatingRole) return;
-    setCreatingRole(true);
+  const handleCreateRole = () => {
+    if (!token) return;
+    const prevRoles = roles;
+    const customList = roles.filter((r) => !r.is_default);
+    const maxPos = customList.reduce((acc, r) => Math.max(acc, r.position), 0);
+    const nextPos = isOwner
+      ? maxPos + 1
+      : Math.max(1, Math.min(maxPos + 1, actorHighestPos - 1));
+    const tempRoleId = `temp-role-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const optimisticRole: Role = {
+      id: tempRoleId,
+      server_id: server.id,
+      name: "Vai trò mới",
+      color: DEFAULT_ROLE_COLOR,
+      permissions: 0,
+      position: nextPos,
+      is_default: false,
+      hoist: false,
+      created_at: new Date().toISOString(),
+    };
+
+    const nextRoles = [optimisticRole, ...customList, ...(roles.filter((r) => r.is_default))].sort((a, b) => {
+      if (a.is_default !== b.is_default) return a.is_default ? 1 : -1;
+      return b.position - a.position;
+    });
+
     setRoleError(null);
-    try {
-      const customRoles = roles.filter((r) => !r.is_default);
-      const maxPos = customRoles.reduce((acc, r) => Math.max(acc, r.position), 0);
-      const nextPos = isOwner
-        ? maxPos + 1
-        : Math.max(1, Math.min(maxPos + 1, actorHighestPos - 1));
-      const created = await api.createRole(token, server.id, {
+    setRolesForServer(server.id, nextRoles);
+    setSelectedRoleId(tempRoleId);
+    setRoleSubTab("permissions");
+
+    void api
+      .createRole(token, server.id, {
         name: "Vai trò mới",
         color: DEFAULT_ROLE_COLOR,
         permissions: 0,
         position: nextPos,
         hoist: false,
+      })
+      .then((created) => {
+        const latestRoles = useChatStore.getState().rolesByServer[server.id] ?? [];
+        const hasReal = latestRoles.some((r) => r.id === created.id);
+        const merged = hasReal
+          ? latestRoles
+              .filter((r) => r.id !== tempRoleId)
+              .map((r) => (r.id === created.id ? created : r))
+          : latestRoles.map((r) => (r.id === tempRoleId ? created : r));
+        setRolesForServer(server.id, merged);
+        lastSyncedRoleIdRef.current = created.id;
+        setSelectedRoleId((curr) => (curr === tempRoleId ? created.id : curr));
+      })
+      .catch((err) => {
+        setRolesForServer(server.id, prevRoles);
+        setSelectedRoleId(prevRoles[0]?.id ?? null);
+        setRoleError(formatVietnameseError(err, "Không thể tạo vai trò mới."));
       });
-      await loadServerRoles(token, server.id);
-      setSelectedRoleId(created.id);
-      setRoleSubTab("permissions");
-    } catch (err) {
-      setRoleError(
-        formatVietnameseError(err, "Không thể tạo vai trò mới."),
-      );
-    } finally {
-      setCreatingRole(false);
-    }
   };
 
-  const handleSaveRole = async () => {
-    if (!token || !selectedRole || savingRole) return;
-    setSavingRole(true);
+  const handleSaveRole = () => {
+    if (!token || !selectedRole) return;
+    if (selectedRole.id.startsWith("temp-role-")) return;
+
+    const targetRole = selectedRole;
+    const prevRoles = roles;
+    const prevMembers = members;
+    const savedName = targetRole.is_default
+      ? targetRole.name
+      : editName.trim() || targetRole.name;
+    const savedColor = targetRole.is_default ? null : editColor;
+    const savedHoist = targetRole.is_default ? false : editHoist;
+    const savedPerms = editPermissions;
+
+    const optimisticRole: Role = {
+      ...targetRole,
+      name: savedName,
+      color: savedColor,
+      hoist: savedHoist,
+      permissions: savedPerms,
+    };
+
+    const nextRoles = roles.map((r) =>
+      r.id === targetRole.id ? optimisticRole : r,
+    );
+    const nextMembers = members.map((m) =>
+      m.role_ids.includes(targetRole.id)
+        ? { ...m, role_color: computeHighestRoleColor(nextRoles, m.role_ids) }
+        : m,
+    );
+
+    // 0ms Optimistic UI update
     setRoleError(null);
-    setRoleSaved(false);
-    try {
-      const payload = selectedRole.is_default
-        ? { permissions: editPermissions }
-        : {
-            name: editName.trim() || selectedRole.name,
-            ...(editColor ? { color: editColor } : { clear_color: true }),
-            permissions: editPermissions,
-            hoist: editHoist,
-          };
-      const updated = await api.updateRole(
-        token,
-        server.id,
-        selectedRole.id,
-        payload,
-      );
-      setRolesForServer(
-        server.id,
-        roles.map((r) => (r.id === updated.id ? updated : r)),
-      );
-      await loadServerMembers(token, server.id);
-      await loadServers(token);
-      setRoleSaved(true);
-    } catch (err) {
-      setRoleError(formatVietnameseError(err, "Không thể lưu vai trò."));
-    } finally {
-      setSavingRole(false);
-    }
+    setRolesForServer(server.id, nextRoles);
+    setMembersForServer(server.id, nextMembers);
+    setRoleSaved(true);
+
+    const payload = targetRole.is_default
+      ? { permissions: savedPerms }
+      : {
+          name: savedName,
+          ...(savedColor ? { color: savedColor } : { clear_color: true }),
+          permissions: savedPerms,
+          hoist: savedHoist,
+        };
+
+    void api
+      .updateRole(token, server.id, targetRole.id, payload)
+      .then((updated) => {
+        const latestRoles = useChatStore.getState().rolesByServer[server.id] ?? [];
+        setRolesForServer(
+          server.id,
+          latestRoles.map((r) => (r.id === updated.id ? updated : r)),
+        );
+        void loadServers(token);
+      })
+      .catch((err) => {
+        setRolesForServer(server.id, prevRoles);
+        setMembersForServer(server.id, prevMembers);
+        setEditName(savedName);
+        setEditColor(savedColor);
+        setEditHoist(savedHoist);
+        setEditPermissions(savedPerms);
+        setRoleSaved(false);
+        setRoleError(formatVietnameseError(err, "Không thể lưu vai trò."));
+      });
   };
 
-  const handleDeleteRole = async (role: Role) => {
+  const handleDeleteRole = (role: Role) => {
     if (!token || role.is_default) return;
+    const prevRoles = roles;
+    const prevMembers = members;
+    const prevSelected = selectedRoleId;
+
+    const nextRoles = roles.filter((r) => r.id !== role.id);
+    const nextMembers = members.map((m) => {
+      if (!m.role_ids.includes(role.id)) return m;
+      const nextIds = m.role_ids.filter((id) => id !== role.id);
+      return {
+        ...m,
+        role_ids: nextIds,
+        role_color: computeHighestRoleColor(nextRoles, nextIds),
+      };
+    });
+
     setRoleError(null);
-    try {
-      await api.deleteRole(token, server.id, role.id);
-      await loadServerRoles(token, server.id);
-      await loadServerMembers(token, server.id);
-      await loadServers(token);
-    } catch (err) {
-      setRoleError(formatVietnameseError(err, "Không thể xóa vai trò."));
+    setRolesForServer(server.id, nextRoles);
+    setMembersForServer(server.id, nextMembers);
+    if (prevSelected === role.id) {
+      setSelectedRoleId(nextRoles[0]?.id ?? null);
     }
+
+    if (role.id.startsWith("temp-role-")) return;
+
+    void api
+      .deleteRole(token, server.id, role.id)
+      .then(() => {
+        void loadServers(token);
+      })
+      .catch((err) => {
+        setRolesForServer(server.id, prevRoles);
+        setMembersForServer(server.id, prevMembers);
+        setSelectedRoleId(prevSelected);
+        setRoleError(formatVietnameseError(err, "Không thể xóa vai trò."));
+      });
   };
 
   const handleRoleDragStart = (
@@ -403,38 +530,51 @@ export function ServerSettingsModal({
     }
   };
 
-  const handleToggleMemberRole = async (
+  const handleToggleMemberRole = (
     memberUserId: string,
     currentlyHas: boolean,
   ) => {
-    if (
-      !token ||
-      !selectedRole ||
-      selectedRole.is_default ||
-      togglingMemberId
-    ) {
-      return;
-    }
+    if (!token || !selectedRole || selectedRole.is_default) return;
+    if (selectedRole.id.startsWith("temp-role-")) return;
     const member = members.find((m) => m.user_id === memberUserId);
     if (!member) return;
 
+    const targetRoleId = selectedRole.id;
+    const prevMembers = members;
     const nextRoleIds = currentlyHas
-      ? member.role_ids.filter((id) => id !== selectedRole.id)
-      : [...member.role_ids, selectedRole.id];
+      ? member.role_ids.filter((id) => id !== targetRoleId)
+      : [...member.role_ids, targetRoleId];
+    const nextColor = computeHighestRoleColor(roles, nextRoleIds);
 
-    setTogglingMemberId(memberUserId);
+    const optimisticMembers = members.map((m) =>
+      m.user_id === memberUserId
+        ? { ...m, role_ids: nextRoleIds, role_color: nextColor }
+        : m,
+    );
+
+    // 0ms Optimistic UI update
     setRoleError(null);
-    try {
-      await api.setMemberRoles(token, server.id, memberUserId, nextRoleIds);
-      await loadServerMembers(token, server.id);
-      if (memberUserId === currentUser?.id) {
-        await loadServers(token);
-      }
-    } catch (err) {
-      setRoleError(formatVietnameseError(err, "Không thể gán vai trò."));
-    } finally {
-      setTogglingMemberId(null);
-    }
+    setMembersForServer(server.id, optimisticMembers);
+
+    void api
+      .setMemberRoles(token, server.id, memberUserId, nextRoleIds)
+      .then((updatedMember) => {
+        const latestMembers =
+          useChatStore.getState().membersByServer[server.id] ?? [];
+        setMembersForServer(
+          server.id,
+          latestMembers.map((m) =>
+            m.user_id === memberUserId ? updatedMember : m,
+          ),
+        );
+        if (memberUserId === currentUser?.id) {
+          void loadServers(token);
+        }
+      })
+      .catch((err) => {
+        setMembersForServer(server.id, prevMembers);
+        setRoleError(formatVietnameseError(err, "Không thể gán vai trò."));
+      });
   };
 
   const handlePreviewRole = async () => {
@@ -453,20 +593,17 @@ export function ServerSettingsModal({
     }
   };
 
-  const handleUnban = async (userId: string) => {
-    if (!token || unbanningUserId) return;
-    setUnbanningUserId(userId);
+  const handleUnban = (userId: string) => {
+    if (!token) return;
+    const prevBans = bans;
     setBansError(null);
-    try {
-      await api.unbanMember(token, server.id, userId);
-      setBans((prev) => prev.filter((b) => b.user_id !== userId));
-    } catch (err) {
+    setBans((prev) => prev.filter((b) => b.user_id !== userId));
+    void api.unbanMember(token, server.id, userId).catch((err) => {
+      setBans(prevBans);
       setBansError(
         formatVietnameseError(err, "Không thể gỡ cấm thành viên."),
       );
-    } finally {
-      setUnbanningUserId(null);
-    }
+    });
   };
 
   const customRoles = roles.filter((r) => !r.is_default);
@@ -550,14 +687,9 @@ export function ServerSettingsModal({
                 <button
                   type="button"
                   onClick={handleCreateRole}
-                  disabled={creatingRole}
-                  className="btn-accent-gradient mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition disabled:opacity-50"
+                  className="btn-accent-gradient mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition"
                 >
-                  {creatingRole ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Plus className="h-3.5 w-3.5" />
-                  )}
+                  <Plus className="h-3.5 w-3.5" />
                   Tạo vai trò mới
                 </button>
 
@@ -1003,10 +1135,7 @@ export function ServerSettingsModal({
 
                               <button
                                 type="button"
-                                disabled={
-                                  !canAssignTarget ||
-                                  togglingMemberId === member.user_id
-                                }
+                                disabled={!canAssignTarget}
                                 onClick={() =>
                                   handleToggleMemberRole(
                                     member.user_id,
@@ -1019,11 +1148,7 @@ export function ServerSettingsModal({
                                     : "btn-accent-gradient text-white"
                                 }`}
                               >
-                                {togglingMemberId === member.user_id
-                                  ? "Đang cập nhật..."
-                                  : hasRole
-                                    ? "Gỡ vai trò"
-                                    : "Gán vai trò"}
+                                {hasRole ? "Gỡ vai trò" : "Gán vai trò"}
                               </button>
                             </div>
                           );
@@ -1033,24 +1158,43 @@ export function ServerSettingsModal({
 
                     {roleSubTab === "permissions" &&
                       canEditRole(selectedRole) && (
-                        <div className="flex items-center justify-end gap-3 border-t border-[#1e1f22] bg-[#2b2d31] px-6 py-3.5">
-                          {roleSaved && (
-                            <span className="flex items-center gap-1 text-xs font-medium text-[#23a55a]">
-                              <Check className="h-3.5 w-3.5" />
-                              Đã lưu thay đổi
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={handleSaveRole}
-                            disabled={savingRole}
-                            className="btn-accent-gradient flex items-center gap-1.5 rounded-lg px-5 py-2 text-xs font-semibold text-white transition disabled:opacity-50"
-                          >
-                            {savingRole && (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <div className="flex items-center justify-between gap-3 border-t border-[#1e1f22] bg-[#2b2d31] px-6 py-3.5">
+                          <div>
+                            {hasUnsavedChanges ? (
+                              <span className="text-xs font-medium text-amber-300">
+                                Bạn có thay đổi chưa lưu
+                              </span>
+                            ) : roleSaved ? (
+                              <span className="flex items-center gap-1 text-xs font-medium text-[#23a55a]">
+                                <Check className="h-3.5 w-3.5" />
+                                Đã lưu thay đổi
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            {hasUnsavedChanges && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditName(selectedRole.name);
+                                  setEditColor(selectedRole.color);
+                                  setEditHoist(Boolean(selectedRole.hoist));
+                                  setEditPermissions(selectedRole.permissions);
+                                  setRoleSaved(false);
+                                }}
+                                className="rounded-lg border border-[#3f4147] bg-[#232428] px-3.5 py-2 text-xs font-semibold text-[#ede9fe] transition hover:text-white"
+                              >
+                                Đặt lại
+                              </button>
                             )}
-                            Lưu thay đổi
-                          </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveRole}
+                              className="btn-accent-gradient flex items-center gap-1.5 rounded-lg px-5 py-2 text-xs font-semibold text-white transition"
+                            >
+                              Lưu thay đổi
+                            </button>
+                          </div>
                         </div>
                       )}
                   </>
@@ -1106,13 +1250,10 @@ export function ServerSettingsModal({
 
                       <button
                         type="button"
-                        disabled={unbanningUserId === ban.user_id}
                         onClick={() => handleUnban(ban.user_id)}
-                        className="shrink-0 rounded-lg bg-[#404249] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#5865f2] disabled:opacity-50"
+                        className="shrink-0 rounded-lg bg-[#404249] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#5865f2]"
                       >
-                        {unbanningUserId === ban.user_id
-                          ? "Đang gỡ..."
-                          : "Gỡ cấm"}
+                        Gỡ cấm
                       </button>
                     </div>
                   ))}

@@ -62,7 +62,9 @@ pub struct MemberPermContext {
     pub owner_id: Uuid,
     pub base_permissions: i64,
     pub highest_position: i32,
+    pub server_roles: Vec<Role>,
     pub member_role_ids: Vec<Uuid>,
+    #[allow(dead_code)]
     pub default_role_id: Option<Uuid>,
     pub timeout_until: Option<DateTime<Utc>>,
     pub server_muted: bool,
@@ -120,6 +122,22 @@ impl MemberPermContext {
 
 #[derive(Debug, sqlx::FromRow)]
 struct ServerMembershipRow {
+    owner_id: Uuid,
+    is_member: bool,
+    timeout_until: Option<DateTime<Utc>>,
+    server_muted: Option<bool>,
+    server_deafened: Option<bool>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ChannelMembershipRow {
+    id: Uuid,
+    server_id: Uuid,
+    name: String,
+    kind: String,
+    position: i32,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
     owner_id: Uuid,
     is_member: bool,
     timeout_until: Option<DateTime<Utc>>,
@@ -298,6 +316,7 @@ pub async fn load_member_perm_context(
         owner_id: membership.owner_id,
         base_permissions,
         highest_position,
+        server_roles,
         member_role_ids,
         default_role_id,
         timeout_until: membership.timeout_until,
@@ -311,15 +330,55 @@ pub async fn load_channel_perm_context(
     channel_id: Uuid,
     user_id: Uuid,
 ) -> AppResult<(Channel, MemberPermContext, i64)> {
-    let channel_fut = sqlx::query_as::<_, Channel>(
+    let channel_membership_fut = sqlx::query_as::<_, ChannelMembershipRow>(
         r#"
-        SELECT id, server_id, name, kind, position, created_at, updated_at
-        FROM channels
-        WHERE id = $1
+        SELECT
+            c.id,
+            c.server_id,
+            c.name,
+            c.kind,
+            c.position,
+            c.created_at,
+            c.updated_at,
+            s.owner_id,
+            (sm.user_id IS NOT NULL) AS is_member,
+            sm.timeout_until,
+            sm.server_muted,
+            sm.server_deafened
+        FROM channels c
+        INNER JOIN servers s ON s.id = c.server_id
+        LEFT JOIN server_members sm
+            ON sm.server_id = s.id AND sm.user_id = $2
+        WHERE c.id = $1
         "#,
     )
     .bind(channel_id)
+    .bind(user_id)
     .fetch_optional(pool);
+
+    let roles_fut = sqlx::query_as::<_, Role>(
+        r#"
+        SELECT r.id, r.server_id, r.name, r.color, r.permissions, r.position, r.is_default, r.hoist, r.created_at
+        FROM roles r
+        INNER JOIN channels c ON c.server_id = r.server_id
+        WHERE c.id = $1
+        ORDER BY r.position ASC, r.created_at ASC
+        "#,
+    )
+    .bind(channel_id)
+    .fetch_all(pool);
+
+    let member_roles_fut = sqlx::query_scalar::<_, Uuid>(
+        r#"
+        SELECT mr.role_id
+        FROM member_roles mr
+        INNER JOIN channels c ON c.server_id = mr.server_id
+        WHERE c.id = $1 AND mr.user_id = $2
+        "#,
+    )
+    .bind(channel_id)
+    .bind(user_id)
+    .fetch_all(pool);
 
     let overwrites_fut = sqlx::query_as::<_, ChannelPermissionOverwrite>(
         r#"
@@ -331,18 +390,57 @@ pub async fn load_channel_perm_context(
     .bind(channel_id)
     .fetch_all(pool);
 
-    let (channel_opt, overwrites) = tokio::try_join!(channel_fut, overwrites_fut)?;
-    let channel =
-        channel_opt.ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
+    let (cm_opt, server_roles, member_role_ids, overwrites) = tokio::try_join!(
+        channel_membership_fut,
+        roles_fut,
+        member_roles_fut,
+        overwrites_fut,
+    )?;
 
-    let ctx = load_member_perm_context(pool, channel.server_id, user_id).await?;
+    let cm = cm_opt
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
+
+    if !cm.is_member {
+        return Err(AppError::Forbidden(
+            "Bạn không phải là thành viên của server này.".to_string(),
+        ));
+    }
+
+    let channel = Channel {
+        id: cm.id,
+        server_id: cm.server_id,
+        name: cm.name,
+        kind: cm.kind,
+        position: cm.position,
+        created_at: cm.created_at,
+        updated_at: cm.updated_at,
+    };
+
+    let is_owner = cm.owner_id == user_id;
+    let default_role_id = server_roles.iter().find(|r| r.is_default).map(|r| r.id);
+    let base_permissions = compute_base_permissions(is_owner, &server_roles, &member_role_ids);
+    let highest_position = highest_role_position(&server_roles, &member_role_ids);
     let channel_perms = compute_channel_permissions(
-        ctx.is_owner(),
-        ctx.base_permissions,
-        ctx.default_role_id,
-        &ctx.member_role_ids,
+        is_owner,
+        base_permissions,
+        default_role_id,
+        &member_role_ids,
         &overwrites,
     );
+
+    let ctx = MemberPermContext {
+        server_id: cm.server_id,
+        user_id,
+        owner_id: cm.owner_id,
+        base_permissions,
+        highest_position,
+        server_roles,
+        member_role_ids,
+        default_role_id,
+        timeout_until: cm.timeout_until,
+        server_muted: cm.server_muted.unwrap_or(false),
+        server_deafened: cm.server_deafened.unwrap_or(false),
+    };
 
     Ok((channel, ctx, channel_perms))
 }

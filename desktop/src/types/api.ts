@@ -194,6 +194,10 @@ export interface Message {
   reactions: MessageReactionSummary[];
   attachments: Attachment[];
   optimistic?: boolean;
+  tempId?: string;
+  sendFailed?: boolean;
+  sendError?: string;
+  replyToOriginal?: Message | null;
 }
 
 export interface VoiceTokenResponse {
@@ -219,15 +223,18 @@ export type ClientWsEvent =
       content: string;
       reply_to_id?: string | null;
       attachment_ids?: string[];
+      client_temp_id?: string;
     }
   | {
       type: "edit_message";
       message_id: string;
       content: string;
+      client_temp_id?: string;
     }
   | {
       type: "delete_message";
       message_id: string;
+      client_temp_id?: string;
     }
   | {
       type: "typing";
@@ -238,6 +245,7 @@ export type ClientWsEvent =
       channel_id: string;
       message_id: string;
       emoji: string;
+      client_temp_id?: string;
     }
   | {
       type: "voice_join";
@@ -281,6 +289,7 @@ export type ServerWsEvent =
       type: "message_created";
       server_id: string;
       message: Message;
+      client_temp_id?: string;
     }
   | {
       type: "message_updated";
@@ -393,6 +402,7 @@ export type ServerWsEvent =
   | {
       type: "error";
       message: string;
+      client_temp_id?: string;
     };
 
 export type MicMode = "voice_activity" | "push_to_talk";

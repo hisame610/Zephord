@@ -1,5 +1,5 @@
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
         attachment::Attachment,
         message::{MessageReactionSummary, MessageResponse, MessageRow},
     },
+    ws::{hub::WsHub, protocol::ServerWsEvent},
 };
 
 #[derive(Debug, sqlx::FromRow)]
@@ -85,6 +86,22 @@ pub async fn get_server_member_ids(pool: &PgPool, server_id: Uuid) -> AppResult<
     .await?;
 
     Ok(user_ids)
+}
+
+pub fn spawn_server_broadcast(
+    pool: PgPool,
+    ws_hub: Arc<WsHub>,
+    server_id: Uuid,
+    event: ServerWsEvent,
+) {
+    tokio::spawn(async move {
+        match get_server_member_ids(&pool, server_id).await {
+            Ok(member_ids) => ws_hub.broadcast_to_users(&member_ids, &event),
+            Err(err) => {
+                tracing::warn!(server_id = %server_id, error = %err, "Async WS broadcast member lookup failed");
+            }
+        }
+    });
 }
 
 pub async fn fetch_reactions_rows(

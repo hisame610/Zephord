@@ -120,29 +120,44 @@ pub async fn update_me(
         updated.avatar_url.clone(),
     );
 
-    let recipient_ids = sqlx::query_scalar::<_, Uuid>(
-        r#"
-        SELECT DISTINCT sm2.user_id
-        FROM server_members sm1
-        INNER JOIN server_members sm2 ON sm2.server_id = sm1.server_id
-        WHERE sm1.user_id = $1
-        UNION
-        SELECT $1::uuid
-        "#,
-    )
-    .bind(updated.id)
-    .fetch_all(&state.pool)
-    .await?;
+    let pool = state.pool.clone();
+    let ws_hub = state.ws_hub.clone();
+    let updated_id = updated.id;
+    let display_name = updated.display_name.clone();
+    let avatar_url = updated.avatar_url.clone();
+    let status = updated.status.clone();
 
-    state.ws_hub.broadcast_to_users(
-        &recipient_ids,
-        &ServerWsEvent::UserProfileUpdated {
-            user_id: updated.id,
-            display_name: updated.display_name.clone(),
-            avatar_url: updated.avatar_url.clone(),
-            status: updated.status.clone(),
-        },
-    );
+    tokio::spawn(async move {
+        match sqlx::query_scalar::<_, Uuid>(
+            r#"
+            SELECT DISTINCT sm2.user_id
+            FROM server_members sm1
+            INNER JOIN server_members sm2 ON sm2.server_id = sm1.server_id
+            WHERE sm1.user_id = $1
+            UNION
+            SELECT $1::uuid
+            "#,
+        )
+        .bind(updated_id)
+        .fetch_all(&pool)
+        .await
+        {
+            Ok(recipient_ids) => {
+                ws_hub.broadcast_to_users(
+                    &recipient_ids,
+                    &ServerWsEvent::UserProfileUpdated {
+                        user_id: updated_id,
+                        display_name,
+                        avatar_url,
+                        status,
+                    },
+                );
+            }
+            Err(err) => {
+                tracing::warn!(user_id = %updated_id, error = %err, "Async UserProfileUpdated broadcast failed");
+            }
+        }
+    });
 
     Ok(Json(updated.into()))
 }

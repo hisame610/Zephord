@@ -7,7 +7,7 @@ use std::{
 };
 
 use livekit::{
-    options::TrackPublishOptions,
+    options::{AudioEncoding, TrackPublishOptions},
     prelude::*,
     webrtc::{
         audio_source::{native::NativeAudioSource, AudioSourceOptions, RtcAudioSource},
@@ -24,8 +24,8 @@ const NUM_CHANNELS: u32 = 2;
 const SAMPLES_PER_CHANNEL_10MS: u32 = 480;
 const FRAME_SAMPLES_10MS: usize = (SAMPLES_PER_CHANNEL_10MS * NUM_CHANNELS) as usize;
 const BLOCK_ALIGN: usize = (NUM_CHANNELS as usize) * std::mem::size_of::<i16>();
-const BUFFER_DURATION_HNS: i64 = 200_000; // 20 ms
-const EVENT_WAIT_TIMEOUT_MS: u32 = 20;
+const BUFFER_DURATION_HNS: i64 = 100_000; // 10 ms
+const EVENT_WAIT_TIMEOUT_MS: u32 = 10;
 
 pub struct NativeAudioCaptureHandle {
     audio_stop: Arc<AtomicBool>,
@@ -230,8 +230,8 @@ fn run_wasapi_capture_thread(
             }
         }
 
-        if pending.len() > FRAME_SAMPLES_10MS * 20 {
-            let drop_count = pending.len() - FRAME_SAMPLES_10MS * 10;
+        if pending.len() > FRAME_SAMPLES_10MS * 4 {
+            let drop_count = pending.len() - FRAME_SAMPLES_10MS * 2;
             pending.drain(..drop_count);
         }
 
@@ -260,7 +260,7 @@ pub async fn start_native_audio_capture(
     source_kind: &str,
     source_pid: Option<u32>,
 ) -> Result<NativeAudioCaptureHandle, String> {
-    let (audio_tx, mut audio_rx) = mpsc::channel::<Vec<i16>>(64);
+    let (audio_tx, mut audio_rx) = mpsc::channel::<Vec<i16>>(3);
     let (init_tx, init_rx) = oneshot::channel::<Result<String, String>>();
     let audio_stop = Arc::new(AtomicBool::new(false));
 
@@ -312,7 +312,7 @@ pub async fn start_native_audio_capture(
         },
         SAMPLE_RATE,
         NUM_CHANNELS,
-        100,
+        20,
     );
 
     let local_audio_track = LocalAudioTrack::create_audio_track(
@@ -322,6 +322,11 @@ pub async fn start_native_audio_capture(
 
     let publish_options = TrackPublishOptions {
         source: TrackSource::ScreenshareAudio,
+        dtx: false,
+        red: false,
+        audio_encoding: Some(AudioEncoding {
+            max_bitrate: 128_000,
+        }),
         ..Default::default()
     };
 

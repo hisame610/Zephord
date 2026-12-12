@@ -15,13 +15,26 @@ use crate::{
         server::ServerMemberResponse,
     },
     permissions::{
-        build_member_response, has_permission, load_channel_perm_context,
-        load_member_perm_context, perm,
+        has_permission, highest_role_color, load_channel_perm_context, load_member_perm_context,
+        perm,
     },
-    routes::permissions::get_server_member_ids,
+    routes::permissions::spawn_server_broadcast,
     state::AppState,
     ws::protocol::ServerWsEvent,
 };
+
+#[derive(Debug, sqlx::FromRow)]
+struct TargetMemberProfileRow {
+    user_id: Uuid,
+    username: String,
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+    role: String,
+    status: String,
+    timeout_until: Option<chrono::DateTime<chrono::Utc>>,
+    server_muted: bool,
+    server_deafened: bool,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct CreateRoleRequest {
@@ -165,10 +178,12 @@ pub async fn create_role(
     .fetch_one(&state.pool)
     .await?;
 
-    let member_ids = get_server_member_ids(&state.pool, server_id).await?;
-    state
-        .ws_hub
-        .broadcast_to_users(&member_ids, &ServerWsEvent::RolesUpdated { server_id });
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        ServerWsEvent::RolesUpdated { server_id },
+    );
 
     Ok((StatusCode::CREATED, Json(role)))
 }
@@ -185,18 +200,11 @@ pub async fn update_role(
         "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
-    let existing = sqlx::query_as::<_, Role>(
-        r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
-        FROM roles
-        WHERE id = $1 AND server_id = $2
-        "#,
-    )
-    .bind(role_id)
-    .bind(server_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
+    let existing = ctx
+        .server_roles
+        .iter()
+        .find(|r| r.id == role_id)
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     if !existing.is_default && !ctx.can_manage_position(existing.position) {
         return Err(AppError::Forbidden(
@@ -294,10 +302,12 @@ pub async fn update_role(
     .fetch_one(&state.pool)
     .await?;
 
-    let member_ids = get_server_member_ids(&state.pool, server_id).await?;
-    state
-        .ws_hub
-        .broadcast_to_users(&member_ids, &ServerWsEvent::RolesUpdated { server_id });
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        ServerWsEvent::RolesUpdated { server_id },
+    );
 
     Ok(Json(updated))
 }
@@ -314,17 +324,8 @@ pub async fn reorder_roles(
         "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
-    let server_roles = sqlx::query_as::<_, Role>(
-        r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
-        FROM roles
-        WHERE server_id = $1
-        ORDER BY position DESC, created_at ASC
-        "#,
-    )
-    .bind(server_id)
-    .fetch_all(&state.pool)
-    .await?;
+    let mut server_roles = ctx.server_roles.clone();
+    server_roles.sort_by(|a, b| b.position.cmp(&a.position).then_with(|| a.created_at.cmp(&b.created_at)));
 
     let mut seen = HashSet::new();
     for rid in &payload.role_ids {
@@ -380,40 +381,34 @@ pub async fn reorder_roles(
         update_positions.push(0);
     }
 
-    if !update_ids.is_empty() {
-        let mut tx = state.pool.begin().await?;
-        sqlx::query(
+    let mut updated_roles = if !update_ids.is_empty() {
+        let mut roles = sqlx::query_as::<_, Role>(
             r#"
             UPDATE roles AS r
             SET position = v.pos
             FROM UNNEST($1::uuid[], $2::int4[]) AS v(id, pos)
             WHERE r.id = v.id AND r.server_id = $3
+            RETURNING r.id, r.server_id, r.name, r.color, r.permissions, r.position, r.is_default, r.hoist, r.created_at
             "#,
         )
         .bind(&update_ids)
         .bind(&update_positions)
         .bind(server_id)
-        .execute(&mut *tx)
+        .fetch_all(&state.pool)
         .await?;
-        tx.commit().await?;
-    }
+        roles.sort_by(|a, b| b.position.cmp(&a.position).then_with(|| a.created_at.cmp(&b.created_at)));
+        roles
+    } else {
+        server_roles
+    };
+    let _ = &mut updated_roles;
 
-    let updated_roles = sqlx::query_as::<_, Role>(
-        r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
-        FROM roles
-        WHERE server_id = $1
-        ORDER BY position DESC, created_at ASC
-        "#,
-    )
-    .bind(server_id)
-    .fetch_all(&state.pool)
-    .await?;
-
-    let member_ids = get_server_member_ids(&state.pool, server_id).await?;
-    state
-        .ws_hub
-        .broadcast_to_users(&member_ids, &ServerWsEvent::RolesUpdated { server_id });
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        ServerWsEvent::RolesUpdated { server_id },
+    );
 
     Ok(Json(updated_roles))
 }
@@ -429,18 +424,11 @@ pub async fn delete_role(
         "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
-    let existing = sqlx::query_as::<_, Role>(
-        r#"
-        SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
-        FROM roles
-        WHERE id = $1 AND server_id = $2
-        "#,
-    )
-    .bind(role_id)
-    .bind(server_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
+    let existing = ctx
+        .server_roles
+        .iter()
+        .find(|r| r.id == role_id)
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     if existing.is_default {
         return Err(AppError::BadRequest(
@@ -460,10 +448,12 @@ pub async fn delete_role(
         .execute(&state.pool)
         .await?;
 
-    let member_ids = get_server_member_ids(&state.pool, server_id).await?;
-    state
-        .ws_hub
-        .broadcast_to_users(&member_ids, &ServerWsEvent::RolesUpdated { server_id });
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        ServerWsEvent::RolesUpdated { server_id },
+    );
 
     Ok(Json(serde_json::json!({
         "deleted": true,
@@ -477,19 +467,11 @@ pub async fn set_member_roles(
     Path((server_id, target_user_id)): Path<(Uuid, Uuid)>,
     Json(payload): Json<SetMemberRolesRequest>,
 ) -> AppResult<Json<ServerMemberResponse>> {
-    let (actor, target, server_roles) = tokio::try_join!(
+    let (actor, target) = tokio::try_join!(
         load_member_perm_context(&state.pool, server_id, auth_user.user_id),
         load_member_perm_context(&state.pool, server_id, target_user_id),
-        async {
-            sqlx::query_as::<_, Role>(
-                "SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at FROM roles WHERE server_id = $1",
-            )
-            .bind(server_id)
-            .fetch_all(&state.pool)
-            .await
-            .map_err(AppError::from)
-        },
     )?;
+    let server_roles = &actor.server_roles;
 
     actor.ensure_base_perm(
         perm::MANAGE_ROLES,
@@ -545,38 +527,75 @@ pub async fn set_member_roles(
         }
     }
 
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("DELETE FROM member_roles WHERE server_id = $1 AND user_id = $2")
-        .bind(server_id)
-        .bind(target_user_id)
-        .execute(&mut *tx)
-        .await?;
-
-    if !unique_role_ids.is_empty() {
-        sqlx::query(
-            r#"
-            INSERT INTO member_roles (server_id, user_id, role_id)
-            SELECT $1, $2, UNNEST($3::uuid[])
-            ON CONFLICT DO NOTHING
-            "#,
+    let update_roles_fut = sqlx::query(
+        r#"
+        WITH deleted AS (
+            DELETE FROM member_roles
+            WHERE server_id = $1
+              AND user_id = $2
+              AND NOT (role_id = ANY($3::uuid[]))
         )
-        .bind(server_id)
-        .bind(target_user_id)
-        .bind(&unique_role_ids)
-        .execute(&mut *tx)
-        .await?;
-    }
+        INSERT INTO member_roles (server_id, user_id, role_id)
+        SELECT $1, $2, UNNEST($3::uuid[])
+        ON CONFLICT (server_id, user_id, role_id) DO NOTHING
+        "#,
+    )
+    .bind(server_id)
+    .bind(target_user_id)
+    .bind(&unique_role_ids)
+    .execute(&state.pool);
 
-    tx.commit().await?;
+    let profile_fut = sqlx::query_as::<_, TargetMemberProfileRow>(
+        r#"
+        SELECT
+            u.id AS user_id,
+            u.username,
+            u.display_name,
+            u.avatar_url,
+            sm.role,
+            u.status,
+            sm.timeout_until,
+            sm.server_muted,
+            sm.server_deafened
+        FROM server_members sm
+        INNER JOIN users u ON u.id = sm.user_id
+        WHERE sm.server_id = $1 AND sm.user_id = $2
+        "#,
+    )
+    .bind(server_id)
+    .bind(target_user_id)
+    .fetch_optional(&state.pool);
 
-    let (member, member_ids) = tokio::try_join!(
-        build_member_response(&state.pool, &state.ws_hub, server_id, target_user_id),
-        get_server_member_ids(&state.pool, server_id),
-    )?;
+    let (_, profile_opt) = tokio::try_join!(update_roles_fut, profile_fut)?;
+    let row = profile_opt
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy thành viên trong server.".to_string()))?;
 
-    state.ws_hub.broadcast_to_users(
-        &member_ids,
-        &ServerWsEvent::MemberRolesUpdated {
+    let role_color = highest_role_color(server_roles, &unique_role_ids);
+    let status = if state.ws_hub.is_user_online(row.user_id) && row.status != "offline" {
+        row.status
+    } else {
+        "offline".to_string()
+    };
+
+    let member = ServerMemberResponse {
+        user_id: row.user_id,
+        username: row.username,
+        display_name: row.display_name,
+        avatar_url: row.avatar_url,
+        role: row.role,
+        status,
+        role_ids: unique_role_ids,
+        role_color,
+        timeout_until: row.timeout_until,
+        server_muted: row.server_muted,
+        server_deafened: row.server_deafened,
+    };
+
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        ServerWsEvent::MemberRolesUpdated {
             server_id,
             user_id: target_user_id,
             role_ids: member.role_ids.clone(),
@@ -661,15 +680,7 @@ pub async fn upsert_overwrite(
         ));
     }
 
-    let role_exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM roles WHERE id = $1 AND server_id = $2)",
-    )
-    .bind(role_id)
-    .bind(channel.server_id)
-    .fetch_one(&state.pool)
-    .await?;
-
-    if !role_exists {
+    if !ctx.server_roles.iter().any(|r| r.id == role_id) {
         return Err(AppError::NotFound(
             "Không tìm thấy dữ liệu yêu cầu.".to_string(),
         ));
@@ -694,10 +705,11 @@ pub async fn upsert_overwrite(
     .fetch_one(&state.pool)
     .await?;
 
-    let member_ids = get_server_member_ids(&state.pool, channel.server_id).await?;
-    state.ws_hub.broadcast_to_users(
-        &member_ids,
-        &ServerWsEvent::ChannelPermissionsUpdated {
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        channel.server_id,
+        ServerWsEvent::ChannelPermissionsUpdated {
             server_id: channel.server_id,
             channel_id,
         },
