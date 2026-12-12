@@ -2,6 +2,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { create } from "zustand";
 import pkg from "../../package.json";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { getDesktopAppVersion, isTauriRuntime } from "../lib/tauriBridge";
 
 export type UpdaterStatus =
@@ -95,10 +96,10 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       }
       set({
         status: "error",
-        errorMessage:
-          err instanceof Error
-            ? err.message
-            : "Không thể kiểm tra cập nhật lúc này.",
+        errorMessage: formatVietnameseError(
+          err,
+          "Không thể kiểm tra cập nhật lúc này.",
+        ),
       });
     }
   },
@@ -156,10 +157,10 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     } catch (err) {
       set({
         status: "error",
-        errorMessage:
-          err instanceof Error
-            ? err.message
-            : "Tải hoặc cài đặt bản cập nhật thất bại.",
+        errorMessage: formatVietnameseError(
+          err,
+          "Tải hoặc cài đặt bản cập nhật thất bại.",
+        ),
       });
     }
   },

@@ -67,7 +67,7 @@ fn validate_ticket(ticket: &str) -> AppResult<&str> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err(AppError::BadRequest("Invalid QR ticket".to_string()));
+        return Err(AppError::BadRequest("Mã QR đã hết hạn hoặc không hợp lệ.".to_string()));
     }
     Ok(trimmed)
 }
@@ -166,7 +166,7 @@ pub async fn scan_qr(
     .bind(auth_user.user_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let display = user
         .display_name
@@ -179,11 +179,11 @@ pub async fn scan_qr(
 
     let session = sessions
         .get_mut(&ticket)
-        .ok_or_else(|| AppError::NotFound("QR session expired or not found".to_string()))?;
+        .ok_or_else(|| AppError::NotFound("Mã QR đã hết hạn hoặc không hợp lệ.".to_string()))?;
 
     if session.status == "approved" || session.status == "cancelled" {
         return Err(AppError::Conflict(
-            "QR session has already been finalized".to_string(),
+            "Mã QR này đã được sử dụng hoặc bị hủy.".to_string(),
         ));
     }
 
@@ -215,7 +215,7 @@ pub async fn approve_qr(
     .bind(auth_user.user_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let display = user
         .display_name
@@ -245,11 +245,11 @@ pub async fn approve_qr(
 
     let session = sessions
         .get_mut(&ticket)
-        .ok_or_else(|| AppError::NotFound("QR session expired or not found".to_string()))?;
+        .ok_or_else(|| AppError::NotFound("Mã QR đã hết hạn hoặc không hợp lệ.".to_string()))?;
 
     if session.status == "approved" || session.status == "cancelled" {
         return Err(AppError::Conflict(
-            "QR session has already been finalized".to_string(),
+            "Mã QR này đã được sử dụng hoặc bị hủy.".to_string(),
         ));
     }
 

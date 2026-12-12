@@ -1,3 +1,4 @@
+import { formatVietnameseError } from "./errorMessages";
 import type {
   Attachment,
   AuthResponse,
@@ -72,22 +73,36 @@ async function request<T>(
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch (err) {
+    throw new Error(
+      formatVietnameseError(
+        err,
+        "Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng hoặc thử lại sau.",
+      ),
+    );
+  }
 
   if (!response.ok) {
-    let errorMessage = `HTTP ${response.status}`;
+    let rawMessage = `HTTP ${response.status}`;
     try {
       const data = (await response.json()) as { error?: string };
       if (data?.error) {
-        errorMessage = data.error;
+        rawMessage = data.error;
       }
     } catch {
       // Fallback to status text if error body is not JSON
     }
-    throw new ApiError(response.status, errorMessage);
+    const localized = formatVietnameseError({
+      status: response.status,
+      message: rawMessage,
+    });
+    throw new ApiError(response.status, localized);
   }
 
   return (await response.json()) as T;
@@ -106,7 +121,7 @@ export const api = {
     });
   },
 
-  login(payload: { email: string; password: string }): Promise<AuthResponse> {
+  login(payload: { identifier: string; password: string }): Promise<AuthResponse> {
     return request<AuthResponse>("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),

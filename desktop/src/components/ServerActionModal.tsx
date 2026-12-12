@@ -1,5 +1,6 @@
 import { FormEvent, useState } from "react";
 import { Loader2, X } from "lucide-react";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 
@@ -31,6 +32,25 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!token) return;
+
+    if (tab === "create") {
+      const trimmed = serverName.trim();
+      if (!trimmed) {
+        setError("Vui lòng nhập tên server.");
+        return;
+      }
+      if (trimmed.length > 100) {
+        setError("Tên server không được vượt quá 100 ký tự.");
+        return;
+      }
+    } else {
+      const cleanCode = inviteCode.trim().split("/").pop()?.trim() ?? "";
+      if (!cleanCode) {
+        setError("Vui lòng nhập mã mời.");
+        return;
+      }
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -38,12 +58,12 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
       if (tab === "create") {
         await createServer(token, serverName.trim());
       } else {
-        const cleanCode = inviteCode.trim().split("/").pop() ?? "";
+        const cleanCode = inviteCode.trim().split("/").pop()?.trim() ?? "";
         await joinServerByInvite(token, cleanCode);
       }
       handleClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Thao tác thất bại");
+      setError(formatVietnameseError(err, "Thao tác thất bại."));
     } finally {
       setSubmitting(false);
     }
@@ -102,7 +122,7 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           {tab === "create" ? (
             <div>
               <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[#b5bac1]">
@@ -110,12 +130,17 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
               </label>
               <input
                 type="text"
-                required
-                maxLength={100}
                 value={serverName}
-                onChange={(e) => setServerName(e.target.value)}
+                onChange={(e) => {
+                  setServerName(e.target.value);
+                  if (error) setError(null);
+                }}
                 placeholder="Ví dụ: Phòng Gaming"
-                className="w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ring-transparent focus:ring-[#5865f2]"
+                className={`w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ${
+                  error
+                    ? "ring-rose-500/80 focus:ring-rose-500"
+                    : "ring-transparent focus:ring-[#5865f2]"
+                }`}
               />
               <p className="mt-1.5 text-xs text-[#949ba4]">
                 Sẽ tự động tạo sẵn kênh chat #general và kênh thoại Lounge.
@@ -128,11 +153,17 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
               </label>
               <input
                 type="text"
-                required
                 value={inviteCode}
-                onChange={(e) => setInviteCode(e.target.value)}
+                onChange={(e) => {
+                  setInviteCode(e.target.value);
+                  if (error) setError(null);
+                }}
                 placeholder="Ví dụ: aB3kP9xQ"
-                className="w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ring-transparent focus:ring-[#5865f2]"
+                className={`w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ${
+                  error
+                    ? "ring-rose-500/80 focus:ring-rose-500"
+                    : "ring-transparent focus:ring-[#5865f2]"
+                }`}
               />
             </div>
           )}

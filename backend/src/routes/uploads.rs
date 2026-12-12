@@ -75,7 +75,7 @@ pub async fn upload_file(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|err| AppError::BadRequest(format!("Invalid multipart payload: {err}")))?
+        .map_err(|err| AppError::BadRequest(format!("Dữ liệu tải lên không hợp lệ: {err}")))?
     {
         if field.name() == Some("file") {
             let original_name = field.file_name().unwrap_or("file").to_string();
@@ -86,24 +86,24 @@ pub async fn upload_file(
             let bytes = field
                 .bytes()
                 .await
-                .map_err(|err| AppError::BadRequest(format!("Failed to read file field: {err}")))?;
+                .map_err(|err| AppError::BadRequest(format!("Không thể đọc tệp tải lên: {err}")))?;
             file_data = Some((original_name, content_type, bytes));
             break;
         }
     }
 
     let (original_name, content_type, bytes) = file_data
-        .ok_or_else(|| AppError::BadRequest("Missing 'file' field in multipart form".to_string()))?;
+        .ok_or_else(|| AppError::BadRequest("Vui lòng chọn tệp để tải lên.".to_string()))?;
 
     if bytes.is_empty() {
         return Err(AppError::BadRequest(
-            "Uploaded file must not be empty".to_string(),
+            "Tệp tải lên không được để trống.".to_string(),
         ));
     }
 
     if bytes.len() > MAX_FILE_BYTES {
         return Err(AppError::BadRequest(
-            "File size exceeds the maximum limit of 15MB".to_string(),
+            "Tệp vượt quá dung lượng cho phép hoặc không đúng định dạng hỗ trợ.".to_string(),
         ));
     }
 

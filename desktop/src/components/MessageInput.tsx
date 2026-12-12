@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { useChatStore, type TypingUser } from "../stores/chatStore";
 import type {
   Attachment,
@@ -372,9 +373,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
           );
         } catch (err) {
           onUploadError(
-            err instanceof Error
-              ? `Tải tệp lên thất bại: ${err.message}`
-              : "Tải tệp lên thất bại",
+            `Tải tệp lên thất bại: ${formatVietnameseError(err, "Không thể tải tệp lên.")}`,
           );
           setUploadingFiles(false);
           return;
@@ -582,6 +581,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
         )}
 
         <form
+          noValidate
           onSubmit={handleSubmit}
           className={`relative flex items-end gap-2 bg-[#383a40] px-3 py-2 ${
             replyTo || pendingFiles.length > 0 ? "rounded-b-lg" : "rounded-lg"

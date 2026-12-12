@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { hasPermission, PERM } from "../lib/permissions";
 import { removeSoundboardBuffer } from "../lib/sound";
 import { useAuthStore } from "../stores/authStore";
@@ -112,7 +113,11 @@ export function SoundboardPopover({
 
   const handleUpload = async (e: FormEvent) => {
     e.preventDefault();
-    if (!token || !selectedFile || uploading) return;
+    if (!token || uploading) return;
+    if (!selectedFile) {
+      setError("Vui lòng chọn tệp âm thanh (.mp3, .ogg hoặc .wav).");
+      return;
+    }
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError("Vui lòng nhập tên âm thanh.");
@@ -133,9 +138,7 @@ export function SoundboardPopover({
       setSelectedFile(null);
       setShowAddForm(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Không thể tải âm thanh lên.",
-      );
+      setError(formatVietnameseError(err, "Không thể tải âm thanh lên."));
     } finally {
       setUploading(false);
     }
@@ -150,7 +153,7 @@ export function SoundboardPopover({
       removeSoundboardBuffer(soundId);
       await loadServerSounds(token, serverId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Không thể xóa âm thanh.");
+      setError(formatVietnameseError(err, "Không thể xóa âm thanh."));
     } finally {
       setDeletingId(null);
     }
@@ -232,6 +235,7 @@ export function SoundboardPopover({
       {/* Upload Form */}
       {showAddForm && (
         <form
+          noValidate
           onSubmit={handleUpload}
           className="space-y-2.5 border-b border-[#2b2d31] bg-[#2b2d31] p-3"
         >

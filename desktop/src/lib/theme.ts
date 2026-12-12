@@ -5,7 +5,8 @@ export type ThemePreset =
   | "carbon_slate";
 
 export type AccentColorKey =
-  | "zephord_purple"
+  | "zephord_magenta"
+  | "indigo"
   | "cyan"
   | "neon_green"
   | "rose"
@@ -30,6 +31,8 @@ export interface AccentPalette {
   name: string;
   accent: string;
   accentHover: string;
+  gradient: string;
+  glow: string;
 }
 
 export const THEME_PRESETS: ThemePalette[] = [
@@ -89,34 +92,52 @@ export const THEME_PRESETS: ThemePalette[] = [
 
 export const ACCENT_PRESETS: AccentPalette[] = [
   {
-    id: "zephord_purple",
-    name: "Tím Zephord",
+    id: "zephord_magenta",
+    name: "Tím Hồng Zephord",
+    accent: "#b545f0",
+    accentHover: "#c95cf7",
+    gradient: "linear-gradient(135deg, #8b3dff 0%, #d946ef 100%)",
+    glow: "rgba(192, 68, 240, 0.35)",
+  },
+  {
+    id: "indigo",
+    name: "Xanh Tím Cổ Điển",
     accent: "#5865f2",
     accentHover: "#4752c4",
+    gradient: "linear-gradient(135deg, #4f46e5 0%, #6366f1 100%)",
+    glow: "rgba(88, 101, 242, 0.35)",
   },
   {
     id: "cyan",
     name: "Xanh Cyan",
     accent: "#06b6d4",
     accentHover: "#0891b2",
+    gradient: "linear-gradient(135deg, #0891b2 0%, #22d3ee 100%)",
+    glow: "rgba(6, 182, 212, 0.32)",
   },
   {
     id: "neon_green",
     name: "Xanh Lá Neon",
     accent: "#22c55e",
     accentHover: "#16a34a",
+    gradient: "linear-gradient(135deg, #16a34a 0%, #4ade80 100%)",
+    glow: "rgba(34, 197, 94, 0.32)",
   },
   {
     id: "rose",
     name: "Hồng Rose",
     accent: "#f43f5e",
     accentHover: "#e11d48",
+    gradient: "linear-gradient(135deg, #e11d48 0%, #fb7185 100%)",
+    glow: "rgba(244, 63, 94, 0.32)",
   },
   {
     id: "amber",
     name: "Cam Hổ Phách",
     accent: "#f59e0b",
     accentHover: "#d97706",
+    gradient: "linear-gradient(135deg, #d97706 0%, #fbbf24 100%)",
+    glow: "rgba(245, 158, 11, 0.32)",
   },
 ];
 
@@ -149,6 +170,10 @@ export function applyThemeToDocument(params: {
   root.style.setProperty("--zp-border", theme.border);
   root.style.setProperty("--zp-accent", accent.accent);
   root.style.setProperty("--zp-accent-hover", accent.accentHover);
+  root.style.setProperty("--zp-accent-gradient", accent.gradient);
+  root.style.setProperty("--zp-accent-glow", accent.glow);
+  root.style.setProperty("--accent", accent.accent);
+  root.style.setProperty("--accent-gradient", accent.gradient);
 
   const clampedDim = Math.max(20, Math.min(95, params.backgroundDimming));
   const sidebarDim = Math.min(96, clampedDim + 8);

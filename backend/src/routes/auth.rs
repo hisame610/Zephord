@@ -18,8 +18,15 @@ pub struct RegisterRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct LoginRequest {
-    pub email: String,
+    #[serde(alias = "email", alias = "username")]
+    pub identifier: String,
     pub password: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RegisterConflictRow {
+    email_exists: bool,
+    username_exists: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,33 +54,43 @@ pub async fn register(
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty());
 
-    if username.len() < 3 || username.len() > 32 {
+    if username.len() < 3 || username.len() > 24 || username.chars().any(char::is_whitespace) {
         return Err(AppError::BadRequest(
-            "Username must be between 3 and 32 characters".to_string(),
+            "Vui lòng nhập tên đăng nhập (từ 3–24 ký tự, không dấu cách).".to_string(),
         ));
     }
 
     if email.len() > 255 || !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
-        return Err(AppError::BadRequest("Invalid email address".to_string()));
+        return Err(AppError::BadRequest("Địa chỉ email không hợp lệ.".to_string()));
     }
 
-    if payload.password.len() < 8 {
+    if payload.password.len() < 6 {
         return Err(AppError::BadRequest(
-            "Password must be at least 8 characters".to_string(),
+            "Mật khẩu phải có ít nhất 6 ký tự.".to_string(),
         ));
     }
 
-    let existing_id = sqlx::query_scalar::<_, uuid::Uuid>(
-        "SELECT id FROM users WHERE email = $1 OR username = $2 LIMIT 1",
+    let conflict = sqlx::query_as::<_, RegisterConflictRow>(
+        r#"
+        SELECT
+            EXISTS(SELECT 1 FROM users WHERE LOWER(email) = LOWER($1)) AS email_exists,
+            EXISTS(SELECT 1 FROM users WHERE LOWER(username) = LOWER($2)) AS username_exists
+        "#,
     )
     .bind(&email)
     .bind(&username)
-    .fetch_optional(&state.pool)
+    .fetch_one(&state.pool)
     .await?;
 
-    if existing_id.is_some() {
+    if conflict.email_exists {
         return Err(AppError::Conflict(
-            "Username or email is already registered".to_string(),
+            "Email này đã được đăng ký.".to_string(),
+        ));
+    }
+
+    if conflict.username_exists {
+        return Err(AppError::Conflict(
+            "Tên đăng nhập này đã có người sử dụng.".to_string(),
         ));
     }
 
@@ -114,10 +131,10 @@ pub async fn login(
     State(state): State<AppState>,
     Json(payload): Json<LoginRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    let email = payload.email.trim().to_lowercase();
-    if email.is_empty() || payload.password.is_empty() {
+    let identifier = payload.identifier.trim();
+    if identifier.is_empty() || payload.password.is_empty() {
         return Err(AppError::BadRequest(
-            "Email and password are required".to_string(),
+            "Vui lòng nhập email/tên đăng nhập và mật khẩu.".to_string(),
         ));
     }
 
@@ -125,18 +142,20 @@ pub async fn login(
         r#"
         SELECT id, username, email, password_hash, display_name, avatar_url, status, created_at, updated_at
         FROM users
-        WHERE email = $1
+        WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($1)
         "#,
     )
-    .bind(&email)
+    .bind(identifier)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::Unauthorized("Invalid email or password".to_string()))?;
+    .ok_or_else(|| {
+        AppError::Unauthorized("Email/tên đăng nhập hoặc mật khẩu không chính xác.".to_string())
+    })?;
 
     let is_valid = password::verify_password(payload.password, user.password_hash.clone()).await?;
     if !is_valid {
         return Err(AppError::Unauthorized(
-            "Invalid email or password".to_string(),
+            "Email/tên đăng nhập hoặc mật khẩu không chính xác.".to_string(),
         ));
     }
 
@@ -168,7 +187,7 @@ pub async fn me(
     .bind(auth_user.user_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     Ok(Json(MeResponse {
         user: user.into(),

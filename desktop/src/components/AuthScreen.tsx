@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { api, WEB_BASE_URL } from "../lib/api";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import type { QrStatus } from "../types/api";
 import { Avatar } from "./Avatar";
@@ -20,6 +21,15 @@ import { Avatar } from "./Avatar";
 interface AuthScreenProps {
   pendingQrNotice?: boolean;
 }
+
+interface AuthFieldErrors {
+  identifier?: string;
+  username?: string;
+  email?: string;
+  password?: string;
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function formatCountdown(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
@@ -30,11 +40,13 @@ function formatCountdown(seconds: number): string {
 
 export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
+  const [identifier, setIdentifier] = useState("");
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<AuthFieldErrors>({});
 
   const [qrTicket, setQrTicket] = useState<string | null>(null);
   const [qrStatus, setQrStatus] = useState<QrStatus | "loading">("loading");
@@ -67,7 +79,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
       setQrTicket(null);
       setQrStatus("expired");
       setQrError(
-        err instanceof Error ? err.message : "Không thể tạo mã QR lúc này.",
+        formatVietnameseError(err, "Không thể tạo mã QR lúc này."),
       );
     }
   }, []);
@@ -149,10 +161,46 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
     };
   }, [showQrColumn, qrTicket, qrStatus, completeAuth]);
 
+  const validateForm = (): boolean => {
+    const next: AuthFieldErrors = {};
+
+    if (mode === "login") {
+      if (!identifier.trim()) {
+        next.identifier = "Vui lòng nhập email hoặc tên đăng nhập.";
+      }
+      if (!password || password.length < 6) {
+        next.password = "Vui lòng nhập mật khẩu (tối thiểu 6 ký tự).";
+      }
+    } else {
+      const trimmedUser = username.trim();
+      if (
+        trimmedUser.length < 3 ||
+        trimmedUser.length > 24 ||
+        /\s/.test(trimmedUser)
+      ) {
+        next.username =
+          "Vui lòng nhập tên đăng nhập (từ 3–24 ký tự, không dấu cách).";
+      }
+      const trimmedEmail = email.trim();
+      if (!trimmedEmail || !EMAIL_PATTERN.test(trimmedEmail)) {
+        next.email = "Địa chỉ email không hợp lệ.";
+      }
+      if (!password || password.length < 6) {
+        next.password = "Vui lòng nhập mật khẩu (tối thiểu 6 ký tự).";
+      }
+    }
+
+    setFieldErrors(next);
+    return Object.keys(next).length === 0;
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    clearError();
+    if (!validateForm()) return;
+
     if (mode === "login") {
-      await login(email.trim(), password);
+      await login(identifier.trim(), password);
     } else {
       await register({
         username: username.trim(),
@@ -165,6 +213,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
 
   const switchMode = (nextMode: "login" | "register") => {
     clearError();
+    setFieldErrors({});
     setMode(nextMode);
   };
 
@@ -190,7 +239,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
           <div className="min-w-0">
             <div className="mb-5 flex items-center gap-3.5">
               <div className="relative shrink-0">
-                <div className="absolute -inset-1.5 rounded-2xl bg-[#5865f2]/35 blur-md" />
+                <div className="absolute -inset-1.5 rounded-2xl bg-[#c044f0]/40 blur-md" />
                 <img
                   src="/zephord-logo.png"
                   alt="Zephord Logo"
@@ -198,7 +247,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                 />
               </div>
               <div className="min-w-0">
-                <div className="text-[11px] font-extrabold tracking-[0.22em] text-[#94a3ff]">
+                <div className="text-[11px] font-extrabold tracking-[0.22em] text-[#e879f9]">
                   ZEPHORD
                 </div>
                 <h1 className="truncate text-xl font-bold text-white">
@@ -215,21 +264,21 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
             </div>
 
             {pendingQrNotice && (
-              <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-[#5865f2]/40 bg-[#5865f2]/15 px-3.5 py-2.5 text-xs text-[#dbdee1]">
-                <QrCode className="h-4 w-4 shrink-0 text-[#94a3ff]" />
+              <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-[#b545f0]/45 bg-[#b545f0]/15 px-3.5 py-2.5 text-xs text-[#dbdee1]">
+                <QrCode className="h-4 w-4 shrink-0 text-[#e879f9]" />
                 <span>
                   Đăng nhập để hoàn tất xác nhận mã QR trên máy tính.
                 </span>
               </div>
             )}
 
-            <div className="mb-5 grid grid-cols-2 rounded-xl border border-white/5 bg-[#0f1117]/80 p-1">
+            <div className="mb-5 grid grid-cols-2 rounded-xl border border-white/5 bg-[#0f1018]/85 p-1">
               <button
                 type="button"
                 onClick={() => switchMode("login")}
                 className={`rounded-lg py-1.5 text-sm font-semibold transition ${
                   mode === "login"
-                    ? "bg-[#5865f2] text-white shadow-md"
+                    ? "btn-accent-gradient text-white"
                     : "text-[#949ba4] hover:text-white"
                 }`}
               >
@@ -240,7 +289,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                 onClick={() => switchMode("register")}
                 className={`rounded-lg py-1.5 text-sm font-semibold transition ${
                   mode === "register"
-                    ? "bg-[#5865f2] text-white shadow-md"
+                    ? "btn-accent-gradient text-white"
                     : "text-[#949ba4] hover:text-white"
                 }`}
               >
@@ -249,59 +298,120 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
             </div>
 
             {error && (
-              <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200">
+              <div className="mb-4 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200">
                 {error}
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-3.5">
-              {mode === "register" && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
-                      Tên đăng nhập
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      minLength={3}
-                      maxLength={32}
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="alice"
-                      className="w-full rounded-xl border border-white/10 bg-[#0e1016]/85 px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none transition focus:border-[#5865f2] focus:shadow-[0_0_0_3px_rgba(88,101,242,0.22)]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
-                      Tên hiển thị
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={64}
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Alice (Tùy chọn)"
-                      className="w-full rounded-xl border border-white/10 bg-[#0e1016]/85 px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none transition focus:border-[#5865f2] focus:shadow-[0_0_0_3px_rgba(88,101,242,0.22)]"
-                    />
-                  </div>
+            <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
+              {mode === "login" ? (
+                <div>
+                  <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                    Email hoặc Tên đăng nhập
+                  </label>
+                  <input
+                    type="text"
+                    value={identifier}
+                    onChange={(e) => {
+                      setIdentifier(e.target.value);
+                      if (fieldErrors.identifier) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          identifier: undefined,
+                        }));
+                      }
+                    }}
+                    placeholder="hisame hoặc hisame@example.com"
+                    className={`w-full rounded-xl border bg-[#0e1017]/85 px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none transition ${
+                      fieldErrors.identifier
+                        ? "border-rose-500/80 focus:border-rose-500 focus:shadow-[0_0_0_3px_rgba(244,63,94,0.2)]"
+                        : "border-white/10 focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.22)]"
+                    }`}
+                  />
+                  {fieldErrors.identifier && (
+                    <p className="mt-1 text-xs text-rose-400">
+                      {fieldErrors.identifier}
+                    </p>
+                  )}
                 </div>
-              )}
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                        Tên đăng nhập
+                      </label>
+                      <input
+                        type="text"
+                        value={username}
+                        onChange={(e) => {
+                          setUsername(e.target.value);
+                          if (fieldErrors.username) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              username: undefined,
+                            }));
+                          }
+                        }}
+                        placeholder="ten_cua_ban"
+                        className={`w-full rounded-xl border bg-[#0e1017]/85 px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none transition ${
+                          fieldErrors.username
+                            ? "border-rose-500/80 focus:border-rose-500 focus:shadow-[0_0_0_3px_rgba(244,63,94,0.2)]"
+                            : "border-white/10 focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.22)]"
+                        }`}
+                      />
+                      {fieldErrors.username && (
+                        <p className="mt-1 text-xs text-rose-400">
+                          {fieldErrors.username}
+                        </p>
+                      )}
+                    </div>
 
-              <div>
-                <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
-                  Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="alice@example.com"
-                  className="w-full rounded-xl border border-white/10 bg-[#0e1016]/85 px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none transition focus:border-[#5865f2] focus:shadow-[0_0_0_3px_rgba(88,101,242,0.22)]"
-                />
-              </div>
+                    <div>
+                      <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                        Tên hiển thị
+                      </label>
+                      <input
+                        type="text"
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder="Tên của bạn (Tùy chọn)"
+                        className="w-full rounded-xl border border-white/10 bg-[#0e1017]/85 px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none transition focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.22)]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                      Email
+                    </label>
+                    <input
+                      type="text"
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        if (fieldErrors.email) {
+                          setFieldErrors((prev) => ({
+                            ...prev,
+                            email: undefined,
+                          }));
+                        }
+                      }}
+                      placeholder="ban@example.com"
+                      className={`w-full rounded-xl border bg-[#0e1017]/85 px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none transition ${
+                        fieldErrors.email
+                          ? "border-rose-500/80 focus:border-rose-500 focus:shadow-[0_0_0_3px_rgba(244,63,94,0.2)]"
+                          : "border-white/10 focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.22)]"
+                      }`}
+                    />
+                    {fieldErrors.email && (
+                      <p className="mt-1 text-xs text-rose-400">
+                        {fieldErrors.email}
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
 
               <div>
                 <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
@@ -310,12 +420,22 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                 <div className="relative">
                   <input
                     type={showPassword ? "text" : "password"}
-                    required
-                    minLength={mode === "register" ? 8 : 1}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (fieldErrors.password) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          password: undefined,
+                        }));
+                      }
+                    }}
                     placeholder="••••••••"
-                    className="w-full rounded-xl border border-white/10 bg-[#0e1016]/85 py-2.5 pr-10 pl-3.5 text-sm text-white placeholder-[#6d6f78] outline-none transition focus:border-[#5865f2] focus:shadow-[0_0_0_3px_rgba(88,101,242,0.22)]"
+                    className={`w-full rounded-xl border bg-[#0e1017]/85 py-2.5 pr-10 pl-3.5 text-sm text-white placeholder-[#6d6f78] outline-none transition ${
+                      fieldErrors.password
+                        ? "border-rose-500/80 focus:border-rose-500 focus:shadow-[0_0_0_3px_rgba(244,63,94,0.2)]"
+                        : "border-white/10 focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.22)]"
+                    }`}
                   />
                   <button
                     type="button"
@@ -331,12 +451,17 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                     )}
                   </button>
                 </div>
+                {fieldErrors.password && (
+                  <p className="mt-1 text-xs text-rose-400">
+                    {fieldErrors.password}
+                  </p>
+                )}
               </div>
 
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-[#5865f2] py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#5865f2]/25 transition hover:bg-[#4752c4] disabled:cursor-not-allowed disabled:opacity-60"
+                className="btn-accent-gradient mt-2 flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
                 {mode === "login" ? "Đăng nhập" : "Tạo tài khoản"}
@@ -346,11 +471,11 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
             {mode === "register" && (
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2 border-t border-white/10 pt-4 text-[11px] text-[#b5bac1]">
                 <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2.5 py-1">
-                  <Sparkles className="h-3 w-3 text-[#94a3ff]" />
+                  <Sparkles className="h-3 w-3 text-[#e879f9]" />
                   Stream 1080p 120fps
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2.5 py-1">
-                  <Zap className="h-3 w-3 text-cyan-400" />
+                  <Zap className="h-3 w-3 text-[#c95cf7]" />
                   Soundboard & Gaming Mode
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2.5 py-1">
@@ -367,7 +492,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
               <div className="relative flex h-[196px] w-[196px] items-center justify-center overflow-hidden rounded-2xl bg-white p-3.5 shadow-xl">
                 {qrStatus === "loading" && !qrValue ? (
                   <div className="flex flex-col items-center gap-2 text-xs text-[#4e5058]">
-                    <Loader2 className="h-6 w-6 animate-spin text-[#5865f2]" />
+                    <Loader2 className="h-6 w-6 animate-spin text-[#b545f0]" />
                     <span>Đang tạo mã QR...</span>
                   </div>
                 ) : qrValue ? (
@@ -387,7 +512,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                 ) : null}
 
                 {isQrExpired && qrStatus !== "loading" && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-[#0f1117]/90 p-4 text-center">
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-[#0f1018]/92 p-4 text-center">
                     <span className="text-xs font-semibold text-[#dbdee1]">
                       {qrStatus === "cancelled"
                         ? "Mã QR đã bị hủy"
@@ -396,7 +521,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                     <button
                       type="button"
                       onClick={() => void initQrSession()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-[#4752c4]"
+                      className="btn-accent-gradient inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       Tạo mã QR mới
@@ -405,7 +530,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                 )}
 
                 {qrStatus === "approved" && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0f1117]/90 p-4 text-center text-[#23a55a]">
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0f1018]/92 p-4 text-center text-[#23a55a]">
                     <CheckCircle2 className="h-8 w-8" />
                     <span className="text-xs font-semibold text-white">
                       Đang đăng nhập...
@@ -415,7 +540,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
               </div>
 
               {qrStatus === "scanned" && scannedUser ? (
-                <div className="mt-4 flex w-full flex-col items-center gap-2 rounded-xl border border-[#5865f2]/40 bg-[#5865f2]/15 px-3 py-2.5">
+                <div className="mt-4 flex w-full flex-col items-center gap-2 rounded-xl border border-[#b545f0]/45 bg-[#b545f0]/15 px-3 py-2.5">
                   <div className="flex items-center gap-2">
                     <Avatar
                       name={scannedUser.username}
@@ -434,7 +559,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
               ) : (
                 <div className="mt-4 space-y-1.5">
                   <div className="flex items-center justify-center gap-1.5 text-sm font-bold text-white">
-                    <Smartphone className="h-4 w-4 text-[#94a3ff]" />
+                    <Smartphone className="h-4 w-4 text-[#e879f9]" />
                     <span>Đăng nhập bằng mã QR</span>
                   </div>
                   <p className="max-w-[240px] text-xs leading-relaxed text-[#b5bac1]">
@@ -455,7 +580,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                     type="button"
                     onClick={() => void initQrSession()}
                     title="Làm mới mã QR"
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[#94a3ff] transition hover:bg-white/10"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[#e879f9] transition hover:bg-white/10"
                   >
                     <RefreshCw className="h-3 w-3" />
                     Làm mới

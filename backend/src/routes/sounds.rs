@@ -82,7 +82,7 @@ fn validate_sound_format(filename: &str, raw_content_type: &str) -> AppResult<St
     }
 
     Err(AppError::BadRequest(
-        "Only .mp3, .ogg, and .wav audio files are supported".to_string(),
+        "Tệp vượt quá dung lượng cho phép hoặc không đúng định dạng hỗ trợ.".to_string(),
     ))
 }
 
@@ -138,7 +138,7 @@ pub async fn create_sound(
 
     if existing_count >= MAX_SOUNDS_PER_SERVER {
         return Err(AppError::BadRequest(format!(
-            "Soundboard limit reached (maximum {MAX_SOUNDS_PER_SERVER} sounds per server)"
+            "Soundboard đã đạt giới hạn tối đa {MAX_SOUNDS_PER_SERVER} âm thanh cho mỗi server."
         )));
     }
 
@@ -149,21 +149,21 @@ pub async fn create_sound(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|err| AppError::BadRequest(format!("Invalid multipart payload: {err}")))?
+        .map_err(|err| AppError::BadRequest(format!("Dữ liệu tải lên không hợp lệ: {err}")))?
     {
         match field.name() {
             Some("name") => {
                 let text = field
                     .text()
                     .await
-                    .map_err(|err| AppError::BadRequest(format!("Invalid name field: {err}")))?;
+                    .map_err(|err| AppError::BadRequest(format!("Tên âm thanh không hợp lệ: {err}")))?;
                 name = Some(text);
             }
             Some("emoji") => {
                 let text = field
                     .text()
                     .await
-                    .map_err(|err| AppError::BadRequest(format!("Invalid emoji field: {err}")))?;
+                    .map_err(|err| AppError::BadRequest(format!("Emoji không hợp lệ: {err}")))?;
                 emoji = Some(text);
             }
             Some("file") => {
@@ -173,7 +173,7 @@ pub async fn create_sound(
                     .unwrap_or("application/octet-stream")
                     .to_string();
                 let bytes = field.bytes().await.map_err(|err| {
-                    AppError::BadRequest(format!("Failed to read audio file field: {err}"))
+                    AppError::BadRequest(format!("Không thể đọc tệp âm thanh: {err}"))
                 })?;
                 file_data = Some((original_name, content_type, bytes));
             }
@@ -184,7 +184,7 @@ pub async fn create_sound(
     let clean_name = name.unwrap_or_default().trim().to_string();
     if clean_name.is_empty() || clean_name.chars().count() > 40 {
         return Err(AppError::BadRequest(
-            "Sound name must be between 1 and 40 characters".to_string(),
+            "Tên âm thanh phải từ 1 đến 40 ký tự.".to_string(),
         ));
     }
 
@@ -193,7 +193,7 @@ pub async fn create_sound(
             let trimmed = raw.trim().to_string();
             if trimmed.chars().count() > 16 {
                 return Err(AppError::BadRequest(
-                    "Emoji must be at most 16 characters".to_string(),
+                    "Emoji không được vượt quá 16 ký tự.".to_string(),
                 ));
             }
             trimmed
@@ -202,15 +202,15 @@ pub async fn create_sound(
     };
 
     let (original_name, raw_content_type, bytes) = file_data
-        .ok_or_else(|| AppError::BadRequest("Missing 'file' field in multipart form".to_string()))?;
+        .ok_or_else(|| AppError::BadRequest("Vui lòng chọn tệp âm thanh để tải lên.".to_string()))?;
 
     if bytes.is_empty() {
-        return Err(AppError::BadRequest("Sound file must not be empty".to_string()));
+        return Err(AppError::BadRequest("Tệp âm thanh bị rỗng.".to_string()));
     }
 
     if bytes.len() > MAX_SOUND_BYTES {
         return Err(AppError::BadRequest(
-            "Sound file exceeds the maximum limit of 1MB".to_string(),
+            "Tệp vượt quá dung lượng cho phép hoặc không đúng định dạng hỗ trợ.".to_string(),
         ));
     }
 
@@ -285,7 +285,7 @@ pub async fn delete_sound(
     .bind(server_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("Sound not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let is_uploader = sound.uploaded_by == Some(auth_user.user_id);
     let can_manage = ctx.is_owner()
@@ -294,7 +294,7 @@ pub async fn delete_sound(
 
     if !is_uploader && !can_manage {
         return Err(AppError::Forbidden(
-            "You do not have permission to delete this sound".to_string(),
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
 

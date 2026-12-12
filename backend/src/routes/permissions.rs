@@ -64,12 +64,12 @@ pub async fn ensure_server_member(
     .await?;
 
     if !check.server_exists {
-        return Err(AppError::NotFound("Server not found".to_string()));
+        return Err(AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()));
     }
 
     if !check.is_member {
         return Err(AppError::Forbidden(
-            "You are not a member of this server".to_string(),
+            "Bạn không phải là thành viên của server này.".to_string(),
         ));
     }
 
@@ -224,10 +224,10 @@ pub async fn fetch_message_response(
         .bind(message_id)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| AppError::NotFound("Message not found".to_string()))?;
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let mut hydrated = hydrate_messages(pool, server_id, vec![row], current_user_id).await?;
     hydrated
         .pop()
-        .ok_or_else(|| AppError::NotFound("Message not found".to_string()))
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))
 }

@@ -42,7 +42,7 @@ pub async fn update_me(
     .bind(auth_user.user_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let next_display_name = match payload.display_name {
         None => existing.display_name,
@@ -53,7 +53,7 @@ pub async fn update_me(
                 None
             } else if trimmed.chars().count() > 64 {
                 return Err(AppError::BadRequest(
-                    "Display name must be at most 64 characters".to_string(),
+                    "Tên hiển thị không được vượt quá 64 ký tự.".to_string(),
                 ));
             } else {
                 Some(trimmed)
@@ -73,7 +73,7 @@ pub async fn update_me(
                     || (!trimmed.starts_with("https://") && !trimmed.starts_with("http://"))
                 {
                     return Err(AppError::BadRequest(
-                        "avatar_url must be a valid http(s) URL".to_string(),
+                        "Đường dẫn ảnh đại diện không hợp lệ.".to_string(),
                     ));
                 }
                 Some(trimmed)
@@ -89,7 +89,7 @@ pub async fn update_me(
                 "online" | "idle" | "dnd" | "offline" => normalized,
                 _ => {
                     return Err(AppError::BadRequest(
-                        "status must be one of: online, idle, dnd, offline".to_string(),
+                        "Trạng thái phải là: online, idle, dnd hoặc offline.".to_string(),
                     ));
                 }
             }

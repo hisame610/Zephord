@@ -50,7 +50,7 @@ impl IntoResponse for AppError {
                         return (
                             StatusCode::CONFLICT,
                             Json(ErrorBody {
-                                error: "Resource already exists".to_string(),
+                                error: "Dữ liệu này đã tồn tại.".to_string(),
                             }),
                         )
                             .into_response();
@@ -59,14 +59,14 @@ impl IntoResponse for AppError {
                 tracing::error!(error = %err, "Database error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal server error".to_string(),
+                    "Máy chủ đang gặp sự cố, vui lòng thử lại sau.".to_string(),
                 )
             }
             AppError::Internal(err) => {
                 tracing::error!(error = ?err, "Internal server error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal server error".to_string(),
+                    "Máy chủ đang gặp sự cố, vui lòng thử lại sau.".to_string(),
                 )
             }
         };

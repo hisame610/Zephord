@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api, ApiError } from "../lib/api";
+import { formatVietnameseError } from "../lib/errorMessages";
 import type { AuthResponse, User, UserStatus } from "../types/api";
 import { useChatStore } from "./chatStore";
 import { useVoiceStore } from "./voiceStore";
@@ -13,7 +14,7 @@ interface AuthState {
   isSubmitting: boolean;
   error: string | null;
   initAuth: () => Promise<void>;
-  login: (email: string, password: string) => Promise<boolean>;
+  login: (identifier: string, password: string) => Promise<boolean>;
   register: (payload: {
     username: string;
     email: string;
@@ -58,19 +59,19 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           token: null,
           user: null,
           isInitializing: false,
-          error:
-            err instanceof Error
-              ? err.message
-              : "Không thể kết nối tới máy chủ xác thực",
+          error: formatVietnameseError(
+            err,
+            "Không thể kết nối tới máy chủ xác thực.",
+          ),
         });
       }
     }
   },
 
-  login: async (email, password) => {
+  login: async (identifier, password) => {
     set({ isSubmitting: true, error: null });
     try {
-      const res = await api.login({ email, password });
+      const res = await api.login({ identifier, password });
       localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
       set({ token: res.token, user: res.user, isSubmitting: false, error: null });
       useVoiceStore.getState().prewarmLiveKit(res.livekit_url);
@@ -78,7 +79,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (err) {
       set({
         isSubmitting: false,
-        error: err instanceof Error ? err.message : "Đăng nhập thất bại",
+        error: formatVietnameseError(
+          err,
+          "Email/tên đăng nhập hoặc mật khẩu không chính xác.",
+        ),
       });
       return false;
     }
@@ -95,7 +99,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (err) {
       set({
         isSubmitting: false,
-        error: err instanceof Error ? err.message : "Đăng ký thất bại",
+        error: formatVietnameseError(err, "Đăng ký thất bại."),
       });
       return false;
     }

@@ -61,7 +61,7 @@ pub async fn ws_handler(
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .ok_or_else(|| AppError::Unauthorized("Missing WebSocket token".to_string()))?;
+        .ok_or_else(|| AppError::Unauthorized("Thiếu thông tin xác thực WebSocket.".to_string()))?;
 
     let claims = jwt::verify_token(token, &state.config.jwt_secret)?;
 
@@ -119,11 +119,11 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
                         let client_msg = match &err {
                             AppError::Database(db_err) => {
                                 tracing::error!(error = %db_err, "WebSocket database error");
-                                "Internal server error".to_string()
+                                "Máy chủ đang gặp sự cố, vui lòng thử lại sau.".to_string()
                             }
                             AppError::Internal(internal_err) => {
                                 tracing::error!(error = ?internal_err, "WebSocket internal error");
-                                "Internal server error".to_string()
+                                "Máy chủ đang gặp sự cố, vui lòng thử lại sau.".to_string()
                             }
                             _ => err.to_string(),
                         };
@@ -142,7 +142,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
                         user_id,
                         conn_id,
                         &ServerWsEvent::Error {
-                            message: format!("Invalid WebSocket payload: {err}"),
+                            message: format!("Dữ liệu WebSocket không hợp lệ: {err}"),
                         },
                     );
                 }
@@ -214,19 +214,19 @@ async fn handle_client_event(
 
             if unique_attachment_ids.len() > 10 {
                 return Err(AppError::BadRequest(
-                    "A message can have at most 10 attachments".to_string(),
+                    "Một tin nhắn chỉ được đính kèm tối đa 10 tệp.".to_string(),
                 ));
             }
 
             if content.is_empty() && unique_attachment_ids.is_empty() {
                 return Err(AppError::BadRequest(
-                    "Message content or at least one attachment is required".to_string(),
+                    "Vui lòng nhập nội dung tin nhắn hoặc đính kèm tệp.".to_string(),
                 ));
             }
 
             if content.len() > 4000 {
                 return Err(AppError::BadRequest(
-                    "Message content must be at most 4000 characters".to_string(),
+                    "Nội dung tin nhắn tối đa 4000 ký tự.".to_string(),
                 ));
             }
 
@@ -237,13 +237,13 @@ async fn handle_client_event(
                 || !has_permission(ch_perms, perm::SEND_MESSAGES)
             {
                 return Err(AppError::Forbidden(
-                    "You do not have permission to send messages in this channel".to_string(),
+                    "Bạn không có quyền gửi tin nhắn trong kênh này.".to_string(),
                 ));
             }
 
             if !unique_attachment_ids.is_empty() && !has_permission(ch_perms, perm::ATTACH_FILES) {
                 return Err(AppError::Forbidden(
-                    "You do not have permission to attach files in this channel".to_string(),
+                    "Bạn không có quyền đính kèm tệp trong kênh này.".to_string(),
                 ));
             }
 
@@ -260,7 +260,7 @@ async fn handle_client_event(
 
                 if !target_exists {
                     return Err(AppError::BadRequest(
-                        "Replied message was not found in this channel".to_string(),
+                        "Không tìm thấy tin nhắn gốc để trả lời.".to_string(),
                     ));
                 }
             }
@@ -313,8 +313,7 @@ async fn handle_client_event(
 
                 if result.rows_affected() != unique_attachment_ids.len() as u64 {
                     return Err(AppError::BadRequest(
-                        "One or more attachments are invalid, unauthorized, or already attached"
-                            .to_string(),
+                        "Tệp đính kèm không hợp lệ hoặc đã được sử dụng.".to_string(),
                     ));
                 }
 
@@ -342,7 +341,7 @@ async fn handle_client_event(
             let content = content.trim().to_string();
             if content.is_empty() || content.len() > 4000 {
                 return Err(AppError::BadRequest(
-                    "Message content must be between 1 and 4000 characters".to_string(),
+                    "Nội dung tin nhắn phải từ 1 đến 4000 ký tự.".to_string(),
                 ));
             }
 
@@ -357,14 +356,14 @@ async fn handle_client_event(
             .bind(message_id)
             .fetch_optional(&state.pool)
             .await?
-            .ok_or_else(|| AppError::NotFound("Message not found".to_string()))?;
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
             let ctx = load_member_perm_context(&state.pool, lookup.server_id, user_id).await?;
             ctx.ensure_not_timed_out()?;
 
             if lookup.author_id != user_id {
                 return Err(AppError::Forbidden(
-                    "Only the message author can edit this message".to_string(),
+                    "Bạn không có quyền thực hiện thao tác này.".to_string(),
                 ));
             }
 
@@ -407,14 +406,14 @@ async fn handle_client_event(
             .bind(message_id)
             .fetch_optional(&state.pool)
             .await?
-            .ok_or_else(|| AppError::NotFound("Message not found".to_string()))?;
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
             let (_channel, _ctx, ch_perms) =
                 load_channel_perm_context(&state.pool, lookup.channel_id, user_id).await?;
 
             if lookup.author_id != user_id && !has_permission(ch_perms, perm::MANAGE_MESSAGES) {
                 return Err(AppError::Forbidden(
-                    "You do not have permission to delete this message".to_string(),
+                    "Bạn không có quyền thực hiện thao tác này.".to_string(),
                 ));
             }
 
@@ -441,7 +440,7 @@ async fn handle_client_event(
                 || !has_permission(ch_perms, perm::SEND_MESSAGES)
             {
                 return Err(AppError::Forbidden(
-                    "You do not have permission to type in this channel".to_string(),
+                    "Bạn không có quyền thực hiện thao tác này.".to_string(),
                 ));
             }
             ctx.ensure_not_timed_out()?;
@@ -470,7 +469,7 @@ async fn handle_client_event(
             let emoji = emoji.trim().to_string();
             if emoji.is_empty() || emoji.len() > 64 {
                 return Err(AppError::BadRequest(
-                    "Emoji must be between 1 and 64 bytes".to_string(),
+                    "Emoji không hợp lệ.".to_string(),
                 ));
             }
 
@@ -478,7 +477,7 @@ async fn handle_client_event(
                 load_channel_perm_context(&state.pool, channel_id, user_id).await?;
             if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
                 return Err(AppError::Forbidden(
-                    "You do not have permission to view this channel".to_string(),
+                    "Bạn không có quyền thực hiện thao tác này.".to_string(),
                 ));
             }
             ctx.ensure_not_timed_out()?;
@@ -493,7 +492,7 @@ async fn handle_client_event(
 
             if !message_exists {
                 return Err(AppError::NotFound(
-                    "Message not found in this channel".to_string(),
+                    "Không tìm thấy dữ liệu yêu cầu.".to_string(),
                 ));
             }
 
@@ -553,14 +552,14 @@ async fn handle_client_event(
                 load_channel_perm_context(&state.pool, channel_id, user_id).await?;
             if channel.kind != "voice" {
                 return Err(AppError::BadRequest(
-                    "Channel is not a voice channel".to_string(),
+                    "Kênh này không phải là kênh thoại.".to_string(),
                 ));
             }
             if !has_permission(ch_perms, perm::VIEW_CHANNEL)
                 || !has_permission(ch_perms, perm::CONNECT_VOICE)
             {
                 return Err(AppError::Forbidden(
-                    "You do not have permission to join this voice channel".to_string(),
+                    "Bạn không có quyền kết nối vào phòng thoại này.".to_string(),
                 ));
             }
             ctx.ensure_not_timed_out()?;
@@ -571,7 +570,7 @@ async fn handle_client_event(
             .bind(user_id)
             .fetch_optional(&state.pool)
             .await?
-            .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
             let can_speak = has_permission(ch_perms, perm::SPEAK_VOICE);
             let server_muted = ctx.server_muted || ctx.server_deafened;
@@ -685,19 +684,19 @@ async fn handle_client_event(
                 .get_user_voice_state(user_id)
                 .ok_or_else(|| {
                     AppError::Forbidden(
-                        "You must be in the voice channel to play a sound".to_string(),
+                        "Bạn phải ở trong phòng thoại để phát Soundboard.".to_string(),
                     )
                 })?;
 
             if voice_state.server_id != server_id || voice_state.channel_id != channel_id {
                 return Err(AppError::Forbidden(
-                    "You can only play soundboard clips in your active voice channel".to_string(),
+                    "Bạn chỉ có thể phát Soundboard trong phòng thoại đang tham gia.".to_string(),
                 ));
             }
 
             if voice_state.server_muted || !voice_state.can_speak {
                 return Err(AppError::Forbidden(
-                    "You do not have permission to play sounds in this voice channel".to_string(),
+                    "Bạn không có quyền phát âm thanh trong phòng thoại này.".to_string(),
                 ));
             }
 
@@ -706,7 +705,7 @@ async fn handle_client_event(
                 .check_and_record_sound_cooldown(user_id, Duration::from_millis(1500))
             {
                 return Err(AppError::BadRequest(
-                    "Soundboard đang hồi, vui lòng chờ 1.5 giây giữa các lần bấm.".to_string(),
+                    "Bạn thao tác quá nhanh, vui lòng đợi một lát.".to_string(),
                 ));
             }
 
@@ -724,7 +723,7 @@ async fn handle_client_event(
                 .bind(server_id)
                 .fetch_optional(&state.pool)
                 .await?
-                .ok_or_else(|| AppError::NotFound("Sound not found in this server".to_string()))?;
+                .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
                 state.ws_hub.cache_sound(&loaded);
                 loaded
             };

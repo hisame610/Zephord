@@ -48,7 +48,7 @@ pub async fn kick_member(
 
     actor.ensure_base_perm(
         perm::KICK_MEMBERS,
-        "You do not have permission to kick members",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
     actor.can_moderate_target(&target)?;
 
@@ -110,7 +110,7 @@ pub async fn list_bans(
     let actor = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
     actor.ensure_base_perm(
         perm::BAN_MEMBERS,
-        "You do not have permission to view bans",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
     let bans = sqlx::query_as::<_, ServerBanResponse>(
@@ -146,15 +146,15 @@ pub async fn ban_member(
     let actor = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
     actor.ensure_base_perm(
         perm::BAN_MEMBERS,
-        "You do not have permission to ban members",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
     if target_user_id == actor.user_id {
-        return Err(AppError::BadRequest("You cannot ban yourself".to_string()));
+        return Err(AppError::BadRequest("Bạn không thể tự cấm chính mình.".to_string()));
     }
     if target_user_id == actor.owner_id {
         return Err(AppError::Forbidden(
-            "You cannot ban the server owner".to_string(),
+            "Bạn không thể cấm chủ sở hữu server.".to_string(),
         ));
     }
 
@@ -171,7 +171,7 @@ pub async fn ban_member(
             .fetch_one(&state.pool)
             .await?;
             if !user_exists {
-                return Err(AppError::NotFound("User not found".to_string()));
+                return Err(AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()));
             }
         }
         Err(other) => return Err(other),
@@ -253,7 +253,7 @@ pub async fn unban_member(
     let actor = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
     actor.ensure_base_perm(
         perm::BAN_MEMBERS,
-        "You do not have permission to unban members",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
     let deleted = sqlx::query_scalar::<_, Uuid>(
@@ -263,7 +263,7 @@ pub async fn unban_member(
     .bind(target_user_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("User is not banned in this server".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Người dùng này không có trong danh sách cấm.".to_string()))?;
 
     Ok(Json(serde_json::json!({
         "unbanned": true,
@@ -284,7 +284,7 @@ pub async fn timeout_member(
 
     actor.ensure_base_perm(
         perm::TIMEOUT_MEMBERS,
-        "You do not have permission to timeout members",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
     actor.can_moderate_target(&target)?;
 
@@ -294,7 +294,7 @@ pub async fn timeout_member(
         Some(secs) => {
             if secs > MAX_TIMEOUT_SECONDS {
                 return Err(AppError::BadRequest(
-                    "Timeout duration cannot exceed 28 days".to_string(),
+                    "Thời gian tạm khóa tối đa là 28 ngày.".to_string(),
                 ));
             }
             Some(Utc::now() + Duration::seconds(secs))
@@ -347,14 +347,14 @@ pub async fn voice_moderation(
     if payload.server_muted.is_some() || payload.server_deafened.is_some() {
         actor.ensure_base_perm(
             perm::MUTE_MEMBERS,
-            "You do not have permission to mute or deafen members",
+            "Bạn không có quyền thực hiện thao tác này.",
         )?;
     }
 
     if let Some(target_channel_id) = payload.move_to_channel_id {
         actor.ensure_base_perm(
             perm::MOVE_MEMBERS,
-            "You do not have permission to move voice members",
+            "Bạn không có quyền thực hiện thao tác này.",
         )?;
 
         let channel_kind = sqlx::query_scalar::<_, String>(
@@ -364,11 +364,11 @@ pub async fn voice_moderation(
         .bind(server_id)
         .fetch_optional(&state.pool)
         .await?
-        .ok_or_else(|| AppError::NotFound("Target voice channel not found".to_string()))?;
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
         if channel_kind != "voice" {
             return Err(AppError::BadRequest(
-                "Target channel must be a voice channel".to_string(),
+                "Kênh đích phải là kênh thoại (Voice).".to_string(),
             ));
         }
     }

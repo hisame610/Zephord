@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { hasMentionForUser } from "../lib/mentions";
 import {
   playNotificationBeep,
@@ -497,8 +498,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     } catch (err) {
       set({
         loadingServers: false,
-        wsError:
-          err instanceof Error ? err.message : "Không thể tải danh sách server",
+        wsError: formatVietnameseError(err, "Không thể tải danh sách server."),
       });
     }
   },
@@ -794,8 +794,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           state.loadingMessagesChannelId === channelId
             ? null
             : state.loadingMessagesChannelId,
-        wsError:
-          err instanceof Error ? err.message : "Không thể tải lịch sử tin nhắn",
+        wsError: formatVietnameseError(err, "Không thể tải lịch sử tin nhắn."),
       }));
     } finally {
       inflightChannelFetches.delete(channelId);
@@ -846,8 +845,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     } catch (err) {
       set({
         loadingMessagesChannelId: null,
-        wsError:
-          err instanceof Error ? err.message : "Không thể tải thêm tin nhắn",
+        wsError: formatVietnameseError(err, "Không thể tải thêm tin nhắn."),
       });
     }
   },
@@ -872,10 +870,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
           state.loadingPinsChannelId === channelId
             ? null
             : state.loadingPinsChannelId,
-        wsError:
-          err instanceof Error
-            ? err.message
-            : "Không thể tải danh sách tin nhắn đã ghim",
+        wsError: formatVietnameseError(
+          err,
+          "Không thể tải danh sách tin nhắn đã ghim.",
+        ),
       }));
     }
   },
@@ -950,10 +948,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
     } catch (err) {
       set({
-        wsError:
-          err instanceof Error
-            ? err.message
-            : "Không thể cập nhật trạng thái ghim tin nhắn",
+        wsError: formatVietnameseError(
+          err,
+          "Không thể cập nhật trạng thái ghim tin nhắn.",
+        ),
       });
     }
   },
@@ -977,10 +975,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }));
     } catch (err) {
       set({
-        wsError:
-          err instanceof Error
-            ? err.message
-            : "Không thể cập nhật thông báo kênh",
+        wsError: formatVietnameseError(err, "Không thể cập nhật thông báo kênh."),
       });
     }
   },

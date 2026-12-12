@@ -56,7 +56,7 @@ const DEFAULT_SETTINGS: AppSettingsData = {
   soundboardVolume: 80,
   soundboardMuted: false,
   themePreset: "zephord_dark",
-  accentColor: "zephord_purple",
+  accentColor: "zephord_magenta",
   customBackgroundUrl: "",
   hasLocalWallpaper: false,
   backgroundDimming: 72,
@@ -80,7 +80,8 @@ function isValidThemePreset(val: unknown): val is ThemePreset {
 
 function isValidAccent(val: unknown): val is AccentColorKey {
   return (
-    val === "zephord_purple" ||
+    val === "zephord_magenta" ||
+    val === "indigo" ||
     val === "cyan" ||
     val === "neon_green" ||
     val === "rose" ||
@@ -143,6 +144,10 @@ function loadInitialSettings(): AppSettingsData {
         ) {
           strippedLegacyDataUrl = true;
         }
+        const rawAccent = (parsed as { accentColor?: unknown }).accentColor;
+        if (rawAccent === "zephord_purple") {
+          strippedLegacyDataUrl = true;
+        }
         base = {
           ...base,
           ...parsed,
@@ -182,9 +187,12 @@ function loadInitialSettings(): AppSettingsData {
           themePreset: isValidThemePreset(parsed.themePreset)
             ? parsed.themePreset
             : base.themePreset,
-          accentColor: isValidAccent(parsed.accentColor)
-            ? parsed.accentColor
-            : base.accentColor,
+          accentColor:
+            rawAccent === "zephord_purple"
+              ? "zephord_magenta"
+              : isValidAccent(rawAccent)
+                ? rawAccent
+                : base.accentColor,
           customBackgroundUrl: sanitizeBackgroundUrl(
             parsed.customBackgroundUrl,
           ),

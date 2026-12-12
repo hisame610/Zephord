@@ -90,7 +90,7 @@ pub async fn get_messages(
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
     if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
         return Err(AppError::Forbidden(
-            "You do not have permission to view this channel".to_string(),
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
 
@@ -128,7 +128,7 @@ pub async fn list_pins(
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
     if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
         return Err(AppError::Forbidden(
-            "You do not have permission to view this channel".to_string(),
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
 
@@ -160,13 +160,13 @@ pub async fn pin_message(
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
     if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
         return Err(AppError::Forbidden(
-            "You do not have permission to view this channel".to_string(),
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
     ctx.ensure_not_timed_out()?;
     if !has_permission(ch_perms, perm::MANAGE_MESSAGES) {
         return Err(AppError::Forbidden(
-            "You do not have permission to pin messages".to_string(),
+            "Bạn không có quyền ghim tin nhắn trong kênh này.".to_string(),
         ));
     }
 
@@ -185,7 +185,7 @@ pub async fn pin_message(
     .bind(channel_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("Message not found in this channel".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let (message, member_ids) = tokio::try_join!(
         fetch_message_response(
@@ -226,13 +226,13 @@ pub async fn unpin_message(
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
     if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
         return Err(AppError::Forbidden(
-            "You do not have permission to view this channel".to_string(),
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
     ctx.ensure_not_timed_out()?;
     if !has_permission(ch_perms, perm::MANAGE_MESSAGES) {
         return Err(AppError::Forbidden(
-            "You do not have permission to unpin messages".to_string(),
+            "Bạn không có quyền bỏ ghim tin nhắn trong kênh này.".to_string(),
         ));
     }
 
@@ -250,7 +250,7 @@ pub async fn unpin_message(
     .bind(channel_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("Message not found in this channel".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let (message, member_ids) = tokio::try_join!(
         fetch_message_response(
@@ -291,7 +291,7 @@ pub async fn mark_channel_read(
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
     if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
         return Err(AppError::Forbidden(
-            "You do not have permission to view this channel".to_string(),
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
 
@@ -322,7 +322,7 @@ pub async fn update_channel_notification(
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
     if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
         return Err(AppError::Forbidden(
-            "You do not have permission to view this channel".to_string(),
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
 
@@ -421,17 +421,17 @@ pub async fn create_voice_token(
     .bind(auth_user.user_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("Channel not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     if !row.is_member {
         return Err(AppError::Forbidden(
-            "You are not a member of this server".to_string(),
+            "Bạn không phải là thành viên của server này.".to_string(),
         ));
     }
 
     if row.channel_kind != "voice" {
         return Err(AppError::BadRequest(
-            "Voice tokens can only be generated for voice channels".to_string(),
+            "Chỉ có thể tạo token thoại cho kênh Voice.".to_string(),
         ));
     }
 
@@ -458,20 +458,20 @@ pub async fn create_voice_token(
         || !has_permission(ch_perms, perm::CONNECT_VOICE)
     {
         return Err(AppError::Forbidden(
-            "You do not have permission to connect to this voice channel".to_string(),
+            "Bạn không có quyền kết nối vào phòng thoại này.".to_string(),
         ));
     }
 
     if row.timeout_until.is_some_and(|until| until > Utc::now()) {
         return Err(AppError::Forbidden(
-            "You are currently timed out in this server".to_string(),
+            "Bạn đang bị tạm khóa (Timeout) trong server này.".to_string(),
         ));
     }
 
     let can_publish = !row.server_muted && has_permission(ch_perms, perm::SPEAK_VOICE);
     let username = row
         .username
-        .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let display_name = row
         .display_name

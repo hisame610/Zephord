@@ -12,6 +12,7 @@ import {
 import { create } from "zustand";
 import { api } from "../lib/api";
 import { RemoteAudioController, ZephordMicProcessor } from "../lib/audioPipeline";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { hasPermission, PERM } from "../lib/permissions";
 import { playPttBeep } from "../lib/sound";
 import { wsClient } from "../lib/ws";
@@ -739,8 +740,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           error: err,
         });
 
-        let errorMessage =
-          err instanceof Error ? err.message : "Không thể kết nối phòng Voice";
+        const baseMessage = formatVietnameseError(
+          err,
+          "Không thể kết nối phòng Voice.",
+        );
+        let errorMessage = baseMessage;
         if (typeof err === "object" && err !== null) {
           const details: string[] = [];
           if (
@@ -748,7 +752,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             typeof (err as { statusCode?: unknown }).statusCode === "number"
           ) {
             details.push(
-              `status=${(err as { statusCode: number }).statusCode}`,
+              `mã=${(err as { statusCode: number }).statusCode}`,
             );
           }
           if (
@@ -756,10 +760,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             typeof (err as { reason?: unknown }).reason === "string" &&
             (err as { reason: string }).reason.trim()
           ) {
-            details.push(`reason=${(err as { reason: string }).reason}`);
+            details.push(`chi tiết=${(err as { reason: string }).reason}`);
           }
-          if (details.length > 0) {
-            errorMessage = `${errorMessage} (${details.join(", ")})`;
+          if (
+            details.length > 0 &&
+            err instanceof Error &&
+            baseMessage === err.message
+          ) {
+            errorMessage = `${baseMessage} (${details.join(", ")})`;
           }
         }
 
@@ -1237,10 +1245,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           return;
         }
         set({
-          error:
-            err instanceof Error
-              ? err.message
-              : "Không thể bắt đầu chia sẻ màn hình.",
+          error: formatVietnameseError(
+            err,
+            "Không thể bắt đầu chia sẻ màn hình.",
+          ),
         });
       }
     },
@@ -1296,8 +1304,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           return;
         }
         set({
-          error:
-            err instanceof Error ? err.message : "Không thể bật/tắt Camera.",
+          error: formatVietnameseError(err, "Không thể bật/tắt Camera."),
         });
       }
     },

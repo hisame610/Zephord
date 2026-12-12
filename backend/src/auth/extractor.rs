@@ -28,14 +28,14 @@ impl FromRequestParts<AppState> for AuthUser {
             .headers
             .get(AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| AppError::Unauthorized("Missing Authorization header".to_string()))?;
+            .ok_or_else(|| AppError::Unauthorized("Thiếu thông tin xác thực.".to_string()))?;
 
         let token = auth_header
             .strip_prefix("Bearer ")
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .ok_or_else(|| {
-                AppError::Unauthorized("Authorization header must use Bearer token".to_string())
+                AppError::Unauthorized("Phiên đăng nhập không hợp lệ, vui lòng đăng nhập lại.".to_string())
             })?;
 
         let claims = jwt::verify_token(token, &state.config.jwt_secret)?;

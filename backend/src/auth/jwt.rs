@@ -51,7 +51,7 @@ pub fn verify_token(token: &str, secret: &str) -> AppResult<Claims> {
         &DecodingKey::from_secret(secret.as_bytes()),
         &Validation::default(),
     )
-    .map_err(|_| AppError::Unauthorized("Invalid or expired token".to_string()))?;
+    .map_err(|_| AppError::Unauthorized("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.".to_string()))?;
 
     Ok(token_data.claims)
 }

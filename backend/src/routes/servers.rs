@@ -272,12 +272,12 @@ pub async fn load_server_with_channels(
     .bind(server_id)
     .fetch_optional(pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("Server not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let mut hydrated = hydrate_servers_with_channels(pool, vec![server], user_id).await?;
     hydrated
         .pop()
-        .ok_or_else(|| AppError::NotFound("Server not found".to_string()))
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))
 }
 
 pub async fn create_server(
@@ -288,7 +288,7 @@ pub async fn create_server(
     let name = payload.name.trim().to_string();
     if name.is_empty() || name.len() > 100 {
         return Err(AppError::BadRequest(
-            "Server name must be between 1 and 100 characters".to_string(),
+            "Tên server phải từ 1 đến 100 ký tự.".to_string(),
         ));
     }
 
@@ -484,20 +484,20 @@ pub async fn create_channel(
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
     ctx.ensure_base_perm(
         perm::MANAGE_CHANNELS,
-        "You do not have permission to create channels",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
     let name = payload.name.trim().to_string();
     if name.is_empty() || name.len() > 100 {
         return Err(AppError::BadRequest(
-            "Channel name must be between 1 and 100 characters".to_string(),
+            "Tên kênh phải từ 1 đến 100 ký tự.".to_string(),
         ));
     }
 
     let kind = payload.kind.trim().to_lowercase();
     if kind != "text" && kind != "voice" {
         return Err(AppError::BadRequest(
-            "Channel kind must be either 'text' or 'voice'".to_string(),
+            "Loại kênh phải là 'text' hoặc 'voice'.".to_string(),
         ));
     }
 

@@ -1,5 +1,6 @@
 import { FormEvent, useState } from "react";
 import { Hash, Loader2, Volume2, X } from "lucide-react";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import type { ChannelKind } from "../types/api";
@@ -28,17 +29,27 @@ export function CreateChannelModal({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!token || !serverId) return;
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError("Vui lòng nhập tên kênh.");
+      return;
+    }
+    if (trimmed.length > 100) {
+      setError("Tên kênh không được vượt quá 100 ký tự.");
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     try {
       await createChannel(token, serverId, {
-        name: name.trim(),
+        name: trimmed,
         kind,
       });
       setName("");
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Không thể tạo kênh");
+      setError(formatVietnameseError(err, "Không thể tạo kênh."));
     } finally {
       setSubmitting(false);
     }
@@ -64,7 +75,7 @@ export function CreateChannelModal({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           <div>
             <label className="mb-2 block text-xs font-semibold uppercase tracking-wide text-[#b5bac1]">
               Loại kênh
@@ -114,12 +125,17 @@ export function CreateChannelModal({
             </label>
             <input
               type="text"
-              required
-              maxLength={100}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (error) setError(null);
+              }}
               placeholder={kind === "text" ? "kênh-mới" : "Phòng họp"}
-              className="w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ring-transparent focus:ring-[#5865f2]"
+              className={`w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ${
+                error
+                  ? "ring-rose-500/80 focus:ring-rose-500"
+                  : "ring-transparent focus:ring-[#5865f2]"
+              }`}
             />
           </div>
 

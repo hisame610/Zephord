@@ -61,7 +61,7 @@ fn validate_role_color(raw: Option<String>) -> AppResult<Option<String>> {
             }
             if trimmed.len() > 16 {
                 return Err(AppError::BadRequest(
-                    "Role color must be at most 16 characters".to_string(),
+                    "Mã màu vai trò không được vượt quá 16 ký tự.".to_string(),
                 ));
             }
             Ok(Some(trimmed))
@@ -100,18 +100,18 @@ pub async fn create_role(
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
     ctx.ensure_base_perm(
         perm::MANAGE_ROLES,
-        "You do not have permission to manage roles",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
     let name = payload.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 {
         return Err(AppError::BadRequest(
-            "Role name must be between 1 and 64 characters".to_string(),
+            "Tên vai trò phải từ 1 đến 64 ký tự.".to_string(),
         ));
     }
     if name.eq_ignore_ascii_case("@everyone") {
         return Err(AppError::BadRequest(
-            "Cannot create another @everyone role".to_string(),
+            "Không thể tạo thêm vai trò @everyone.".to_string(),
         ));
     }
 
@@ -121,7 +121,7 @@ pub async fn create_role(
         let disallowed = permissions & !ctx.base_permissions;
         if disallowed != 0 {
             return Err(AppError::Forbidden(
-                "You cannot grant permissions that you do not possess".to_string(),
+                "Bạn không thể cấp quyền mà chính bạn không có.".to_string(),
             ));
         }
     }
@@ -129,12 +129,12 @@ pub async fn create_role(
     let position = payload.position.unwrap_or(1);
     if position <= 0 {
         return Err(AppError::BadRequest(
-            "Custom role position must be greater than 0".to_string(),
+            "Thứ bậc vai trò tùy chỉnh phải lớn hơn 0.".to_string(),
         ));
     }
     if !ctx.can_manage_position(position) && !ctx.is_owner() {
         return Err(AppError::Forbidden(
-            "Cannot create a role at or above your highest role position".to_string(),
+            "Không thể tạo vai trò ngang hoặc cao hơn vai trò cao nhất của bạn.".to_string(),
         ));
     }
 
@@ -170,7 +170,7 @@ pub async fn update_role(
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
     ctx.ensure_base_perm(
         perm::MANAGE_ROLES,
-        "You do not have permission to manage roles",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
     let existing = sqlx::query_as::<_, Role>(
@@ -184,11 +184,11 @@ pub async fn update_role(
     .bind(server_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("Role not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     if !existing.is_default && !ctx.can_manage_position(existing.position) {
         return Err(AppError::Forbidden(
-            "You cannot edit a role at or above your highest role".to_string(),
+            "Bạn không thể chỉnh sửa vai trò ngang hoặc cao hơn vai trò của mình.".to_string(),
         ));
     }
 
@@ -198,12 +198,12 @@ pub async fn update_role(
         let trimmed = raw_name.trim().to_string();
         if trimmed.is_empty() || trimmed.chars().count() > 64 {
             return Err(AppError::BadRequest(
-                "Role name must be between 1 and 64 characters".to_string(),
+                "Tên vai trò phải từ 1 đến 64 ký tự.".to_string(),
             ));
         }
         if trimmed.eq_ignore_ascii_case("@everyone") {
             return Err(AppError::BadRequest(
-                "Cannot rename a role to @everyone".to_string(),
+                "Không thể đổi tên vai trò thành @everyone.".to_string(),
             ));
         }
         trimmed
@@ -241,12 +241,12 @@ pub async fn update_role(
     } else if let Some(pos) = payload.position {
         if pos <= 0 {
             return Err(AppError::BadRequest(
-                "Custom role position must be greater than 0".to_string(),
+                "Thứ bậc vai trò tùy chỉnh phải lớn hơn 0.".to_string(),
             ));
         }
         if !ctx.can_manage_position(pos) {
             return Err(AppError::Forbidden(
-                "Cannot move role at or above your highest role".to_string(),
+                "Không thể chuyển vai trò ngang hoặc cao hơn vai trò của bạn.".to_string(),
             ));
         }
         pos
@@ -290,7 +290,7 @@ pub async fn delete_role(
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
     ctx.ensure_base_perm(
         perm::MANAGE_ROLES,
-        "You do not have permission to manage roles",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
     let existing = sqlx::query_as::<_, Role>(
@@ -304,17 +304,17 @@ pub async fn delete_role(
     .bind(server_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("Role not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     if existing.is_default {
         return Err(AppError::BadRequest(
-            "Cannot delete the default @everyone role".to_string(),
+            "Không thể xóa vai trò mặc định @everyone.".to_string(),
         ));
     }
 
     if !ctx.can_manage_position(existing.position) {
         return Err(AppError::Forbidden(
-            "You cannot delete a role at or above your highest role".to_string(),
+            "Bạn không thể xóa vai trò ngang hoặc cao hơn vai trò của bạn.".to_string(),
         ));
     }
 
@@ -357,18 +357,18 @@ pub async fn set_member_roles(
 
     actor.ensure_base_perm(
         perm::MANAGE_ROLES,
-        "You do not have permission to manage member roles",
+        "Bạn không có quyền thực hiện thao tác này.",
     )?;
 
     if actor.user_id != target.user_id {
         if target.is_owner() && !actor.is_owner() {
             return Err(AppError::Forbidden(
-                "You cannot modify the server owner's roles".to_string(),
+                "Bạn không thể chỉnh sửa vai trò của chủ sở hữu server.".to_string(),
             ));
         }
         if !actor.is_owner() && actor.highest_position <= target.highest_position {
             return Err(AppError::Forbidden(
-                "Target member has an equal or higher role than you".to_string(),
+                "Thành viên này có vai trò ngang hoặc cao hơn bạn.".to_string(),
             ));
         }
     }
@@ -384,15 +384,15 @@ pub async fn set_member_roles(
         let role = server_roles
             .iter()
             .find(|r| r.id == *rid)
-            .ok_or_else(|| AppError::BadRequest("One or more roles do not belong to this server".to_string()))?;
+            .ok_or_else(|| AppError::BadRequest("Một hoặc nhiều vai trò không thuộc server này.".to_string()))?;
         if role.is_default {
             return Err(AppError::BadRequest(
-                "The @everyone role cannot be manually assigned".to_string(),
+                "Không thể gán thủ công vai trò @everyone.".to_string(),
             ));
         }
         if !actor.can_manage_position(role.position) {
             return Err(AppError::Forbidden(
-                "You cannot assign a role at or above your highest role".to_string(),
+                "Bạn không thể gán vai trò ngang hoặc cao hơn vai trò của bạn.".to_string(),
             ));
         }
     }
@@ -403,7 +403,7 @@ pub async fn set_member_roles(
         if let Some(role) = server_roles.iter().find(|r| r.id == *removed_id) {
             if !actor.can_manage_position(role.position) {
                 return Err(AppError::Forbidden(
-                    "You cannot remove a role at or above your highest role".to_string(),
+                    "Bạn không thể gỡ vai trò ngang hoặc cao hơn vai trò của bạn.".to_string(),
                 ));
             }
         }
@@ -460,7 +460,7 @@ pub async fn list_overwrites(
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
     if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
         return Err(AppError::Forbidden(
-            "You do not have permission to view this channel".to_string(),
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
 
@@ -491,7 +491,7 @@ pub async fn upsert_overwrite(
         && !has_permission(ctx.base_permissions, perm::MANAGE_ROLES)
     {
         return Err(AppError::Forbidden(
-            "You do not have permission to edit channel permissions".to_string(),
+            "Bạn không có quyền thực hiện thao tác này.".to_string(),
         ));
     }
 
@@ -505,7 +505,7 @@ pub async fn upsert_overwrite(
 
     if !role_exists {
         return Err(AppError::NotFound(
-            "Role not found in this server".to_string(),
+            "Không tìm thấy dữ liệu yêu cầu.".to_string(),
         ));
     }
 

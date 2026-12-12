@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, Loader2, RefreshCw, X } from "lucide-react";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import type { Invite } from "../types/api";
@@ -33,7 +34,7 @@ export function InviteModal({
       });
       setInvite(created);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Không thể tạo mã mời");
+      setError(formatVietnameseError(err, "Không thể tạo mã mời."));
     } finally {
       setLoading(false);
     }

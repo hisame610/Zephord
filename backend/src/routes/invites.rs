@@ -50,7 +50,7 @@ pub async fn create_invite(
     if let Some(max_uses) = req.max_uses {
         if max_uses <= 0 {
             return Err(AppError::BadRequest(
-                "max_uses must be greater than 0".to_string(),
+                "Số lượt sử dụng tối đa phải lớn hơn 0.".to_string(),
             ));
         }
     }
@@ -59,7 +59,7 @@ pub async fn create_invite(
         Some(hours) => {
             if hours <= 0 {
                 return Err(AppError::BadRequest(
-                    "expires_in_hours must be greater than 0".to_string(),
+                    "Thời hạn mã mời phải lớn hơn 0 giờ.".to_string(),
                 ));
             }
             Some(Utc::now() + Duration::hours(hours))
@@ -94,7 +94,7 @@ pub async fn join_invite(
 ) -> AppResult<Json<ServerWithChannels>> {
     let code = code.trim().to_string();
     if code.is_empty() {
-        return Err(AppError::BadRequest("Invite code is required".to_string()));
+        return Err(AppError::BadRequest("Vui lòng nhập mã mời.".to_string()));
     }
 
     let mut tx = state.pool.begin().await?;
@@ -110,11 +110,11 @@ pub async fn join_invite(
     .bind(&code)
     .fetch_optional(&mut *tx)
     .await?
-    .ok_or_else(|| AppError::NotFound("Invite not found".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Mã mời không hợp lệ hoặc đã hết hạn.".to_string()))?;
 
     if let Some(expires_at) = invite.expires_at {
         if expires_at <= Utc::now() {
-            return Err(AppError::BadRequest("Invite has expired".to_string()));
+            return Err(AppError::BadRequest("Mã mời không hợp lệ hoặc đã hết hạn.".to_string()));
         }
     }
 
@@ -128,7 +128,7 @@ pub async fn join_invite(
 
     if is_banned {
         return Err(AppError::Forbidden(
-            "You are banned from this server".to_string(),
+            "Bạn đã bị cấm khỏi server này.".to_string(),
         ));
     }
 
@@ -144,7 +144,7 @@ pub async fn join_invite(
         if let Some(max_uses) = invite.max_uses {
             if invite.uses >= max_uses {
                 return Err(AppError::BadRequest(
-                    "Invite has reached its maximum number of uses".to_string(),
+                    "Mã mời không hợp lệ hoặc đã hết hạn.".to_string(),
                 ));
             }
         }

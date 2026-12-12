@@ -63,7 +63,7 @@ impl MemberPermContext {
     pub fn ensure_not_timed_out(&self) -> AppResult<()> {
         if self.is_timed_out() {
             return Err(AppError::Forbidden(
-                "You are currently timed out in this server".to_string(),
+                "Bạn đang bị tạm khóa (Timeout) trong server này.".to_string(),
             ));
         }
         Ok(())
@@ -83,17 +83,17 @@ impl MemberPermContext {
     pub fn can_moderate_target(&self, target: &MemberPermContext) -> AppResult<()> {
         if self.user_id == target.user_id {
             return Err(AppError::BadRequest(
-                "You cannot perform this moderation action on yourself".to_string(),
+                "Bạn không thể thực hiện thao tác kiểm duyệt lên chính mình.".to_string(),
             ));
         }
         if target.is_owner() {
             return Err(AppError::Forbidden(
-                "You cannot moderate the server owner".to_string(),
+                "Bạn không thể kiểm duyệt chủ sở hữu server.".to_string(),
             ));
         }
         if !self.is_owner() && self.highest_position <= target.highest_position {
             return Err(AppError::Forbidden(
-                "Target member has an equal or higher role than you".to_string(),
+                "Thành viên này có vai trò ngang hoặc cao hơn bạn.".to_string(),
             ));
         }
         Ok(())
@@ -261,11 +261,11 @@ pub async fn load_member_perm_context(
         tokio::try_join!(membership_fut, roles_fut, member_roles_fut)?;
 
     let membership =
-        membership_opt.ok_or_else(|| AppError::NotFound("Server not found".to_string()))?;
+        membership_opt.ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     if !membership.is_member {
         return Err(AppError::Forbidden(
-            "You are not a member of this server".to_string(),
+            "Bạn không phải là thành viên của server này.".to_string(),
         ));
     }
 
@@ -315,7 +315,7 @@ pub async fn load_channel_perm_context(
 
     let (channel_opt, overwrites) = tokio::try_join!(channel_fut, overwrites_fut)?;
     let channel =
-        channel_opt.ok_or_else(|| AppError::NotFound("Channel not found".to_string()))?;
+        channel_opt.ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let ctx = load_member_perm_context(pool, channel.server_id, user_id).await?;
     let channel_perms = compute_channel_permissions(
@@ -425,7 +425,7 @@ pub async fn build_member_response(
         tokio::try_join!(profile_fut, roles_fut, role_ids_fut)?;
 
     let row = profile_opt
-        .ok_or_else(|| AppError::NotFound("Member not found in server".to_string()))?;
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy thành viên trong server.".to_string()))?;
 
     let role_color = highest_role_color(&server_roles, &role_ids);
     let status = if ws_hub.is_user_online(row.user_id) && row.status != "offline" {

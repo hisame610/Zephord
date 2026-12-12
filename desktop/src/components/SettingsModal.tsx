@@ -29,6 +29,7 @@ import {
 } from "../hooks/usePushToTalk";
 import { api } from "../lib/api";
 import { computeRmsDb } from "../lib/audioPipeline";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { isTauriRuntime, updateGlobalShortcuts } from "../lib/tauriBridge";
 import {
   ACCENT_PRESETS,
@@ -416,9 +417,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       setIsMicTesting(true);
     } catch (err) {
       setMicTestError(
-        err instanceof Error
-          ? err.message
-          : "Không thể mở Micro để kiểm tra.",
+        formatVietnameseError(err, "Không thể mở Micro để kiểm tra."),
       );
     }
   };
@@ -447,7 +446,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       setAvatarUrl(uploaded.url);
     } catch (err) {
       setProfileError(
-        err instanceof Error ? err.message : "Tải ảnh đại diện thất bại",
+        formatVietnameseError(err, "Tải ảnh đại diện thất bại."),
       );
     } finally {
       setUploadingAvatar(false);
@@ -456,6 +455,10 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
+    if (displayName.trim().length > 64) {
+      setProfileError("Tên hiển thị không được vượt quá 64 ký tự.");
+      return;
+    }
     setSavingProfile(true);
     setProfileError(null);
     setProfileSaved(false);
@@ -468,9 +471,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       setProfileSaved(true);
       window.setTimeout(() => setProfileSaved(false), 2500);
     } catch (err) {
-      setProfileError(
-        err instanceof Error ? err.message : "Lưu hồ sơ thất bại",
-      );
+      setProfileError(formatVietnameseError(err, "Lưu hồ sơ thất bại."));
     } finally {
       setSavingProfile(false);
     }
@@ -632,7 +633,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
           <div className="flex-1 overflow-y-auto p-6">
             {activeTab === "profile" ? (
-              <form onSubmit={handleSaveProfile} className="space-y-5">
+              <form noValidate onSubmit={handleSaveProfile} className="space-y-5">
                 {profileError && (
                   <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
                     {profileError}
