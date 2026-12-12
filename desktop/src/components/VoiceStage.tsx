@@ -10,6 +10,7 @@ import {
   MonitorOff,
   MonitorPlay,
   PanelTopClose,
+  RefreshCw,
   RotateCcw,
   Video,
   Volume2,
@@ -23,6 +24,7 @@ import {
   type VoiceVideoTrackItem,
 } from "../stores/voiceStore";
 import type { NativeScreenStats } from "../types/api";
+import { GoLiveModal } from "./GoLiveModal";
 import { PersistentStreamVideo } from "./PersistentStreamVideo";
 
 interface VideoTileProps {
@@ -36,6 +38,7 @@ interface VideoTileProps {
   nativeStats: NativeScreenStats | null;
   onStartWatching: (key: string) => void;
   onStopWatching: (key: string) => void;
+  onWatchdogRecover: (streamKey: string) => void;
   onToggleSpotlight: (key: string) => void;
   onSetStreamVolume: (participantId: string, volume: number) => void;
   onToggleLayout: () => void;
@@ -73,6 +76,7 @@ const VideoTile = memo(function VideoTile({
   nativeStats,
   onStartWatching,
   onStopWatching,
+  onWatchdogRecover,
   onToggleSpotlight,
   onSetStreamVolume,
   onToggleLayout,
@@ -373,7 +377,9 @@ const VideoTile = memo(function VideoTile({
       ) : (
         <PersistentStreamVideo
           track={item.track}
+          streamKey={item.key}
           onVideoRef={handleVideoRef}
+          onWatchdogRecover={onWatchdogRecover}
           className={`h-full w-full ${item.source === "screen_share" ? "object-contain" : "object-cover"
             }`}
         />
@@ -550,7 +556,9 @@ export function VoiceStage({
   const setStreamVolume = useVoiceStore((s) => s.setStreamVolume);
   const startWatchingStream = useVoiceStore((s) => s.startWatchingStream);
   const stopWatchingStream = useVoiceStore((s) => s.stopWatchingStream);
+  const resubscribeStream = useVoiceStore((s) => s.resubscribeStream);
   const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const [showSwitchSourceModal, setShowSwitchSourceModal] = useState(false);
 
   const isTrackWatched = (item: VoiceVideoTrackItem) =>
     item.source === "screen_share"
@@ -580,12 +588,15 @@ export function VoiceStage({
     void stopScreenShare();
   }, [stopScreenShare]);
 
+  const compactLabelClass =
+    layoutMode === "side" ? "hidden 2xl:inline" : "hidden lg:inline";
+
   return (
     <section
       className={
         minimized
           ? "fixed right-4 bottom-4 z-40 flex w-80 flex-col overflow-hidden rounded-2xl border border-purple-500/35 bg-[rgba(20,14,32,0.92)] shadow-lg"
-          : `flex min-h-0 flex-1 flex-col bg-[#1a1b1e] ${layoutMode === "side" ? "min-w-0" : ""
+          : `flex min-h-0 min-w-0 flex-1 flex-col bg-[#1a1b1e] ${layoutMode === "side" ? "min-w-0" : ""
           }`
       }
     >
@@ -624,50 +635,65 @@ export function VoiceStage({
           </div>
         </div>
       ) : (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#26272b] px-4 py-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold text-white">
-              SÂN KHẤU PHÁT
+        <div className="flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-[#26272b] px-3 py-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold text-white">
+              SÂN KHẤU
+              <span className={compactLabelClass}> PHÁT</span>
             </span>
-            <span className="truncate text-xs font-semibold text-white">
+            <span className="min-w-0 truncate text-xs font-semibold text-white">
               {activeChannelName ?? "Kênh thoại"}
             </span>
-            <span className="hidden text-[11px] text-[#949ba4] sm:inline">
-              ({videoTracks.length} luồng video)
+            <span className="hidden shrink-0 text-[11px] text-[#949ba4] xl:inline">
+              ({videoTracks.length} luồng)
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             {spotlightTrack && (
               <button
                 type="button"
                 onClick={() => setSpotlightTrackKey(null)}
-                className="rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+                title="Xem dạng lưới"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[#2b2d31] px-2 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
               >
-                Xem dạng lưới
+                <span>Lưới</span>
               </button>
             )}
             {isScreenSharing && (
-              <button
-                type="button"
-                onClick={() => void stopScreenShare()}
-                className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1 text-[11px] font-bold text-white shadow-sm transition hover:bg-rose-700"
-              >
-                <MonitorOff className="h-3.5 w-3.5" />
-                <span>Dừng chia sẻ</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowSwitchSourceModal(true)}
+                  title="Đổi cửa sổ hoặc màn hình đang chia sẻ"
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-purple-500/30 bg-[#251C38] px-2 py-1 text-[11px] font-semibold text-[#E9E3F5] transition hover:border-[#D946EF] hover:bg-[#342750] hover:text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[#D946EF]" />
+                  <span className={compactLabelClass}>Đổi nguồn</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStopScreenShare}
+                  title="Dừng chia sẻ màn hình"
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition hover:bg-rose-700"
+                >
+                  <MonitorOff className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Dừng</span>
+                  <span className={compactLabelClass}> chia sẻ</span>
+                </button>
+              </>
             )}
             <button
               type="button"
               onClick={onOpenVoiceChat}
               title="Mở chat riêng của phòng thoại này"
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${isVoiceChatActive && layoutMode === "side"
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-semibold transition ${isVoiceChatActive && layoutMode === "side"
                   ? "bg-[#5865f2] text-white"
                   : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
                 }`}
             >
-              <MessageSquare className="h-3.5 w-3.5" />
-              <span>Chat phòng</span>
+              <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+              <span className={compactLabelClass}>Chat phòng</span>
             </button>
             <button
               type="button"
@@ -677,19 +703,21 @@ export function VoiceStage({
                   ? "Mở rộng Sân khấu phát toàn khung"
                   : "Chia đôi xem phát hình và chat phòng"
               }
-              className="inline-flex items-center gap-1 rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[#2b2d31] px-2 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
             >
-              <Columns2 className="h-3.5 w-3.5" />
-              <span>{layoutMode === "side" ? "Toàn khung" : "Chia đôi"}</span>
+              <Columns2 className="h-3.5 w-3.5 shrink-0" />
+              <span className={compactLabelClass}>
+                {layoutMode === "side" ? "Toàn khung" : "Chia đôi"}
+              </span>
             </button>
             <button
               type="button"
               onClick={onHideStage}
               title="Thu nhỏ Sân khấu phát (giữ luồng xem ở góc màn hình)"
-              className="inline-flex items-center gap-1 rounded bg-[#2b2d31] px-2.5 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[#2b2d31] px-2 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
             >
-              <PanelTopClose className="h-3.5 w-3.5" />
-              <span>Thu nhỏ</span>
+              <PanelTopClose className="h-3.5 w-3.5 shrink-0" />
+              <span className={compactLabelClass}>Thu nhỏ</span>
             </button>
           </div>
         </div>
@@ -766,6 +794,7 @@ export function VoiceStage({
                     }
                     onStartWatching={startWatchingStream}
                     onStopWatching={stopWatchingStream}
+                    onWatchdogRecover={resubscribeStream}
                     onToggleSpotlight={handleToggleSpotlight}
                     onSetStreamVolume={setStreamVolume}
                     onToggleLayout={onToggleLayout}
@@ -777,6 +806,13 @@ export function VoiceStage({
           </div>
         )}
       </div>
+
+      {showSwitchSourceModal && (
+        <GoLiveModal
+          isOpen
+          onClose={() => setShowSwitchSourceModal(false)}
+        />
+      )}
     </section>
   );
 }

@@ -81,6 +81,8 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
   const storedQuality = useVoiceStore((s) => s.screenShareQuality);
   const storedAudio = useVoiceStore((s) => s.screenShareAudio);
   const activeChannelName = useVoiceStore((s) => s.activeChannelName);
+  const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
+  const prewarmScreenToken = useVoiceStore((s) => s.prewarmScreenToken);
   const setScreenShareQuality = useVoiceStore((s) => s.setScreenShareQuality);
   const setScreenShareAudio = useVoiceStore((s) => s.setScreenShareAudio);
   const startScreenShare = useVoiceStore((s) => s.startScreenShare);
@@ -204,6 +206,9 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
     setMode(storedQuality === "1080p30" ? "detail" : "fps");
 
     if (isDesktop) {
+      if (token) {
+        void prewarmScreenToken(token);
+      }
       const now = Date.now();
       if (
         captureSourceCache &&
@@ -237,7 +242,16 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, storedQuality, storedAudio, isDesktop, refreshSources, onClose]);
+  }, [
+    isOpen,
+    storedQuality,
+    storedAudio,
+    isDesktop,
+    token,
+    prewarmScreenToken,
+    refreshSources,
+    onClose,
+  ]);
 
   if (!isOpen) return null;
 
@@ -307,7 +321,9 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
             </div>
             <div>
               <h2 className="text-base font-bold text-white">
-                Phát trực tiếp Zephord
+                {isScreenSharing
+                  ? "Đổi nguồn phát trực tiếp"
+                  : "Phát trực tiếp Zephord"}
               </h2>
               <p className="text-xs text-[#B4A7D6]">
                 Phòng thoại:{" "}
@@ -674,7 +690,9 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
             >
               <Monitor className="h-4 w-4" />
               {isDesktop
-                ? "Bắt đầu phát trực tiếp"
+                ? isScreenSharing
+                  ? "Chuyển nguồn phát"
+                  : "Bắt đầu phát trực tiếp"
                 : "Chọn màn hình & Bắt đầu phát"}
             </button>
           </div>

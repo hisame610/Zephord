@@ -258,24 +258,24 @@ export function ChatArea() {
       )}
 
       {/* Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#1e1f22] px-4">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-[#1e1f22] px-3 sm:px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {activeChannel?.kind === "voice" ? (
             <Volume2 className="h-5 w-5 shrink-0 text-[#23a55a]" />
           ) : (
             <Hash className="h-5 w-5 shrink-0 text-[#80848e]" />
           )}
-          <h2 className="truncate text-sm font-bold text-white">
+          <h2 className="min-w-0 truncate text-sm font-bold text-white">
             {activeChannel ? activeChannel.name : "Chọn một kênh chat"}
           </h2>
           {activeChannel?.kind === "voice" && (
-            <span className="shrink-0 rounded bg-[#23a55a]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#23a55a]">
+            <span className="hidden shrink-0 whitespace-nowrap rounded bg-[#23a55a]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#23a55a] lg:inline-block">
               Chat phòng thoại
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex shrink-0 items-center gap-1.5 text-xs">
           {voiceConnectionState === "connected" && (
             <button
               type="button"
@@ -283,16 +283,17 @@ export function ChatArea() {
                 showVoiceStage ? "Ẩn Sân khấu phát" : "Xem Sân khấu phát"
               }
               onClick={() => setShowVoiceStage(!showVoiceStage)}
-              className={`inline-flex items-center gap-1.5 rounded px-2 py-1 font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded px-2 py-1 font-semibold transition ${
                 showVoiceStage
                   ? "bg-[#5865f2] text-white"
                   : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#383a40]"
               }`}
             >
-              <Tv className="h-3.5 w-3.5" />
-              <span>Sân khấu phát</span>
+              <Tv className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Sân khấu</span>
+              <span className="hidden xl:inline"> phát</span>
               {voiceVideoCount > 0 && (
-                <span className="rounded bg-rose-600 px-1 py-0.2 text-[9px] font-bold text-white">
+                <span className="shrink-0 rounded bg-rose-600 px-1 py-0.2 text-[9px] font-bold text-white">
                   TRỰC TIẾP {voiceVideoCount}
                 </span>
               )}
@@ -305,7 +306,7 @@ export function ChatArea() {
                 type="button"
                 title="Tin nhắn đã ghim"
                 onClick={() => setShowPins((prev) => !prev)}
-                className={`rounded p-1.5 transition hover:bg-[#383a40] ${
+                className={`shrink-0 rounded p-1.5 transition hover:bg-[#383a40] ${
                   showPins ? "bg-[#383a40] text-white" : "text-[#b5bac1]"
                 }`}
               >
@@ -327,7 +328,7 @@ export function ChatArea() {
                     void loadServerMembers(token, activeServerId);
                   }
                 }}
-                className={`rounded p-1.5 transition hover:bg-[#383a40] disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`shrink-0 rounded p-1.5 transition hover:bg-[#383a40] disabled:cursor-not-allowed disabled:opacity-40 ${
                   showMembers && !gamingMode
                     ? "bg-[#383a40] text-white"
                     : "text-[#b5bac1]"

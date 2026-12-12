@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Loader2, X } from "lucide-react";
+import { AlertTriangle, Loader2, MonitorOff, X } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChannelPermissionsModal } from "./components/ChannelPermissionsModal";
 import { ChannelSidebar } from "./components/ChannelSidebar";
@@ -99,6 +99,8 @@ export function App() {
     (s) => s.syncVoiceChannelPermissions,
   );
   const voiceDisconnect = useVoiceStore((s) => s.disconnect);
+  const streamNotice = useVoiceStore((s) => s.streamNotice);
+  const clearStreamNotice = useVoiceStore((s) => s.clearStreamNotice);
 
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
@@ -146,9 +148,12 @@ export function App() {
 
     let unlistenStopped: (() => void) | null = null;
     let unlistenStats: (() => void) | null = null;
-    void listenTauri(TAURI_EVENTS.NATIVE_SCREEN_STOPPED, () => {
-      useVoiceStore.getState().handleNativeScreenStopped();
-    }).then((fn) => {
+    void listenTauri<string | undefined>(
+      TAURI_EVENTS.NATIVE_SCREEN_STOPPED,
+      (reason) => {
+        useVoiceStore.getState().handleNativeScreenStopped(reason);
+      },
+    ).then((fn) => {
       unlistenStopped = fn;
     });
     void listenTauri<{
@@ -424,6 +429,21 @@ export function App() {
             type="button"
             onClick={clearModerationNotice}
             className="rounded p-0.5 text-[#949ba4] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {streamNotice && (
+        <div className="fixed bottom-5 left-1/2 z-50 flex max-w-md -translate-x-1/2 items-center gap-2.5 rounded-xl border border-purple-500/35 bg-[#161122] px-4 py-2.5 text-xs font-medium text-[#E9E3F5] shadow-lg">
+          <MonitorOff className="h-4 w-4 shrink-0 text-[#D946EF]" />
+          <span className="flex-1">{streamNotice}</span>
+          <button
+            type="button"
+            onClick={clearStreamNotice}
+            title="Đóng thông báo"
+            className="rounded p-0.5 text-[#9A8EC2] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>

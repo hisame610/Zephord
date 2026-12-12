@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
     Arc,
 };
 
@@ -40,8 +40,11 @@ pub struct NativeCaptureSession {
             String,
         >,
     >,
+    pub keepalive_task: Option<tauri::async_runtime::JoinHandle<()>>,
     pub stats_task: Option<tauri::async_runtime::JoinHandle<()>>,
-    pub audio_handle: Option<super::audio::NativeAudioCaptureHandle>,
+    pub audio_init_task: Option<tauri::async_runtime::JoinHandle<()>>,
+    pub audio_handle_slot: Arc<Mutex<Option<super::audio::NativeAudioCaptureHandle>>>,
+    pub room_slot: Arc<Mutex<Option<Arc<livekit::Room>>>>,
     pub room: Arc<livekit::Room>,
 }
 
@@ -54,6 +57,7 @@ pub struct NativeCaptureSession {
 pub struct NativeCaptureState(pub Arc<Mutex<Option<NativeCaptureSession>>>);
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_SESSION_ID: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "windows")]
 mod win_impl {
@@ -87,19 +91,53 @@ mod win_impl {
 
     use super::*;
 
+    pub struct CachedFrame {
+        pub frame: VideoFrame<I420Buffer>,
+        pub width: u32,
+        pub height: u32,
+        pub last_push_at: Instant,
+    }
+
+    #[inline]
+    fn next_monotonic_timestamp_us(stream_start: Instant, last_ts_us: &AtomicI64) -> i64 {
+        let raw = (stream_start.elapsed().as_micros() as i64).max(1);
+        let mut prev = last_ts_us.load(Ordering::Relaxed);
+        loop {
+            let next = if raw > prev {
+                raw
+            } else {
+                prev.saturating_add(1)
+            };
+            match last_ts_us.compare_exchange_weak(
+                prev,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return next,
+                Err(actual) => prev = actual,
+            }
+        }
+    }
+
     pub struct CaptureHandlerFlags {
         pub session_id: u64,
         pub target_width: u32,
         pub target_height: u32,
         pub target_fps: u32,
+        pub stream_start: Instant,
+        pub last_ts_us: Arc<AtomicI64>,
         pub stop_flag: Arc<AtomicBool>,
+        pub publish_ready: Arc<AtomicBool>,
         pub frame_counter: Arc<AtomicU32>,
         pub latest_width: Arc<AtomicU32>,
         pub latest_height: Arc<AtomicU32>,
+        pub cached_frame: Arc<std::sync::Mutex<Option<CachedFrame>>>,
         pub video_source: NativeVideoSource,
         pub app: AppHandle,
         pub state_arc: Arc<Mutex<Option<NativeCaptureSession>>>,
-        pub room: Arc<Room>,
+        pub room_slot: Arc<Mutex<Option<Arc<Room>>>>,
+        pub audio_handle_slot: Arc<Mutex<Option<crate::native_capture::audio::NativeAudioCaptureHandle>>>,
         pub closed_notified: Arc<AtomicBool>,
     }
 
@@ -108,19 +146,24 @@ mod win_impl {
         target_width: u32,
         target_height: u32,
         frame_interval: Duration,
-        started_at: Instant,
+        stream_start: Instant,
+        last_ts_us: Arc<AtomicI64>,
         last_frame_at: Option<Instant>,
         stop_flag: Arc<AtomicBool>,
+        publish_ready: Arc<AtomicBool>,
         frame_counter: Arc<AtomicU32>,
         latest_width: Arc<AtomicU32>,
         latest_height: Arc<AtomicU32>,
+        cached_frame: Arc<std::sync::Mutex<Option<CachedFrame>>>,
         video_source: NativeVideoSource,
         app: AppHandle,
         state_arc: Arc<Mutex<Option<NativeCaptureSession>>>,
-        room: Arc<Room>,
+        room_slot: Arc<Mutex<Option<Arc<Room>>>>,
+        audio_handle_slot: Arc<Mutex<Option<crate::native_capture::audio::NativeAudioCaptureHandle>>>,
         closed_notified: Arc<AtomicBool>,
         resizer: Resizer,
         resize_options: ResizeOptions,
+        nopad_bgra: Vec<u8>,
         src_packed_bgra: Vec<u8>,
         dst_resized_bgra: Vec<u8>,
         i420_ring: Vec<VideoFrame<I420Buffer>>,
@@ -150,17 +193,19 @@ mod win_impl {
     }
 
     fn fit_even_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
-        let sw = (src_w & !1).max(2);
-        let sh = (src_h & !1).max(2);
-        if sw <= max_w && sh <= max_h {
+        let mw = (max_w & !1).max(16);
+        let mh = (max_h & !1).max(16);
+        let sw = (src_w & !1).max(16);
+        let sh = (src_h & !1).max(16);
+        if sw <= mw && sh <= mh {
             return (sw, sh);
         }
-        let scale_w = max_w as f64 / sw as f64;
-        let scale_h = max_h as f64 / sh as f64;
+        let scale_w = mw as f64 / sw as f64;
+        let scale_h = mh as f64 / sh as f64;
         let scale = scale_w.min(scale_h);
-        let out_w = (((sw as f64 * scale).round() as u32) & !1).max(2);
-        let out_h = (((sh as f64 * scale).round() as u32) & !1).max(2);
-        (out_w.min(max_w), out_h.min(max_h))
+        let out_w = (((sw as f64 * scale).round() as u32) & !1).max(16).min(mw);
+        let out_h = (((sh as f64 * scale).round() as u32) & !1).max(16).min(mh);
+        (out_w, out_h)
     }
 
     impl GraphicsCaptureApiHandler for WindowsCaptureHandler {
@@ -170,31 +215,36 @@ mod win_impl {
         fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
             let f = ctx.flags;
             let fps = f.target_fps.clamp(15, 120) as u64;
-            let target_w = (f.target_width & !1).max(320);
-            let target_h = (f.target_height & !1).max(240);
+            let target_w = (f.target_width & !1).max(16);
+            let target_h = (f.target_height & !1).max(16);
             Ok(Self {
                 session_id: f.session_id,
                 target_width: target_w,
                 target_height: target_h,
                 frame_interval: Duration::from_micros(1_000_000 / fps),
-                started_at: Instant::now(),
+                stream_start: f.stream_start,
+                last_ts_us: f.last_ts_us,
                 last_frame_at: None,
                 stop_flag: f.stop_flag,
+                publish_ready: f.publish_ready,
                 frame_counter: f.frame_counter,
                 latest_width: f.latest_width,
                 latest_height: f.latest_height,
+                cached_frame: f.cached_frame,
                 video_source: f.video_source,
                 app: f.app,
                 state_arc: f.state_arc,
-                room: f.room,
+                room_slot: f.room_slot,
+                audio_handle_slot: f.audio_handle_slot,
                 closed_notified: f.closed_notified,
                 resizer: Resizer::new(),
                 resize_options: ResizeOptions::new()
                     .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
                     .use_alpha(false),
+                nopad_bgra: Vec::new(),
                 src_packed_bgra: Vec::new(),
                 dst_resized_bgra: Vec::with_capacity((target_w as usize) * (target_h as usize) * 4),
-                i420_ring: Vec::with_capacity(3),
+                i420_ring: Vec::with_capacity(4),
                 i420_ring_dims: (0, 0),
                 i420_ring_idx: 0,
             })
@@ -219,22 +269,22 @@ mod win_impl {
             }
             self.last_frame_at = Some(now);
 
-            let mut buf = frame
+            let buf = frame
                 .buffer()
                 .map_err(|err| format!("Lỗi đọc buffer khung hình: {err}"))?;
 
             let src_w = buf.width();
             let src_h = buf.height();
-            let row_pitch = buf.row_pitch();
             let even_w = src_w & !1;
             let even_h = src_h & !1;
 
-            if even_w < 2 || even_h < 2 {
+            if even_w < 16 || even_h < 16 {
                 return Ok(());
             }
 
-            let min_required_bytes = (row_pitch as usize).saturating_mul(even_h as usize);
-            let raw_bgra = buf.as_raw_buffer();
+            let nopad_stride = src_w.saturating_mul(4);
+            let min_required_bytes = (nopad_stride as usize).saturating_mul(even_h as usize);
+            let raw_bgra = buf.as_nopadding_buffer(&mut self.nopad_bgra);
             if raw_bgra.len() < min_required_bytes {
                 return Ok(());
             }
@@ -246,9 +296,9 @@ mod win_impl {
                 self.target_height,
             );
 
-            if self.i420_ring_dims != (out_w, out_h) || self.i420_ring.len() != 3 {
+            if self.i420_ring_dims != (out_w, out_h) || self.i420_ring.len() != 4 {
                 self.i420_ring.clear();
-                for _ in 0..3 {
+                for _ in 0..4 {
                     self.i420_ring.push(VideoFrame::new(
                         VideoRotation::VideoRotation0,
                         I420Buffer::new(out_w, out_h),
@@ -268,7 +318,7 @@ mod win_impl {
                 // Windows DXGI BGRA8 bytes [B, G, R, A] map directly to libyuv's ARGBToI420 layout
                 yuv_helper::argb_to_i420(
                     raw_bgra,
-                    row_pitch,
+                    nopad_stride,
                     dst_y,
                     stride_y,
                     dst_u,
@@ -279,11 +329,16 @@ mod win_impl {
                     out_h as i32,
                 );
             } else {
-                let src_row_bytes = even_w.saturating_mul(4);
-                let src_packed_bytes = (src_row_bytes as usize) * (even_h as usize);
-                let direct_src = if row_pitch == src_row_bytes {
-                    ImageRef::new(even_w, even_h, &raw_bgra[..src_packed_bytes], PixelType::U8x4)
-                        .ok()
+                let even_row_bytes = even_w.saturating_mul(4);
+                let src_packed_bytes = (even_row_bytes as usize) * (even_h as usize);
+                let direct_src = if nopad_stride == even_row_bytes {
+                    ImageRef::new(
+                        even_w,
+                        even_h,
+                        &raw_bgra[..src_packed_bytes],
+                        PixelType::U8x4,
+                    )
+                    .ok()
                 } else {
                     None
                 };
@@ -309,7 +364,7 @@ mod win_impl {
                     copy_bgra_rows_packed(
                         &mut self.src_packed_bgra,
                         raw_bgra,
-                        row_pitch,
+                        nopad_stride,
                         even_w,
                         even_h,
                     );
@@ -341,11 +396,39 @@ mod win_impl {
                 );
             }
 
-            slot.timestamp_us = now.duration_since(self.started_at).as_micros() as i64;
-            self.video_source.capture_frame(slot);
-            self.frame_counter.fetch_add(1, Ordering::Relaxed);
             self.latest_width.store(out_w, Ordering::Relaxed);
             self.latest_height.store(out_h, Ordering::Relaxed);
+
+            let pushed = if self.publish_ready.load(Ordering::Acquire) {
+                slot.timestamp_us = next_monotonic_timestamp_us(self.stream_start, &self.last_ts_us);
+                self.video_source.capture_frame(slot);
+                self.frame_counter.fetch_add(1, Ordering::Relaxed);
+                true
+            } else {
+                false
+            };
+
+            if let Ok(mut cache_guard) = self.cached_frame.lock() {
+                let push_instant = if pushed { Instant::now() } else { self.stream_start };
+                match cache_guard.as_mut() {
+                    Some(cached) if cached.width == out_w && cached.height == out_h => {
+                        std::mem::swap(&mut slot.buffer, &mut cached.frame.buffer);
+                        cached.last_push_at = push_instant;
+                    }
+                    _ => {
+                        let moved_buf = std::mem::replace(
+                            &mut slot.buffer,
+                            I420Buffer::new(out_w, out_h),
+                        );
+                        *cache_guard = Some(CachedFrame {
+                            frame: VideoFrame::new(VideoRotation::VideoRotation0, moved_buf),
+                            width: out_w,
+                            height: out_h,
+                            last_push_at: push_instant,
+                        });
+                    }
+                }
+            }
 
             Ok(())
         }
@@ -357,31 +440,62 @@ mod win_impl {
             {
                 let app = self.app.clone();
                 let state_arc = self.state_arc.clone();
-                let room = self.room.clone();
+                let room_slot = self.room_slot.clone();
+                let audio_handle_slot = self.audio_handle_slot.clone();
                 let session_id = self.session_id;
 
                 tauri::async_runtime::spawn(async move {
-                    let audio_handle = {
+                    let _ = ACTIVE_SESSION_ID.compare_exchange(
+                        session_id,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
+
+                    let taken_session = {
                         let mut guard = state_arc.lock().await;
                         if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
-                            if let Some(mut s) = guard.take() {
-                                if let Some(handle) = s.stats_task.take() {
-                                    handle.abort();
-                                }
-                                let _ = s.capture_control.take();
-                                s.audio_handle.take()
-                            } else {
-                                None
-                            }
+                            guard.take()
                         } else {
                             None
                         }
                     };
+
+                    let mut session_room: Option<Arc<Room>> = None;
+                    if let Some(mut s) = taken_session {
+                        if let Some(handle) = s.keepalive_task.take() {
+                            handle.abort();
+                        }
+                        if let Some(handle) = s.stats_task.take() {
+                            handle.abort();
+                        }
+                        if let Some(handle) = s.audio_init_task.take() {
+                            handle.abort();
+                        }
+                        let _ = s.capture_control.take();
+                        session_room = Some(s.room);
+                    }
+
+                    let audio_handle = {
+                        let mut guard = audio_handle_slot.lock().await;
+                        guard.take()
+                    };
                     if let Some(ah) = audio_handle {
                         ah.stop_and_join().await;
                     }
-                    let _ = room.close().await;
-                    let _ = app.emit("native-screen-stopped", ());
+
+                    let slot_room = {
+                        let mut guard = room_slot.lock().await;
+                        guard.take()
+                    };
+                    if let Some(r) = slot_room.or(session_room) {
+                        let _ = r.close().await;
+                    }
+
+                    let _ = app.emit(
+                        "native-screen-stopped",
+                        "Cửa sổ hoặc ứng dụng đang chia sẻ đã đóng.",
+                    );
                 });
             }
             Ok(())
@@ -483,6 +597,7 @@ mod win_impl {
     }
 
     pub async fn stop_session_impl(state_arc: &Arc<Mutex<Option<NativeCaptureSession>>>) {
+        ACTIVE_SESSION_ID.store(0, Ordering::SeqCst);
         let existing = {
             let mut guard = state_arc.lock().await;
             guard.take()
@@ -493,16 +608,30 @@ mod win_impl {
         };
 
         session.stop_flag.store(true, Ordering::SeqCst);
+        if let Some(keepalive_task) = session.keepalive_task.take() {
+            keepalive_task.abort();
+        }
         if let Some(stats_task) = session.stats_task.take() {
             stats_task.abort();
         }
-        if let Some(audio_handle) = session.audio_handle.take() {
-            audio_handle.stop_and_join().await;
+        if let Some(audio_init_task) = session.audio_init_task.take() {
+            audio_init_task.abort();
+        }
+        let audio_handle = {
+            let mut guard = session.audio_handle_slot.lock().await;
+            guard.take()
+        };
+        if let Some(ah) = audio_handle {
+            ah.stop_and_join().await;
         }
         if let Some(control) = session.capture_control.take() {
             let _ = tauri::async_runtime::spawn_blocking(move || control.stop()).await;
         }
-        let _ = session.room.close().await;
+        let slot_room = {
+            let mut guard = session.room_slot.lock().await;
+            guard.take()
+        };
+        let _ = slot_room.unwrap_or(session.room).close().await;
     }
 
     pub async fn start_session_impl(
@@ -512,16 +641,42 @@ mod win_impl {
     ) -> Result<(), String> {
         stop_session_impl(&state_arc).await;
 
-        let target_w = (config.target_width.max(320)) & !1;
-        let target_h = (config.target_height.max(240)) & !1;
+        let target_w = (config.target_width & !1).max(16);
+        let target_h = (config.target_height & !1).max(16);
         let target_fps = config.target_fps.clamp(15, 120);
 
-        let mut room_options = RoomOptions::default();
-        room_options.auto_subscribe = false;
-        let (room, _events) = Room::connect(&config.livekit_url, &config.token, room_options)
-            .await
-            .map_err(|err| format!("Không thể kết nối luồng phát LiveKit Native: {err}"))?;
-        let room = Arc::new(room);
+        enum CaptureSourceTarget {
+            Monitor(Monitor),
+            Window(Window),
+        }
+
+        let target_source = if config.source_kind == "screen" {
+            CaptureSourceTarget::Monitor(resolve_monitor(&config.source_id, &config.source_title)?)
+        } else {
+            CaptureSourceTarget::Window(resolve_window(
+                &config.source_id,
+                &config.source_title,
+                config.source_pid,
+            )?)
+        };
+
+        let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        ACTIVE_SESSION_ID.store(session_id, Ordering::SeqCst);
+
+        let stream_start = Instant::now();
+        let last_ts_us = Arc::new(AtomicI64::new(0));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let publish_ready = Arc::new(AtomicBool::new(false));
+        let closed_notified = Arc::new(AtomicBool::new(false));
+        let frame_counter = Arc::new(AtomicU32::new(0));
+        let latest_width = Arc::new(AtomicU32::new(target_w));
+        let latest_height = Arc::new(AtomicU32::new(target_h));
+        let cached_frame: Arc<std::sync::Mutex<Option<CachedFrame>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let room_slot: Arc<Mutex<Option<Arc<Room>>>> = Arc::new(Mutex::new(None));
+        let audio_handle_slot: Arc<
+            Mutex<Option<crate::native_capture::audio::NativeAudioCaptureHandle>>,
+        > = Arc::new(Mutex::new(None));
 
         let video_source = NativeVideoSource::new(
             VideoResolution {
@@ -530,6 +685,81 @@ mod win_impl {
             },
             true,
         );
+
+        let flags = CaptureHandlerFlags {
+            session_id,
+            target_width: target_w,
+            target_height: target_h,
+            target_fps,
+            stream_start,
+            last_ts_us: last_ts_us.clone(),
+            stop_flag: stop_flag.clone(),
+            publish_ready: publish_ready.clone(),
+            frame_counter: frame_counter.clone(),
+            latest_width: latest_width.clone(),
+            latest_height: latest_height.clone(),
+            cached_frame: cached_frame.clone(),
+            video_source: video_source.clone(),
+            app: app.clone(),
+            state_arc: state_arc.clone(),
+            room_slot: room_slot.clone(),
+            audio_handle_slot: audio_handle_slot.clone(),
+            closed_notified,
+        };
+
+        // Start windows-capture IMMEDIATELY in parallel with LiveKit connection so Frame #1 is
+        // captured and cached before publish_track completes.
+        let capture_control = match target_source {
+            CaptureSourceTarget::Monitor(monitor) => {
+                WindowsCaptureHandler::start_free_threaded(Settings::new(
+                    monitor,
+                    CursorCaptureSettings::WithCursor,
+                    DrawBorderSettings::WithoutBorder,
+                    SecondaryWindowSettings::Default,
+                    MinimumUpdateIntervalSettings::Default,
+                    DirtyRegionSettings::Default,
+                    ColorFormat::Bgra8,
+                    flags,
+                ))
+            }
+            CaptureSourceTarget::Window(window) => {
+                WindowsCaptureHandler::start_free_threaded(Settings::new(
+                    window,
+                    CursorCaptureSettings::WithCursor,
+                    DrawBorderSettings::WithoutBorder,
+                    SecondaryWindowSettings::Default,
+                    MinimumUpdateIntervalSettings::Default,
+                    DirtyRegionSettings::Default,
+                    ColorFormat::Bgra8,
+                    flags,
+                ))
+            }
+        }
+        .map_err(|err| format!("Không thể khởi động bộ quay GPU Windows: {err}"))?;
+
+        let mut room_options = RoomOptions::default();
+        room_options.auto_subscribe = false;
+        let room = match Room::connect(&config.livekit_url, &config.token, room_options).await {
+            Ok((room, _events)) => Arc::new(room),
+            Err(err) => {
+                stop_flag.store(true, Ordering::SeqCst);
+                let _ = tauri::async_runtime::spawn_blocking(move || capture_control.stop()).await;
+                return Err(format!("Không thể kết nối luồng phát LiveKit Native: {err}"));
+            }
+        };
+
+        if stop_flag.load(Ordering::Relaxed) || ACTIVE_SESSION_ID.load(Ordering::SeqCst) != session_id
+        {
+            stop_flag.store(true, Ordering::SeqCst);
+            let _ = tauri::async_runtime::spawn_blocking(move || capture_control.stop()).await;
+            let _ = room.close().await;
+            return Err("Phiên chia sẻ màn hình đã bị hủy trong lúc kết nối.".to_string());
+        }
+
+        {
+            let mut slot_guard = room_slot.lock().await;
+            *slot_guard = Some(room.clone());
+        }
 
         let local_track = LocalVideoTrack::create_video_track(
             "screen_video",
@@ -552,98 +782,104 @@ mod win_impl {
             .publish_track(LocalTrack::Video(local_track), publish_options)
             .await
         {
+            stop_flag.store(true, Ordering::SeqCst);
+            {
+                let mut slot_guard = room_slot.lock().await;
+                *slot_guard = None;
+            }
+            let _ = tauri::async_runtime::spawn_blocking(move || capture_control.stop()).await;
             let _ = room.close().await;
             return Err(format!("Không thể phát video H.264 lên LiveKit: {err}"));
         }
 
-        let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let closed_notified = Arc::new(AtomicBool::new(false));
-        let frame_counter = Arc::new(AtomicU32::new(0));
-        let latest_width = Arc::new(AtomicU32::new(target_w));
-        let latest_height = Arc::new(AtomicU32::new(target_h));
+        // Video track is live: enable immediate pushes from capture handler and flush cached Frame #1.
+        publish_ready.store(true, Ordering::Release);
+        if let Ok(mut cache_guard) = cached_frame.lock() {
+            if let Some(cached) = cache_guard.as_mut() {
+                cached.frame.timestamp_us =
+                    next_monotonic_timestamp_us(stream_start, &last_ts_us);
+                video_source.capture_frame(&cached.frame);
+                cached.last_push_at = Instant::now();
+                frame_counter.fetch_add(1, Ordering::Relaxed);
+            }
+        }
 
-        let flags = CaptureHandlerFlags {
-            session_id,
-            target_width: target_w,
-            target_height: target_h,
-            target_fps,
-            stop_flag: stop_flag.clone(),
-            frame_counter: frame_counter.clone(),
-            latest_width: latest_width.clone(),
-            latest_height: latest_height.clone(),
-            video_source,
-            app: app.clone(),
-            state_arc: state_arc.clone(),
-            room: room.clone(),
-            closed_notified,
-        };
-
-        let capture_result = if config.source_kind == "screen" {
-            match resolve_monitor(&config.source_id, &config.source_title) {
-                Ok(monitor) => WindowsCaptureHandler::start_free_threaded(Settings::new(
-                    monitor,
-                    CursorCaptureSettings::WithCursor,
-                    DrawBorderSettings::WithoutBorder,
-                    SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Default,
-                    DirtyRegionSettings::Default,
-                    ColorFormat::Bgra8,
-                    flags,
-                )),
-                Err(err) => {
-                    let _ = room.close().await;
-                    return Err(err);
+        // Burst (100ms for 3s) + Steady Keepalive (500ms after 3s) guarantees immediate IDR keyframes
+        // and prevents 0 FPS / black screen on static windows and late-joining viewers.
+        let keepalive_stop = stop_flag.clone();
+        let keepalive_cache = cached_frame.clone();
+        let keepalive_source = video_source.clone();
+        let keepalive_ts = last_ts_us.clone();
+        let keepalive_counter = frame_counter.clone();
+        let keepalive_task = tauri::async_runtime::spawn(async move {
+            let burst_until = stream_start + Duration::from_secs(3);
+            while !keepalive_stop.load(Ordering::Relaxed) {
+                let in_burst = Instant::now() < burst_until;
+                let step = if in_burst {
+                    Duration::from_millis(100)
+                } else {
+                    Duration::from_millis(500)
+                };
+                tokio::time::sleep(step).await;
+                if keepalive_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Ok(mut cache_guard) = keepalive_cache.lock() {
+                    if let Some(cached) = cache_guard.as_mut() {
+                        let threshold = step.saturating_sub(Duration::from_millis(10));
+                        if cached.last_push_at.elapsed() >= threshold {
+                            cached.frame.timestamp_us =
+                                next_monotonic_timestamp_us(stream_start, &keepalive_ts);
+                            keepalive_source.capture_frame(&cached.frame);
+                            cached.last_push_at = Instant::now();
+                            keepalive_counter.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                 }
             }
-        } else {
-            match resolve_window(&config.source_id, &config.source_title, config.source_pid) {
-                Ok(window) => WindowsCaptureHandler::start_free_threaded(Settings::new(
-                    window,
-                    CursorCaptureSettings::WithCursor,
-                    DrawBorderSettings::WithoutBorder,
-                    SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Default,
-                    DirtyRegionSettings::Default,
-                    ColorFormat::Bgra8,
-                    flags,
-                )),
-                Err(err) => {
-                    let _ = room.close().await;
-                    return Err(err);
-                }
-            }
-        };
+        });
 
-        let capture_control = match capture_result {
-            Ok(control) => control,
-            Err(err) => {
-                let _ = room.close().await;
-                return Err(format!("Không thể khởi động bộ quay GPU Windows: {err}"));
-            }
-        };
-
-        let audio_handle = if config.include_audio {
-            match crate::native_capture::audio::start_native_audio_capture(
-                &room,
-                stop_flag.clone(),
-                &config.source_kind,
-                config.source_pid,
-            )
-            .await
-            {
-                Ok(handle) => Some(handle),
-                Err(err) => {
-                    eprintln!(
-                        "[Zephord NativeAudio] Bỏ qua âm thanh stream (video vẫn tiếp tục): {err}"
-                    );
-                    None
+        // Start WASAPI audio capture asynchronously so device init never delays video appearance.
+        let audio_init_task = if config.include_audio {
+            let audio_room = room.clone();
+            let audio_stop = stop_flag.clone();
+            let audio_slot = audio_handle_slot.clone();
+            let source_kind = config.source_kind.clone();
+            let source_pid = config.source_pid;
+            Some(tauri::async_runtime::spawn(async move {
+                match crate::native_capture::audio::start_native_audio_capture(
+                    &audio_room,
+                    audio_stop.clone(),
+                    &source_kind,
+                    source_pid,
+                )
+                .await
+                {
+                    Ok(handle) => {
+                        if audio_stop.load(Ordering::Relaxed) {
+                            handle.stop_and_join().await;
+                        } else {
+                            let mut guard = audio_slot.lock().await;
+                            if audio_stop.load(Ordering::Relaxed) {
+                                drop(guard);
+                                handle.stop_and_join().await;
+                            } else {
+                                *guard = Some(handle);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[Zephord NativeAudio] Bỏ qua âm thanh stream (video vẫn tiếp tục): {err}"
+                        );
+                    }
                 }
-            }
+            }))
         } else {
             None
         };
 
+        // Emit first FPS stats after 500ms, then every 2500ms based on actual pushed frames.
         let stats_stop = stop_flag.clone();
         let stats_app = app.clone();
         let stats_counter = frame_counter.clone();
@@ -651,16 +887,14 @@ mod win_impl {
         let stats_h = latest_height.clone();
 
         let stats_task = tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(3));
-            // Skip immediate first tick
-            interval.tick().await;
+            let mut last_tick = Instant::now();
+            tokio::time::sleep(Duration::from_millis(500)).await;
             while !stats_stop.load(Ordering::Relaxed) {
-                interval.tick().await;
-                if stats_stop.load(Ordering::Relaxed) {
-                    break;
-                }
+                let now = Instant::now();
+                let elapsed_secs = now.duration_since(last_tick).as_secs_f64().max(0.1);
+                last_tick = now;
                 let frames = stats_counter.swap(0, Ordering::Relaxed);
-                let fps = (frames + 1) / 3;
+                let fps = (frames as f64 / elapsed_secs).round() as u32;
                 let payload = NativeScreenStatsPayload {
                     fps,
                     width: stats_w.load(Ordering::Relaxed),
@@ -668,16 +902,41 @@ mod win_impl {
                     codec: "H.264 (Native)".to_string(),
                 };
                 let _ = stats_app.emit("native-screen-stats", payload);
+
+                tokio::time::sleep(Duration::from_millis(2500)).await;
             }
         });
+
+        if stop_flag.load(Ordering::Relaxed) || ACTIVE_SESSION_ID.load(Ordering::SeqCst) != session_id
+        {
+            stop_flag.store(true, Ordering::SeqCst);
+            keepalive_task.abort();
+            stats_task.abort();
+            if let Some(handle) = audio_init_task {
+                handle.abort();
+            }
+            let ah = {
+                let mut guard = audio_handle_slot.lock().await;
+                guard.take()
+            };
+            if let Some(h) = ah {
+                h.stop_and_join().await;
+            }
+            let _ = tauri::async_runtime::spawn_blocking(move || capture_control.stop()).await;
+            let _ = room.close().await;
+            return Err("Phiên chia sẻ màn hình đã dừng trước khi hoàn tất khởi tạo.".to_string());
+        }
 
         let mut guard = state_arc.lock().await;
         *guard = Some(NativeCaptureSession {
             session_id,
             stop_flag,
             capture_control: Some(capture_control),
+            keepalive_task: Some(keepalive_task),
             stats_task: Some(stats_task),
-            audio_handle,
+            audio_init_task,
+            audio_handle_slot,
+            room_slot,
             room,
         });
 
@@ -719,6 +978,6 @@ pub async fn stop_native_screen_share(
     state: State<'_, NativeCaptureState>,
 ) -> Result<(), String> {
     stop_session(&state.0).await;
-    let _ = app.emit("native-screen-stopped", ());
+    let _ = app.emit("native-screen-stopped", "Đã dừng chia sẻ màn hình.");
     Ok(())
 }
