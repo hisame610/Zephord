@@ -16,11 +16,18 @@ import { RemoteAudioController, ZephordMicProcessor } from "../lib/audioPipeline
 import { formatVietnameseError } from "../lib/errorMessages";
 import { hasPermission, PERM } from "../lib/permissions";
 import { playPttBeep, playVoiceCue } from "../lib/sound";
-import { hideScreenShareBar, isTauriRuntime } from "../lib/tauriBridge";
+import {
+  hideScreenShareBar,
+  isTauriRuntime,
+  startNativeScreenShare as invokeStartNativeScreenShare,
+  stopNativeScreenShare as invokeStopNativeScreenShare,
+} from "../lib/tauriBridge";
 import { wsClient } from "../lib/ws";
 import type {
+  CaptureSource,
   Channel,
   MicMode,
+  NativeScreenStats,
   ScreenShareQuality,
   ServerWithChannels,
   VoiceParticipantState,
@@ -31,6 +38,7 @@ import { useSettingsStore } from "./settingsStore";
 export interface VoiceVideoTrackItem {
   key: string;
   participantId: string;
+  publisherIdentity: string;
   participantName: string;
   isLocal: boolean;
   source: VoiceVideoSource;
@@ -326,6 +334,55 @@ function isParticipantMuted(participant: Participant): boolean {
   return audioPub.isMuted;
 }
 
+function parseParticipantMetadata(
+  raw: string | undefined,
+): { isScreenPublisher?: boolean; ownerUserId?: string } | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object") {
+      return parsed as { isScreenPublisher?: boolean; ownerUserId?: string };
+    }
+  } catch {
+    // Ignore non-JSON metadata
+  }
+  return null;
+}
+
+function resolvePublisherOwner(
+  room: Room,
+  participant: Participant,
+): {
+  ownerId: string;
+  isScreenPublisher: boolean;
+  ownerName: string;
+} {
+  const meta = parseParticipantMetadata(participant.metadata);
+  const endsWithSuffix = participant.identity.endsWith("__screen");
+  const isScreenPublisher =
+    endsWithSuffix || meta?.isScreenPublisher === true;
+
+  const ownerId = isScreenPublisher
+    ? (typeof meta?.ownerUserId === "string" && meta.ownerUserId.trim()
+        ? meta.ownerUserId.trim()
+        : participant.identity.replace(/__screen$/, ""))
+    : participant.identity;
+
+  let ownerName = participant.name || ownerId;
+  if (isScreenPublisher) {
+    if (room.localParticipant?.identity === ownerId) {
+      ownerName = room.localParticipant.name || ownerName;
+    } else {
+      const ownerRemote = room.remoteParticipants.get(ownerId);
+      if (ownerRemote?.name) {
+        ownerName = ownerRemote.name;
+      }
+    }
+  }
+
+  return { ownerId, isScreenPublisher, ownerName };
+}
+
 function isParticipantScreenSharing(participant: Participant): boolean {
   const pub = participant.getTrackPublication(Track.Source.ScreenShare);
   return Boolean(pub && !pub.isMuted && (pub.track || pub.trackSid));
@@ -342,29 +399,57 @@ function buildParticipantList(
   localMutedOverride?: boolean,
 ): VoiceParticipantState[] {
   const list: VoiceParticipantState[] = [];
+  const screenPublisherOwners = new Set<string>();
+
+  if (room.localParticipant) {
+    const resolved = resolvePublisherOwner(room, room.localParticipant);
+    if (
+      resolved.isScreenPublisher &&
+      isParticipantScreenSharing(room.localParticipant)
+    ) {
+      screenPublisherOwners.add(resolved.ownerId);
+    }
+  }
+  for (const remote of room.remoteParticipants.values()) {
+    const resolved = resolvePublisherOwner(room, remote);
+    if (resolved.isScreenPublisher && isParticipantScreenSharing(remote)) {
+      screenPublisherOwners.add(resolved.ownerId);
+    }
+  }
 
   const local = room.localParticipant;
   if (local && local.identity) {
-    list.push({
-      identity: local.identity,
-      name: local.name || local.identity,
-      isLocal: true,
-      isSpeaking: local.isSpeaking,
-      isMuted: localMutedOverride ?? isParticipantMuted(local),
-      isScreenSharing: isParticipantScreenSharing(local),
-      isCameraOn: isParticipantCameraOn(local),
-      volume: 100,
-    });
+    const resolved = resolvePublisherOwner(room, local);
+    if (!resolved.isScreenPublisher) {
+      list.push({
+        identity: local.identity,
+        name: local.name || local.identity,
+        isLocal: true,
+        isSpeaking: local.isSpeaking,
+        isMuted: localMutedOverride ?? isParticipantMuted(local),
+        isScreenSharing:
+          isParticipantScreenSharing(local) ||
+          screenPublisherOwners.has(local.identity),
+        isCameraOn: isParticipantCameraOn(local),
+        volume: 100,
+      });
+    }
   }
 
   for (const remote of room.remoteParticipants.values()) {
+    const resolved = resolvePublisherOwner(room, remote);
+    if (resolved.isScreenPublisher) {
+      continue;
+    }
     list.push({
       identity: remote.identity,
       name: remote.name || remote.identity,
       isLocal: false,
       isSpeaking: remote.isSpeaking,
       isMuted: isParticipantMuted(remote),
-      isScreenSharing: isParticipantScreenSharing(remote),
+      isScreenSharing:
+        isParticipantScreenSharing(remote) ||
+        screenPublisherOwners.has(remote.identity),
       isCameraOn: isParticipantCameraOn(remote),
       volume: volumes[remote.identity] ?? 100,
     });
@@ -379,7 +464,11 @@ function buildVideoTrackList(room: Room): VoiceVideoTrackItem[] {
   const collectForParticipant = (participant: Participant, isLocal: boolean) => {
     const pid = participant.identity;
     if (!pid) return;
-    const pname = participant.name || pid;
+    const resolved = resolvePublisherOwner(room, participant);
+    const ownerId = resolved.ownerId;
+    const ownerName = resolved.ownerName;
+    const ownerIsLocal =
+      isLocal || ownerId === room.localParticipant?.identity;
 
     const screenPub = participant.getTrackPublication(Track.Source.ScreenShare);
     const screenAudioPub = participant.getTrackPublication(
@@ -388,36 +477,43 @@ function buildVideoTrackList(room: Room): VoiceVideoTrackItem[] {
     if (
       screenPub &&
       !screenPub.isMuted &&
-      (isLocal || screenPub.track || screenPub.trackSid)
+      (isLocal || ownerIsLocal || screenPub.track || screenPub.trackSid)
     ) {
-      tracks.push({
-        key: `${pid}:screen_share`,
-        participantId: pid,
-        participantName: pname,
-        isLocal,
-        source: "screen_share",
-        track: (screenPub.track as VideoTrack | undefined) ?? null,
-        trackSid: screenPub.trackSid || null,
-        hasAudio: Boolean(screenAudioPub?.track && !screenAudioPub.isMuted),
-      });
+      const screenKey = `${ownerId}:screen_share`;
+      if (!tracks.some((t) => t.key === screenKey)) {
+        tracks.push({
+          key: screenKey,
+          participantId: ownerId,
+          publisherIdentity: pid,
+          participantName: ownerName,
+          isLocal: ownerIsLocal,
+          source: "screen_share",
+          track: (screenPub.track as VideoTrack | undefined) ?? null,
+          trackSid: screenPub.trackSid || null,
+          hasAudio: Boolean(screenAudioPub?.track && !screenAudioPub.isMuted),
+        });
+      }
     }
 
-    const camPub = participant.getTrackPublication(Track.Source.Camera);
-    if (
-      camPub &&
-      !camPub.isMuted &&
-      (isLocal || camPub.track || camPub.trackSid)
-    ) {
-      tracks.push({
-        key: `${pid}:camera`,
-        participantId: pid,
-        participantName: pname,
-        isLocal,
-        source: "camera",
-        track: (camPub.track as VideoTrack | undefined) ?? null,
-        trackSid: camPub.trackSid || null,
-        hasAudio: false,
-      });
+    if (!resolved.isScreenPublisher) {
+      const camPub = participant.getTrackPublication(Track.Source.Camera);
+      if (
+        camPub &&
+        !camPub.isMuted &&
+        (isLocal || camPub.track || camPub.trackSid)
+      ) {
+        tracks.push({
+          key: `${ownerId}:camera`,
+          participantId: ownerId,
+          publisherIdentity: pid,
+          participantName: ownerName,
+          isLocal: ownerIsLocal,
+          source: "camera",
+          track: (camPub.track as VideoTrack | undefined) ?? null,
+          trackSid: camPub.trackSid || null,
+          hasAudio: false,
+        });
+      }
     }
   };
 
@@ -487,6 +583,8 @@ interface VoiceState {
   voiceRegion: string | null;
   voiceTransportType: string | null;
   isScreenSharing: boolean;
+  isNativeScreenSharing: boolean;
+  nativeScreenStats: NativeScreenStats | null;
   isCameraOn: boolean;
   screenShareQuality: ScreenShareQuality;
   screenShareAudio: boolean;
@@ -534,7 +632,18 @@ interface VoiceState {
     audio?: boolean;
     mode?: "fps" | "detail";
   }) => Promise<void>;
+  startNativeScreenShare: (
+    token: string,
+    options: {
+      source: CaptureSource;
+      quality?: ScreenShareQuality;
+      audio?: boolean;
+      mode?: "fps" | "detail";
+    },
+  ) => Promise<void>;
   stopScreenShare: () => Promise<void>;
+  handleNativeScreenStopped: () => void;
+  setNativeScreenStats: (stats: NativeScreenStats | null) => void;
   toggleCamera: () => Promise<void>;
   setScreenShareQuality: (quality: ScreenShareQuality) => void;
   setScreenShareAudio: (enabled: boolean) => void;
@@ -572,9 +681,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       state.isMuted,
     );
     const nextVideoTracks = buildVideoTrackList(activeRoom);
-    const nextScreenSharing = isParticipantScreenSharing(
-      activeRoom.localParticipant,
-    );
+    const localInList = nextParticipants.find((p) => p.isLocal);
+    const nextScreenSharing =
+      isParticipantScreenSharing(activeRoom.localParticipant) ||
+      Boolean(localInList?.isScreenSharing) ||
+      state.isNativeScreenSharing;
     const nextCameraOn = isParticipantCameraOn(activeRoom.localParticipant);
 
     const liveKeySet = new Set(nextVideoTracks.map((t) => t.key));
@@ -617,6 +728,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     stopPingPolling();
     stopHideShareBarLoop();
     clearScreenEndedListener();
+    if (get().isNativeScreenSharing) {
+      set({ isNativeScreenSharing: false, nativeScreenStats: null });
+      void invokeStopNativeScreenShare();
+    }
     if (activeRoom) {
       const roomToClose = activeRoom;
       activeRoom = null;
@@ -658,6 +773,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     voiceRegion: null,
     voiceTransportType: null,
     isScreenSharing: false,
+    isNativeScreenSharing: false,
+    nativeScreenStats: null,
     isCameraOn: false,
     screenShareQuality: "1080p60",
     screenShareAudio: true,
@@ -690,6 +807,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         videoTracks: [],
         watchedStreamKeys: {},
         isScreenSharing: false,
+        isNativeScreenSharing: false,
+        nativeScreenStats: null,
         isCameraOn: false,
         spotlightTrackKey: null,
         showVoiceStage: false,
@@ -747,17 +866,30 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         room.on(
           RoomEvent.ParticipantDisconnected,
           (participant: RemoteParticipant) => {
-            remoteAudioController.detachPrefix(`${participant.identity}:`);
-            const prefix = `${participant.identity}:`;
-            const prevWatched = get().watchedStreamKeys;
-            if (Object.keys(prevWatched).some((k) => k.startsWith(prefix))) {
-              const nextWatched: Record<string, boolean> = {};
-              for (const [k, v] of Object.entries(prevWatched)) {
-                if (v && !k.startsWith(prefix)) {
-                  nextWatched[k] = true;
-                }
+            const resolved = resolvePublisherOwner(room, participant);
+            if (resolved.isScreenPublisher) {
+              remoteAudioController.detach(
+                `${resolved.ownerId}:screen_audio`,
+              );
+              const screenKey = `${resolved.ownerId}:screen_share`;
+              if (get().watchedStreamKeys[screenKey]) {
+                const nextWatched = { ...get().watchedStreamKeys };
+                delete nextWatched[screenKey];
+                set({ watchedStreamKeys: nextWatched });
               }
-              set({ watchedStreamKeys: nextWatched });
+            } else {
+              remoteAudioController.detachPrefix(`${participant.identity}:`);
+              const prefix = `${participant.identity}:`;
+              const prevWatched = get().watchedStreamKeys;
+              if (Object.keys(prevWatched).some((k) => k.startsWith(prefix))) {
+                const nextWatched: Record<string, boolean> = {};
+                for (const [k, v] of Object.entries(prevWatched)) {
+                  if (v && !k.startsWith(prefix)) {
+                    nextWatched[k] = true;
+                  }
+                }
+                set({ watchedStreamKeys: nextWatched });
+              }
             }
             syncParticipants();
           },
@@ -774,7 +906,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
                 ? "camera"
                 : null;
           if (sourceKey) {
-            const key = `${participant.identity}:${sourceKey}`;
+            const { ownerId } = resolvePublisherOwner(room, participant);
+            const key = `${ownerId}:${sourceKey}`;
             if (get().watchedStreamKeys[key]) {
               const nextWatched = { ...get().watchedStreamKeys };
               delete nextWatched[key];
@@ -817,11 +950,19 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             participant: RemoteParticipant,
           ) => {
             if (track.kind === Track.Kind.Audio) {
+              const { ownerId } = resolvePublisherOwner(room, participant);
               const isScreenAudio =
                 pub.source === Track.Source.ScreenShareAudio;
+              if (
+                isScreenAudio &&
+                ownerId === room.localParticipant.identity
+              ) {
+                syncParticipants();
+                return;
+              }
               const streamKey = isScreenAudio
-                ? `${participant.identity}:screen_audio`
-                : `${participant.identity}:mic`;
+                ? `${ownerId}:screen_audio`
+                : `${ownerId}:mic`;
               const volume = getVolumeForStreamKey(streamKey);
               remoteAudioController.attach(
                 streamKey,
@@ -842,11 +983,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             participant: RemoteParticipant,
           ) => {
             if (track.kind === Track.Kind.Audio) {
+              const { ownerId } = resolvePublisherOwner(room, participant);
               const isScreenAudio =
                 pub.source === Track.Source.ScreenShareAudio;
               const streamKey = isScreenAudio
-                ? `${participant.identity}:screen_audio`
-                : `${participant.identity}:mic`;
+                ? `${ownerId}:screen_audio`
+                : `${ownerId}:mic`;
               remoteAudioController.detach(streamKey);
             }
             syncParticipants();
@@ -871,6 +1013,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             videoTracks: [],
             watchedStreamKeys: {},
             isScreenSharing: false,
+            isNativeScreenSharing: false,
+            nativeScreenStats: null,
             isCameraOn: false,
             spotlightTrackKey: null,
             showVoiceStage: false,
@@ -1039,6 +1183,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           videoTracks: [],
           watchedStreamKeys: {},
           isScreenSharing: false,
+          isNativeScreenSharing: false,
+          nativeScreenStats: null,
           isCameraOn: false,
           spotlightTrackKey: null,
           showVoiceStage: false,
@@ -1075,6 +1221,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         videoTracks: [],
         watchedStreamKeys: {},
         isScreenSharing: false,
+        isNativeScreenSharing: false,
+        nativeScreenStats: null,
         isCameraOn: false,
         spotlightTrackKey: null,
         showVoiceStage: false,
@@ -1612,19 +1760,108 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
     },
 
+    startNativeScreenShare: async (token, options) => {
+      const state = get();
+      if (
+        !activeRoom ||
+        state.connectionState !== "connected" ||
+        !state.activeChannelId
+      ) {
+        return;
+      }
+      if (!state.canStream || state.serverMuted) {
+        set({
+          error: "Bạn không có quyền chia sẻ màn hình trong kênh Voice này.",
+        });
+        return;
+      }
+
+      const quality = options.quality ?? state.screenShareQuality;
+      const shareAudio = options.audio ?? state.screenShareAudio;
+      const preset = SCREEN_SHARE_PRESETS[quality];
+
+      set({
+        screenShareQuality: quality,
+        screenShareAudio: shareAudio,
+        isScreenSharing: true,
+        isNativeScreenSharing: true,
+        nativeScreenStats: null,
+        showVoiceStage: true,
+        error: null,
+      });
+
+      try {
+        const tokenResponse = await api.createScreenToken(
+          token,
+          state.activeChannelId,
+        );
+        await invokeStartNativeScreenShare({
+          livekit_url: tokenResponse.url.trim(),
+          token: tokenResponse.token,
+          source_kind: options.source.kind,
+          source_id: options.source.id,
+          source_title: options.source.title,
+          target_width: preset.width,
+          target_height: preset.height,
+          target_fps: preset.frameRate,
+          max_bitrate_kbps: Math.round(preset.maxBitrate / 1000),
+          include_audio: shareAudio,
+          source_pid: options.source.pid,
+        });
+        syncParticipants();
+      } catch (err) {
+        set({
+          isScreenSharing: false,
+          isNativeScreenSharing: false,
+          nativeScreenStats: null,
+          error: formatVietnameseError(
+            err,
+            "Không thể bắt đầu chia sẻ màn hình Native.",
+          ),
+        });
+        syncParticipants();
+      }
+    },
+
     stopScreenShare: async () => {
       stopHideShareBarLoop();
       clearScreenEndedListener();
+
+      const wasNative = get().isNativeScreenSharing;
+      if (wasNative || isTauriRuntime()) {
+        set({
+          isNativeScreenSharing: false,
+          nativeScreenStats: null,
+          isScreenSharing: false,
+        });
+        await invokeStopNativeScreenShare();
+      }
+
       if (!activeRoom) {
-        set({ isScreenSharing: false });
+        set({ isScreenSharing: false, isNativeScreenSharing: false });
         return;
       }
-      try {
-        await activeRoom.localParticipant.setScreenShareEnabled(false);
-      } catch (err) {
-        console.warn("Error stopping screen share:", err);
+      if (isParticipantScreenSharing(activeRoom.localParticipant)) {
+        try {
+          await activeRoom.localParticipant.setScreenShareEnabled(false);
+        } catch (err) {
+          console.warn("Error stopping screen share:", err);
+        }
       }
       syncParticipants();
+    },
+
+    handleNativeScreenStopped: () => {
+      if (!get().isNativeScreenSharing && !get().nativeScreenStats) return;
+      set({
+        isNativeScreenSharing: false,
+        nativeScreenStats: null,
+      });
+      syncParticipants();
+    },
+
+    setNativeScreenStats: (stats) => {
+      set({ nativeScreenStats: stats });
     },
 
     toggleCamera: async () => {
@@ -1689,26 +1926,36 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (sepIndex <= 0) return;
       const participantId = streamKey.slice(0, sepIndex);
       const source = streamKey.slice(sepIndex + 1);
-      if (participantId === activeRoom.localParticipant.identity) return;
 
-      const remote = activeRoom.remoteParticipants.get(participantId);
-      if (!remote) return;
+      const candidates: RemoteParticipant[] = [];
+      for (const remote of activeRoom.remoteParticipants.values()) {
+        const { ownerId } = resolvePublisherOwner(activeRoom, remote);
+        if (ownerId === participantId) {
+          candidates.push(remote);
+        }
+      }
+      if (candidates.length === 0) return;
 
-      if (source === "screen_share") {
-        const videoPub = remote.getTrackPublication(Track.Source.ScreenShare);
-        if (videoPub instanceof RemoteTrackPublication) {
-          videoPub.setSubscribed(true);
-        }
-        const audioPub = remote.getTrackPublication(
-          Track.Source.ScreenShareAudio,
-        );
-        if (audioPub instanceof RemoteTrackPublication) {
-          audioPub.setSubscribed(true);
-        }
-      } else if (source === "camera") {
-        const camPub = remote.getTrackPublication(Track.Source.Camera);
-        if (camPub instanceof RemoteTrackPublication) {
-          camPub.setSubscribed(true);
+      for (const remote of candidates) {
+        if (source === "screen_share") {
+          const videoPub = remote.getTrackPublication(Track.Source.ScreenShare);
+          if (videoPub instanceof RemoteTrackPublication) {
+            videoPub.setSubscribed(true);
+          }
+          const audioPub = remote.getTrackPublication(
+            Track.Source.ScreenShareAudio,
+          );
+          if (
+            audioPub instanceof RemoteTrackPublication &&
+            participantId !== activeRoom.localParticipant.identity
+          ) {
+            audioPub.setSubscribed(true);
+          }
+        } else if (source === "camera") {
+          const camPub = remote.getTrackPublication(Track.Source.Camera);
+          if (camPub instanceof RemoteTrackPublication) {
+            camPub.setSubscribed(true);
+          }
         }
       }
       syncParticipants();
@@ -1726,27 +1973,34 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (sepIndex <= 0) return;
       const participantId = streamKey.slice(0, sepIndex);
       const source = streamKey.slice(sepIndex + 1);
-      if (participantId === activeRoom.localParticipant.identity) return;
 
-      const remote = activeRoom.remoteParticipants.get(participantId);
-      if (!remote) return;
+      const candidates: RemoteParticipant[] = [];
+      for (const remote of activeRoom.remoteParticipants.values()) {
+        const { ownerId } = resolvePublisherOwner(activeRoom, remote);
+        if (ownerId === participantId) {
+          candidates.push(remote);
+        }
+      }
+      if (candidates.length === 0) return;
 
-      if (source === "screen_share") {
-        remoteAudioController.detach(`${participantId}:screen_audio`);
-        const videoPub = remote.getTrackPublication(Track.Source.ScreenShare);
-        if (videoPub instanceof RemoteTrackPublication) {
-          videoPub.setSubscribed(false);
-        }
-        const audioPub = remote.getTrackPublication(
-          Track.Source.ScreenShareAudio,
-        );
-        if (audioPub instanceof RemoteTrackPublication) {
-          audioPub.setSubscribed(false);
-        }
-      } else if (source === "camera" && useSettingsStore.getState().gamingMode) {
-        const camPub = remote.getTrackPublication(Track.Source.Camera);
-        if (camPub instanceof RemoteTrackPublication) {
-          camPub.setSubscribed(false);
+      for (const remote of candidates) {
+        if (source === "screen_share") {
+          remoteAudioController.detach(`${participantId}:screen_audio`);
+          const videoPub = remote.getTrackPublication(Track.Source.ScreenShare);
+          if (videoPub instanceof RemoteTrackPublication) {
+            videoPub.setSubscribed(false);
+          }
+          const audioPub = remote.getTrackPublication(
+            Track.Source.ScreenShareAudio,
+          );
+          if (audioPub instanceof RemoteTrackPublication) {
+            audioPub.setSubscribed(false);
+          }
+        } else if (source === "camera" && useSettingsStore.getState().gamingMode) {
+          const camPub = remote.getTrackPublication(Track.Source.Camera);
+          if (camPub instanceof RemoteTrackPublication) {
+            camPub.setSubscribed(false);
+          }
         }
       }
       syncParticipants();

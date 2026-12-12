@@ -40,6 +40,11 @@ pub struct VoiceTokenResponse {
     pub url: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ScreenTokenRequest {
+    pub channel_id: Uuid,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LiveKitVideoGrant {
@@ -57,6 +62,8 @@ struct LiveKitClaims {
     iss: String,
     sub: String,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata: Option<String>,
     nbf: i64,
     exp: i64,
     video: LiveKitVideoGrant,
@@ -352,12 +359,12 @@ pub async fn update_channel_notification(
     Ok(Json(read_state))
 }
 
-pub async fn create_voice_token(
-    State(state): State<AppState>,
-    auth_user: AuthUser,
-    Path(channel_id): Path<Uuid>,
-) -> AppResult<Json<VoiceTokenResponse>> {
-    let row = sqlx::query_as::<_, VoiceTokenAuthRow>(
+async fn fetch_voice_token_auth(
+    pool: &sqlx::PgPool,
+    channel_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<VoiceTokenAuthRow> {
+    sqlx::query_as::<_, VoiceTokenAuthRow>(
         r#"
         WITH target_channel AS (
             SELECT c.id, c.server_id, c.kind, s.owner_id
@@ -426,11 +433,13 @@ pub async fn create_voice_token(
         "#,
     )
     .bind(channel_id)
-    .bind(auth_user.user_id)
-    .fetch_optional(&state.pool)
+    .bind(user_id)
+    .fetch_optional(pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))
+}
 
+fn resolve_voice_channel_perms(row: &VoiceTokenAuthRow, user_id: Uuid) -> AppResult<i64> {
     if !row.is_member {
         return Err(AppError::Forbidden(
             "Bạn không phải là thành viên của server này.".to_string(),
@@ -443,7 +452,7 @@ pub async fn create_voice_token(
         ));
     }
 
-    let is_owner = row.owner_id == auth_user.user_id;
+    let is_owner = row.owner_id == user_id;
     let base_perms = if is_owner {
         perm::ALL
     } else {
@@ -475,6 +484,17 @@ pub async fn create_voice_token(
             "Bạn đang bị tạm khóa (Timeout) trong server này.".to_string(),
         ));
     }
+
+    Ok(ch_perms)
+}
+
+pub async fn create_voice_token(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(channel_id): Path<Uuid>,
+) -> AppResult<Json<VoiceTokenResponse>> {
+    let row = fetch_voice_token_auth(&state.pool, channel_id, auth_user.user_id).await?;
+    let ch_perms = resolve_voice_channel_perms(&row, auth_user.user_id)?;
 
     let can_speak = !row.server_muted && has_permission(ch_perms, perm::SPEAK_VOICE);
     let can_stream = !row.server_muted && has_permission(ch_perms, perm::STREAM_VIDEO);
@@ -508,6 +528,7 @@ pub async fn create_voice_token(
         iss: state.config.livekit_api_key.clone(),
         sub: auth_user.user_id.to_string(),
         name: display_name,
+        metadata: None,
         nbf,
         exp,
         video: LiveKitVideoGrant {
@@ -532,6 +553,75 @@ pub async fn create_voice_token(
         livekit_url = %state.config.livekit_url,
         can_publish,
         "Generated LiveKit voice token"
+    );
+
+    Ok(Json(VoiceTokenResponse {
+        token,
+        url: state.config.livekit_url.clone(),
+    }))
+}
+
+pub async fn create_screen_token(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(payload): Json<ScreenTokenRequest>,
+) -> AppResult<Json<VoiceTokenResponse>> {
+    let row = fetch_voice_token_auth(&state.pool, payload.channel_id, auth_user.user_id).await?;
+    let ch_perms = resolve_voice_channel_perms(&row, auth_user.user_id)?;
+
+    if row.server_muted || !has_permission(ch_perms, perm::STREAM_VIDEO) {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền chia sẻ màn hình trong phòng thoại này.".to_string(),
+        ));
+    }
+
+    let username = row
+        .username
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
+
+    let display_name = row
+        .display_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(username);
+
+    let metadata = serde_json::json!({
+        "isScreenPublisher": true,
+        "ownerUserId": auth_user.user_id.to_string(),
+    })
+    .to_string();
+
+    let now_ts = Utc::now().timestamp();
+    let claims = LiveKitClaims {
+        iss: state.config.livekit_api_key.clone(),
+        sub: format!("{}__screen", auth_user.user_id),
+        name: display_name,
+        metadata: Some(metadata),
+        nbf: now_ts - 60,
+        exp: now_ts + 6 * 3600,
+        video: LiveKitVideoGrant {
+            room_join: true,
+            room: row.channel_id.to_string(),
+            can_publish: true,
+            can_publish_sources: Some(vec![
+                "screen_share".to_string(),
+                "screen_share_audio".to_string(),
+            ]),
+            can_subscribe: false,
+            can_publish_data: false,
+        },
+    };
+
+    let token = encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(state.config.livekit_api_secret.as_bytes()),
+    )
+    .context("Failed to sign LiveKit screen publisher token")?;
+
+    tracing::debug!(
+        channel_id = %row.channel_id,
+        owner_user_id = %auth_user.user_id,
+        "Generated LiveKit native screen publisher token"
     );
 
     Ok(Json(VoiceTokenResponse {

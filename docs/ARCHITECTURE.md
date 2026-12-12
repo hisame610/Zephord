@@ -880,3 +880,10 @@ Kết nối tới `ws://<host>/ws?token=<jwt>`. Server kiểm tra JWT hợp lệ
 
 
 
+
+---
+
+## 14. Native Screen Publisher Token (Đợt 11A)
+- `POST /api/v1/voice/screen-token` (yêu cầu JWT, body `{ "channel_id": "uuid" }`):
+  - Kiểm tra thành viên máy chủ, kênh loại `voice`, quyền `VIEW_CHANNEL` + `CONNECT_VOICE` + `STREAM_VIDEO`, không bị timeout hoặc `server_muted`.
+  - Cấp LiveKit JWT phụ gắn với `sub = "<user_id>__screen"`, `metadata = {"isScreenPublisher": true, "ownerUserId": "<user_id>"}`, `video: { roomJoin: true, room: channel_id, canPublish: true, canPublishSources: ["screen_share", "screen_share_audio"], canSubscribe: false, canPublishData: false }` và trả về `{ token, url }`.

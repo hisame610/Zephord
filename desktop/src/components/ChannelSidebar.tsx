@@ -616,8 +616,8 @@ export function ChannelSidebar({
 
                                 <div className="flex shrink-0 items-center gap-1">
                                   {member.isScreenSharing && (
-                                    <span className="rounded bg-rose-600 px-1 py-0.5 text-[9px] font-bold leading-none text-white">
-                                      LIVE
+                                    <span className="rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-1.5 py-0.5 text-[9px] font-bold leading-none text-white">
+                                      TRỰC TIẾP
                                     </span>
                                   )}
                                   {(member.isMuted || member.isDeafened) && (

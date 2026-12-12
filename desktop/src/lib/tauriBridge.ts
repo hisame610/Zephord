@@ -1,6 +1,10 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  CaptureSourcesResponse,
+  NativeShareConfig,
+} from "../types/api";
 
 export const TAURI_EVENTS = {
   TRAY_TOGGLE_MUTE: "tray-toggle-mute",
@@ -9,6 +13,8 @@ export const TAURI_EVENTS = {
   GLOBAL_PTT_STATE: "global-ptt-state",
   GLOBAL_TOGGLE_MUTE: "global-toggle-mute",
   GLOBAL_TOGGLE_DEAFEN: "global-toggle-deafen",
+  NATIVE_SCREEN_STOPPED: "native-screen-stopped",
+  NATIVE_SCREEN_STATS: "native-screen-stats",
 } as const;
 
 export function isTauriRuntime(): boolean {
@@ -72,5 +78,32 @@ export async function hideScreenShareBar(): Promise<boolean> {
     return await invoke<boolean>("hide_screen_share_bar");
   } catch {
     return false;
+  }
+}
+
+export async function listCaptureSources(): Promise<CaptureSourcesResponse> {
+  if (!isTauriRuntime()) {
+    return { screens: [], windows: [] };
+  }
+  return invoke<CaptureSourcesResponse>("list_capture_sources");
+}
+
+export async function startNativeScreenShare(
+  config: NativeShareConfig,
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      "Tính năng quay màn hình Native chỉ khả dụng trên ứng dụng Desktop.",
+    );
+  }
+  await invoke("start_native_screen_share", { config });
+}
+
+export async function stopNativeScreenShare(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("stop_native_screen_share");
+  } catch {
+    // Ignore cleanup failures
   }
 }

@@ -392,6 +392,20 @@ export const api = {
     );
   },
 
+  createScreenToken(
+    token: string,
+    channelId: string,
+  ): Promise<VoiceTokenResponse> {
+    return request<VoiceTokenResponse>(
+      "/api/v1/voice/screen-token",
+      {
+        method: "POST",
+        body: JSON.stringify({ channel_id: channelId }),
+      },
+      token,
+    );
+  },
+
   listRoles(token: string, serverId: string): Promise<Role[]> {
     return request<Role[]>(`/api/v1/servers/${serverId}/roles`, {}, token);
   },

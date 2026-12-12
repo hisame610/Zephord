@@ -1,14 +1,21 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
+  AppWindow,
   Gamepad2,
+  Loader2,
   Monitor,
   Presentation,
   Radio,
+  RefreshCw,
+  Sparkles,
   Volume2,
   X,
 } from "lucide-react";
+import { formatVietnameseError } from "../lib/errorMessages";
+import { isTauriRuntime, listCaptureSources } from "../lib/tauriBridge";
+import { useAuthStore } from "../stores/authStore";
 import { useVoiceStore } from "../stores/voiceStore";
-import type { ScreenShareQuality } from "../types/api";
+import type { CaptureSource, ScreenShareQuality } from "../types/api";
 
 interface GoLiveModalProps {
   isOpen: boolean;
@@ -57,12 +64,17 @@ const QUALITY_PILLS: {
 ];
 
 export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
+  const isDesktop = isTauriRuntime();
+  const token = useAuthStore((s) => s.token);
   const storedQuality = useVoiceStore((s) => s.screenShareQuality);
   const storedAudio = useVoiceStore((s) => s.screenShareAudio);
   const activeChannelName = useVoiceStore((s) => s.activeChannelName);
   const setScreenShareQuality = useVoiceStore((s) => s.setScreenShareQuality);
   const setScreenShareAudio = useVoiceStore((s) => s.setScreenShareAudio);
   const startScreenShare = useVoiceStore((s) => s.startScreenShare);
+  const startNativeScreenShare = useVoiceStore(
+    (s) => s.startNativeScreenShare,
+  );
 
   const [mode, setMode] = useState<"fps" | "detail">(() =>
     storedQuality === "1080p30" ? "detail" : "fps",
@@ -70,11 +82,55 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
   const [quality, setQuality] = useState<ScreenShareQuality>(storedQuality);
   const [shareAudio, setShareAudio] = useState(storedAudio);
 
+  const [sourceTab, setSourceTab] = useState<"windows" | "screens">("windows");
+  const [screens, setScreens] = useState<CaptureSource[]>([]);
+  const [windows, setWindows] = useState<CaptureSource[]>([]);
+  const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
+  const [loadingSources, setLoadingSources] = useState(false);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+
+  const refreshSources = useCallback(async () => {
+    if (!isDesktop) return;
+    setLoadingSources(true);
+    setSourcesError(null);
+    try {
+      const res = await listCaptureSources();
+      setScreens(res.screens);
+      setWindows(res.windows);
+
+      const allSources = [...res.windows, ...res.screens];
+      setSelectedSourceId((prev) => {
+        if (prev && allSources.some((item) => item.id === prev)) {
+          return prev;
+        }
+        const primaryScreen =
+          res.screens.find((s) => s.is_primary) ?? res.screens[0];
+        return primaryScreen?.id ?? res.windows[0]?.id ?? null;
+      });
+
+      if (res.windows.length === 0 && res.screens.length > 0) {
+        setSourceTab("screens");
+      }
+    } catch (err) {
+      setSourcesError(
+        formatVietnameseError(
+          err,
+          "Không thể quét danh sách màn hình và ứng dụng.",
+        ),
+      );
+    } finally {
+      setLoadingSources(false);
+    }
+  }, [isDesktop]);
+
   useEffect(() => {
     if (!isOpen) return;
     setQuality(storedQuality);
     setShareAudio(storedAudio);
     setMode(storedQuality === "1080p30" ? "detail" : "fps");
+    if (isDesktop) {
+      void refreshSources();
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -83,7 +139,7 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, storedQuality, storedAudio, onClose]);
+  }, [isOpen, storedQuality, storedAudio, isDesktop, refreshSources, onClose]);
 
   if (!isOpen) return null;
 
@@ -96,9 +152,36 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
     }
   };
 
+  const visibleSources = sourceTab === "windows" ? windows : screens;
+  const selectedSource =
+    [...windows, ...screens].find((item) => item.id === selectedSourceId) ??
+    null;
+
   const handleStart = () => {
     setScreenShareQuality(quality);
     setScreenShareAudio(shareAudio);
+
+    if (isDesktop) {
+      const targetSource =
+        selectedSource ??
+        screens.find((s) => s.is_primary) ??
+        screens[0] ??
+        windows[0] ??
+        null;
+      if (!targetSource || !token) {
+        setSourcesError("Vui lòng chọn một màn hình hoặc ứng dụng để phát.");
+        return;
+      }
+      onClose();
+      void startNativeScreenShare(token, {
+        source: targetSource,
+        quality,
+        audio: shareAudio,
+        mode,
+      });
+      return;
+    }
+
     onClose();
     void startScreenShare({
       quality,
@@ -114,10 +197,12 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-purple-500/30 bg-[#161122] text-[#E9E3F5] shadow-[0_0_40px_rgba(181,69,240,0.22)]"
+        className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-purple-500/30 bg-[#161122] text-[#E9E3F5] shadow-[0_0_40px_rgba(181,69,240,0.22)] ${
+          isDesktop ? "max-w-[740px]" : "max-w-xl"
+        }`}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-purple-500/15 bg-gradient-to-r from-[#231538] via-[#1B122B] to-[#161122] px-6 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-purple-500/15 bg-gradient-to-r from-[#231538] via-[#1B122B] to-[#161122] px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#8B3DFF] to-[#D946EF] text-white shadow-lg shadow-fuchsia-500/25">
               <Radio className="h-5 w-5" />
@@ -147,7 +232,146 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
         </div>
 
         {/* Body */}
-        <div className="space-y-5 p-6">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
+          {/* Desktop Native Source Picker */}
+          {isDesktop && (
+            <section className="space-y-3 rounded-xl border border-purple-500/20 bg-[#1C152B] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 rounded-lg bg-[#120D1B] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setSourceTab("windows")}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      sourceTab === "windows"
+                        ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] text-white shadow-sm"
+                        : "text-[#B4A7D6] hover:text-white"
+                    }`}
+                  >
+                    <AppWindow className="h-3.5 w-3.5" />
+                    <span>Ứng dụng ({windows.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSourceTab("screens")}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      sourceTab === "screens"
+                        ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] text-white shadow-sm"
+                        : "text-[#B4A7D6] hover:text-white"
+                    }`}
+                  >
+                    <Monitor className="h-3.5 w-3.5" />
+                    <span>Màn hình ({screens.length})</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={loadingSources}
+                  onClick={() => void refreshSources()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/25 bg-[#251C38] px-3 py-1.5 text-xs font-medium text-[#E9E3F5] transition hover:border-[#D946EF] hover:text-white disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${loadingSources ? "animate-spin" : ""}`}
+                  />
+                  <span>Làm mới</span>
+                </button>
+              </div>
+
+              {sourceTab === "windows" && (
+                <div className="flex items-center gap-2 rounded-lg border border-purple-500/20 bg-[#161122] px-3 py-2 text-[11px] text-[#C4B5FD]">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#D946EF]" />
+                  <span>
+                    Tự động tách riêng âm thanh ứng dụng này (không vọng tiếng phòng thoại)
+                  </span>
+                </div>
+              )}
+
+              {sourcesError && (
+                <div className="rounded-lg border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+                  {sourcesError}
+                </div>
+              )}
+
+              {loadingSources && visibleSources.length === 0 ? (
+                <div className="flex items-center justify-center py-10 text-xs text-[#9A8EC2]">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#D946EF]" />
+                  Đang quét màn hình và cửa sổ...
+                </div>
+              ) : visibleSources.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[#9A8EC2]">
+                  {sourceTab === "windows"
+                    ? "Không tìm thấy cửa sổ ứng dụng đang mở."
+                    : "Không tìm thấy màn hình khả dụng."}
+                </div>
+              ) : (
+                <div className="grid max-h-60 grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3">
+                  {visibleSources.map((src) => {
+                    const isSelected = selectedSourceId === src.id;
+                    return (
+                      <button
+                        key={src.id}
+                        type="button"
+                        onClick={() => setSelectedSourceId(src.id)}
+                        className={`group flex flex-col overflow-hidden rounded-xl border text-left transition ${
+                          isSelected
+                            ? "border-[#D946EF] bg-[#B545F0]/15 ring-2 ring-[#D946EF]/50 shadow-[0_0_20px_rgba(217,70,239,0.2)]"
+                            : "border-purple-500/20 bg-[#161122] hover:border-purple-400/50"
+                        }`}
+                      >
+                        <div className="relative aspect-video w-full overflow-hidden bg-[#0E0A16]">
+                          {src.thumbnail ? (
+                            <img
+                              src={src.thumbnail}
+                              alt={src.title}
+                              loading="lazy"
+                              decoding="async"
+                              className="h-full w-full object-cover transition duration-150 group-hover:scale-[1.02]"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-2 text-center">
+                              {src.kind === "screen" ? (
+                                <Monitor className="h-6 w-6 text-[#9A8EC2]" />
+                              ) : (
+                                <AppWindow className="h-6 w-6 text-[#9A8EC2]" />
+                              )}
+                              <span className="line-clamp-1 text-[10px] font-medium text-[#B4A7D6]">
+                                {src.app_name || "Cửa sổ được bảo vệ"}
+                              </span>
+                            </div>
+                          )}
+
+                          {src.is_primary && (
+                            <span className="absolute top-1.5 left-1.5 rounded bg-[#B545F0] px-1.5 py-0.5 text-[9px] font-bold text-white shadow">
+                              Màn hình chính
+                            </span>
+                          )}
+
+                          {src.width > 0 && src.height > 0 && (
+                            <span className="absolute right-1.5 bottom-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[#E9E3F5]">
+                              {src.width}×{src.height}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="px-2.5 py-2">
+                          <div className="truncate text-xs font-semibold text-white">
+                            {src.title}
+                          </div>
+                          <div className="mt-0.5 truncate text-[10px] text-[#9A8EC2]">
+                            {src.app_name ??
+                              (src.kind === "screen"
+                                ? "Toàn màn hình"
+                                : "Ứng dụng")}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Purpose Cards */}
           <div>
             <div className="mb-2 text-xs font-bold tracking-wider text-[#C4B5FD] uppercase">
@@ -298,33 +522,52 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
               </button>
             </label>
 
-            <p className="mt-2.5 border-t border-purple-500/10 pt-2 text-[11px] leading-relaxed text-[#9A8EC2]">
-              Gợi ý: Ở hộp thoại chọn màn hình/cửa sổ Windows kế tiếp, hãy kiểm tra tùy chọn{" "}
-              <span className="font-medium text-[#E9E3F5]">
-                &ldquo;Chia sẻ âm thanh&rdquo;
-              </span>{" "}
-              nếu bạn muốn phát kèm tiếng.
-            </p>
+            {!isDesktop && (
+              <p className="mt-2.5 border-t border-purple-500/10 pt-2 text-[11px] leading-relaxed text-[#9A8EC2]">
+                Gợi ý: Ở hộp thoại chọn màn hình/cửa sổ kế tiếp, hãy đánh dấu{" "}
+                <span className="font-medium text-[#E9E3F5]">
+                  &ldquo;Chia sẻ âm thanh&rdquo;
+                </span>{" "}
+                nếu trình duyệt hỏi lại.
+              </p>
+            )}
           </div>
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2.5 border-t border-purple-500/15 bg-[#120D1B] px-6 py-4">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl border border-purple-500/20 bg-[#251C38] px-4 py-2 text-xs font-semibold text-[#D8CEF0] transition hover:text-white"
-          >
-            Hủy
-          </button>
-          <button
-            type="button"
-            onClick={handleStart}
-            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-5 py-2 text-xs font-bold text-white shadow-lg shadow-fuchsia-500/25 transition hover:brightness-110"
-          >
-            <Monitor className="h-4 w-4" />
-            Chọn màn hình &amp; Bắt đầu phát
-          </button>
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-purple-500/15 bg-[#120D1B] px-6 py-4">
+          <div className="min-w-0 truncate text-[11px] text-[#9A8EC2]">
+            {isDesktop && selectedSource ? (
+              <span>
+                Nguồn đã chọn:{" "}
+                <strong className="text-[#E9E3F5]">
+                  {selectedSource.title}
+                </strong>
+              </span>
+            ) : (
+              <span>Sẵn sàng phát trực tiếp H.264</span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-purple-500/20 bg-[#251C38] px-4 py-2 text-xs font-semibold text-[#D8CEF0] transition hover:text-white"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              onClick={handleStart}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-5 py-2 text-xs font-bold text-white shadow-lg shadow-fuchsia-500/25 transition hover:brightness-110"
+            >
+              <Monitor className="h-4 w-4" />
+              {isDesktop
+                ? "Bắt đầu phát trực tiếp"
+                : "Chọn màn hình & Bắt đầu phát"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

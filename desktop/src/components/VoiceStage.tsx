@@ -21,6 +21,7 @@ import {
   useVoiceStore,
   type VoiceVideoTrackItem,
 } from "../stores/voiceStore";
+import type { NativeScreenStats } from "../types/api";
 import { PersistentStreamVideo } from "./PersistentStreamVideo";
 
 interface VideoTileProps {
@@ -31,6 +32,7 @@ interface VideoTileProps {
   minimized?: boolean;
   layoutMode: "side" | "full";
   streamVolume: number;
+  nativeStats: NativeScreenStats | null;
   onStartWatching: (key: string) => void;
   onStopWatching: (key: string) => void;
   onToggleSpotlight: (key: string) => void;
@@ -67,6 +69,7 @@ const VideoTile = memo(function VideoTile({
   minimized = false,
   layoutMode,
   streamVolume,
+  nativeStats,
   onStartWatching,
   onStopWatching,
   onToggleSpotlight,
@@ -274,6 +277,14 @@ const VideoTile = memo(function VideoTile({
         ? "h-28 w-48 shrink-0 cursor-pointer border-purple-500/20 hover:border-[#D946EF]"
         : "aspect-video min-h-[180px] w-full cursor-pointer border-purple-500/20 hover:border-[#D946EF]";
 
+  const displayStatsText =
+    item.isLocal &&
+      item.source === "screen_share" &&
+      nativeStats &&
+      nativeStats.height > 0
+      ? `${nativeStats.height}p · ${nativeStats.fps} FPS · ${nativeStats.codec}`
+      : statsText;
+
   return (
     <div
       ref={containerRef}
@@ -329,9 +340,8 @@ const VideoTile = memo(function VideoTile({
         <PersistentStreamVideo
           track={item.track}
           onVideoRef={handleVideoRef}
-          className={`h-full w-full ${
-            item.source === "screen_share" ? "object-contain" : "object-cover"
-          }`}
+          className={`h-full w-full ${item.source === "screen_share" ? "object-contain" : "object-cover"
+            }`}
         />
       )}
 
@@ -351,9 +361,9 @@ const VideoTile = memo(function VideoTile({
               CAM
             </span>
           )}
-          {statsText && isWatching && (
+          {displayStatsText && isWatching && (
             <span className="rounded-md bg-[#161122]/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#F3E8FF] ring-1 ring-purple-500/25">
-              {statsText}
+              {displayStatsText}
             </span>
           )}
         </div>
@@ -396,11 +406,10 @@ const VideoTile = memo(function VideoTile({
                     className="h-1 w-20 cursor-pointer accent-[#D946EF]"
                   />
                   <span
-                    className={`w-8 text-right font-mono text-[10px] ${
-                      streamVolume > 100
+                    className={`w-8 text-right font-mono text-[10px] ${streamVolume > 100
                         ? "font-semibold text-amber-300"
                         : "text-[#C4B5FD]"
-                    }`}
+                      }`}
                   >
                     {streamVolume}%
                   </span>
@@ -501,6 +510,7 @@ export function VoiceStage({
   const spotlightTrackKey = useVoiceStore((s) => s.spotlightTrackKey);
   const streamVolumes = useVoiceStore((s) => s.streamVolumes);
   const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
+  const nativeScreenStats = useVoiceStore((s) => s.nativeScreenStats);
   const stopScreenShare = useVoiceStore((s) => s.stopScreenShare);
   const setSpotlightTrackKey = useVoiceStore((s) => s.setSpotlightTrackKey);
   const setStreamVolume = useVoiceStore((s) => s.setStreamVolume);
@@ -537,9 +547,8 @@ export function VoiceStage({
       className={
         minimized
           ? "fixed right-4 bottom-4 z-40 flex w-80 flex-col overflow-hidden rounded-2xl border border-purple-500/35 bg-[#120D1B] shadow-[0_12px_36px_rgba(0,0,0,0.65)]"
-          : `flex min-h-0 flex-1 flex-col bg-[#1a1b1e] ${
-              layoutMode === "side" ? "min-w-0" : ""
-            }`
+          : `flex min-h-0 flex-1 flex-col bg-[#1a1b1e] ${layoutMode === "side" ? "min-w-0" : ""
+          }`
       }
     >
       {minimized ? (
@@ -614,11 +623,10 @@ export function VoiceStage({
               type="button"
               onClick={onOpenVoiceChat}
               title="Mở chat riêng của phòng thoại này"
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
-                isVoiceChatActive && layoutMode === "side"
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${isVoiceChatActive && layoutMode === "side"
                   ? "bg-[#5865f2] text-white"
                   : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
-              }`}
+                }`}
             >
               <MessageSquare className="h-3.5 w-3.5" />
               <span>Chat phòng</span>
@@ -673,13 +681,12 @@ export function VoiceStage({
                 ? "w-full"
                 : spotlightTrack
                   ? "grid h-full grid-cols-[repeat(auto-fill,minmax(192px,1fr))] grid-rows-[minmax(280px,1fr)_auto] gap-2.5"
-                  : `grid gap-3 ${
-                      videoTracks.length === 1
-                        ? "mx-auto max-w-4xl grid-cols-1"
-                        : videoTracks.length <= 4
-                          ? "grid-cols-1 sm:grid-cols-2"
-                          : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
-                    }`
+                  : `grid gap-3 ${videoTracks.length === 1
+                    ? "mx-auto max-w-4xl grid-cols-1"
+                    : videoTracks.length <= 4
+                      ? "grid-cols-1 sm:grid-cols-2"
+                      : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+                  }`
             }
           >
             {videoTracks.map((trackItem) => {
@@ -714,6 +721,11 @@ export function VoiceStage({
                     minimized={minimized}
                     layoutMode={layoutMode}
                     streamVolume={streamVolumes[trackItem.participantId] ?? 100}
+                    nativeStats={
+                      trackItem.isLocal && trackItem.source === "screen_share"
+                        ? nativeScreenStats
+                        : null
+                    }
                     onStartWatching={startWatchingStream}
                     onStopWatching={stopWatchingStream}
                     onToggleSpotlight={handleToggleSpotlight}

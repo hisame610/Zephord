@@ -9,6 +9,8 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+mod native_capture;
+
 struct AppSettingsState {
     minimize_to_tray: AtomicBool,
 }
@@ -238,6 +240,7 @@ pub fn run() {
         .manage(AppSettingsState {
             minimize_to_tray: AtomicBool::new(true),
         })
+        .manage(native_capture::publisher::NativeCaptureState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
@@ -273,6 +276,13 @@ pub fn run() {
                         let _ = app.emit("tray-toggle-deafen", ());
                     }
                     "tray_quit" => {
+                        let capture_state = app
+                            .state::<native_capture::publisher::NativeCaptureState>()
+                            .0
+                            .clone();
+                        tauri::async_runtime::block_on(
+                            native_capture::publisher::stop_session(&capture_state),
+                        );
                         app.exit(0);
                     }
                     _ => {}
@@ -333,8 +343,22 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             set_minimize_to_tray,
             update_global_shortcuts,
-            hide_screen_share_bar
+            hide_screen_share_bar,
+            native_capture::sources::list_capture_sources,
+            native_capture::publisher::start_native_screen_share,
+            native_capture::publisher::stop_native_screen_share
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let capture_state = app_handle
+                    .state::<native_capture::publisher::NativeCaptureState>()
+                    .0
+                    .clone();
+                tauri::async_runtime::block_on(
+                    native_capture::publisher::stop_session(&capture_state),
+                );
+            }
+        });
 }

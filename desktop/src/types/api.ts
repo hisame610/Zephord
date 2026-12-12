@@ -416,3 +416,43 @@ export interface VoiceParticipantState {
   isCameraOn: boolean;
   volume: number;
 }
+
+export type CaptureSourceKind = "screen" | "window";
+
+export interface CaptureSource {
+  id: string;
+  kind: CaptureSourceKind;
+  title: string;
+  app_name: string | null;
+  width: number;
+  height: number;
+  is_primary: boolean;
+  pid: number | null;
+  thumbnail: string;
+}
+
+export interface CaptureSourcesResponse {
+  screens: CaptureSource[];
+  windows: CaptureSource[];
+}
+
+export interface NativeShareConfig {
+  livekit_url: string;
+  token: string;
+  source_kind: CaptureSourceKind;
+  source_id: string;
+  source_title: string;
+  target_width: number;
+  target_height: number;
+  target_fps: number;
+  max_bitrate_kbps: number;
+  include_audio: boolean;
+  source_pid: number | null;
+}
+
+export interface NativeScreenStats {
+  fps: number;
+  width: number;
+  height: number;
+  codec: string;
+}

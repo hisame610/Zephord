@@ -15,7 +15,11 @@ import { ServerSidebar } from "./components/ServerSidebar";
 import { SettingsModal } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { usePushToTalk } from "./hooks/usePushToTalk";
-import { isTauriRuntime } from "./lib/tauriBridge";
+import {
+  isTauriRuntime,
+  listenTauri,
+  TAURI_EVENTS,
+} from "./lib/tauriBridge";
 import { applyThemeToDocument } from "./lib/theme";
 import { loadWallpaperBlob } from "./lib/wallpaperDb";
 import { useAuthStore } from "./stores/authStore";
@@ -138,7 +142,30 @@ export function App() {
     const timer = window.setTimeout(() => {
       void useUpdaterStore.getState().checkForUpdates({ silent: true });
     }, 3000);
-    return () => window.clearTimeout(timer);
+
+    let unlistenStopped: (() => void) | null = null;
+    let unlistenStats: (() => void) | null = null;
+    void listenTauri(TAURI_EVENTS.NATIVE_SCREEN_STOPPED, () => {
+      useVoiceStore.getState().handleNativeScreenStopped();
+    }).then((fn) => {
+      unlistenStopped = fn;
+    });
+    void listenTauri<{
+      fps: number;
+      width: number;
+      height: number;
+      codec: string;
+    }>(TAURI_EVENTS.NATIVE_SCREEN_STATS, (payload) => {
+      useVoiceStore.getState().setNativeScreenStats(payload);
+    }).then((fn) => {
+      unlistenStats = fn;
+    });
+
+    return () => {
+      window.clearTimeout(timer);
+      unlistenStopped?.();
+      unlistenStats?.();
+    };
   }, []);
 
   useEffect(() => {

@@ -132,6 +132,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/channels/{id}/voice-token",
             post(channels::create_voice_token),
         )
+        .route(
+            "/api/v1/voice/screen-token",
+            post(channels::create_screen_token),
+        )
         .route("/api/v1/servers/{id}/sounds", get(sounds::list_sounds))
         .route(
             "/api/v1/servers/{id}/sounds/{sound_id}",
