@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Check, Headphones, Mic, Settings, Volume2 } from "lucide-react";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
+import { ZephordSlider } from "./ui/ZephordSlider";
 
 export type AudioQuickMenuMode = "input" | "output";
 
@@ -262,32 +263,30 @@ export function AudioQuickMenu({
           </div>
 
           {mode === "input" ? (
-            <input
-              type="range"
+            <ZephordSlider
               min={50}
               max={200}
               step={5}
               value={micGain}
-              onChange={(e) => {
-                updateSettings({ micGain: Number(e.target.value) });
+              onChange={(val) => {
+                updateSettings({ micGain: val });
                 applyMicGainLive();
               }}
-              className="h-1.5 w-full cursor-pointer accent-[#d946ef]"
+              ariaLabel="Âm lượng đầu vào"
             />
           ) : (
-            <input
-              type="range"
+            <ZephordSlider
               min={0}
               max={200}
               step={5}
               value={masterOutputVolume}
-              onChange={(e) => {
+              onChange={(val) => {
                 updateSettings({
-                  masterOutputVolume: Number(e.target.value),
+                  masterOutputVolume: val,
                 });
                 applyMasterOutputVolumeLive();
               }}
-              className="h-1.5 w-full cursor-pointer accent-[#d946ef]"
+              ariaLabel="Âm lượng đầu ra"
             />
           )}
         </div>

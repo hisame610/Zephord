@@ -30,6 +30,7 @@ import type {
   ServerWithChannels,
 } from "../types/api";
 import { Avatar } from "./Avatar";
+import { ZephordColorPicker } from "./ui/ZephordColorPicker";
 
 interface ServerSettingsModalProps {
   isOpen: boolean;
@@ -893,15 +894,15 @@ export function ServerSettingsModal({
                                   )}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <input
-                                    type="color"
+                                  <ZephordColorPicker
                                     value={editColor ?? DEFAULT_ROLE_COLOR}
                                     disabled={!canEditRole(selectedRole)}
-                                    onChange={(e) => {
-                                      setEditColor(e.target.value);
+                                    onChange={(hex) => {
+                                      setEditColor(hex);
                                       setRoleSaved(false);
                                     }}
-                                    className="h-7 w-9 cursor-pointer rounded border border-[#1e1f22] bg-[#1e1f22] p-0.5 disabled:opacity-50"
+                                    label="Tự chọn"
+                                    ariaLabel="Chọn màu vai trò"
                                   />
                                   {PRESET_COLORS.map((hex) => (
                                     <button

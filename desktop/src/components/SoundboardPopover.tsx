@@ -20,6 +20,7 @@ import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import type { Role, ServerSound } from "../types/api";
+import { ZephordSlider } from "./ui/ZephordSlider";
 
 interface SoundboardPopoverProps {
   serverId: string;
@@ -231,13 +232,13 @@ export function SoundboardPopover({
             <Volume2 className="h-4 w-4" />
           )}
         </button>
-        <input
-          type="range"
+        <ZephordSlider
           min={0}
           max={100}
           value={soundboardMuted ? 0 : soundboardVolume}
-          onChange={(e) => setSoundboardVolume(Number(e.target.value))}
-          className="h-1.5 flex-1 cursor-pointer accent-[#5865f2]"
+          onChange={setSoundboardVolume}
+          ariaLabel="Âm lượng Soundboard"
+          className="min-w-0 flex-1"
         />
         <span className="w-8 text-right font-mono text-[10px] text-[#b5bac1]">
           {soundboardMuted ? 0 : soundboardVolume}%

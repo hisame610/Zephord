@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import type { Role } from "../types/api";
+import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
 
 const EMPTY_ROLES: Role[] = [];
 
@@ -25,6 +26,21 @@ export function RolePreviewBanner() {
         return b.position - a.position;
       }),
     [roles],
+  );
+
+  const roleOptions = useMemo<ZephordSelectOption[]>(
+    () =>
+      sortedRoles.map((role) => ({
+        value: role.id,
+        label: role.name,
+        icon: (
+          <span
+            className="inline-block h-2.5 w-2.5 rounded-full"
+            style={{ backgroundColor: role.color || "#99AAB5" }}
+          />
+        ),
+      })),
+    [sortedRoles],
   );
 
   if (!rolePreview || rolePreview.serverId !== activeServerId) {
@@ -57,23 +73,20 @@ export function RolePreviewBanner() {
       </div>
 
       <div className="flex items-center gap-2">
-        <label className="flex items-center gap-1.5 text-fuchsia-100/80">
+        <div className="flex items-center gap-1.5 text-fuchsia-100/80">
           <span className="hidden md:inline">Đổi vai trò:</span>
-          <select
+          <ZephordSelect
+            size="sm"
             value={rolePreview.roleId}
-            onChange={(e) => {
+            options={roleOptions}
+            onChange={(nextRoleId) => {
               if (!token) return;
-              void startRolePreview(token, rolePreview.serverId, e.target.value);
+              void startRolePreview(token, rolePreview.serverId, nextRoleId);
             }}
-            className="rounded-md border border-fuchsia-400/30 bg-[#180E27] px-2.5 py-1 text-xs font-medium text-white outline-none focus:border-fuchsia-400"
-          >
-            {sortedRoles.map((role) => (
-              <option key={role.id} value={role.id}>
-                {role.name}
-              </option>
-            ))}
-          </select>
-        </label>
+            ariaLabel="Đổi vai trò xem trước"
+            className="min-w-[150px]"
+          />
+        </div>
 
         <button
           type="button"

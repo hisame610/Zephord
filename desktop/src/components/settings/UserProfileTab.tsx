@@ -17,6 +17,15 @@ import {
   UserProfileCard,
   type ProfileRoleBadge,
 } from "../UserProfileCard";
+import { ZephordColorPicker } from "../ui/ZephordColorPicker";
+import { ZephordSelect, type ZephordSelectOption } from "../ui/ZephordSelect";
+
+const STATUS_EXPIRY_OPTIONS: ZephordSelectOption[] = [
+  { value: "never", label: "Không xóa" },
+  { value: "1h", label: "1 giờ" },
+  { value: "4h", label: "4 giờ" },
+  { value: "today", label: "Hết hôm nay" },
+];
 
 const STATUS_OPTIONS: {
   value: UserStatus;
@@ -489,18 +498,12 @@ export function UserProfileTab() {
                     );
                   })}
 
-                  <label
-                    title="Chọn màu bìa tùy ý"
-                    className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-purple-500/30 bg-[#251c38] px-2 text-[11px] font-medium text-[#ede9fe] hover:border-[#d946ef]"
-                  >
-                    <input
-                      type="color"
-                      value={bannerColor}
-                      onChange={(e) => setBannerColor(e.target.value)}
-                      className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                    />
-                    <span>Tự chọn</span>
-                  </label>
+                  <ZephordColorPicker
+                    value={bannerColor}
+                    onChange={setBannerColor}
+                    label="Tự chọn"
+                    ariaLabel="Chọn màu bìa tùy ý"
+                  />
                 </div>
               </div>
             </div>
@@ -600,21 +603,17 @@ export function UserProfileTab() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <label className="text-[11px] font-medium text-[#b4a7d6]">
+                <span className="text-[11px] font-medium text-[#b4a7d6]">
                   Tự xóa sau:
-                </label>
-                <select
+                </span>
+                <ZephordSelect
+                  size="sm"
                   value={expiryOption}
-                  onChange={(e) =>
-                    setExpiryOption(e.target.value as ExpiryOption)
-                  }
-                  className="rounded-lg border border-purple-500/25 bg-[#120d1d] px-3 py-1.5 text-xs text-white outline-none focus:border-[#d946ef]"
-                >
-                  <option value="never">Không xóa</option>
-                  <option value="1h">1 giờ</option>
-                  <option value="4h">4 giờ</option>
-                  <option value="today">Hết hôm nay</option>
-                </select>
+                  options={STATUS_EXPIRY_OPTIONS}
+                  onChange={(val) => setExpiryOption(val as ExpiryOption)}
+                  ariaLabel="Tự xóa trạng thái tùy chỉnh sau"
+                  className="min-w-[140px]"
+                />
               </div>
             </div>
           </section>
@@ -670,18 +669,13 @@ export function UserProfileTab() {
                 );
               })}
 
-              <label
-                title="Chọn màu nhấn tự do"
-                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-purple-500/30 bg-[#120d1d] px-3 text-xs font-medium text-[#ede9fe] hover:border-[#d946ef]"
-              >
-                <input
-                  type="color"
-                  value={profileAccentColor}
-                  onChange={(e) => setProfileAccentColor(e.target.value)}
-                  className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                />
-                <span>Tự chọn</span>
-              </label>
+              <ZephordColorPicker
+                value={profileAccentColor}
+                onChange={setProfileAccentColor}
+                label="Tự chọn"
+                roundedFull
+                ariaLabel="Chọn màu nhấn tự do"
+              />
             </div>
           </section>
         </div>

@@ -24,6 +24,7 @@ import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
+import { ZephordSlider } from "./ui/ZephordSlider";
 import type {
   Channel,
   ChannelKind,
@@ -459,19 +460,17 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
 
               {isConnectedHere && !member.isLocal && member.inLiveKitRoom && (
                 <div className="mt-1 flex items-center gap-2 pl-8">
-                  <input
-                    type="range"
+                  <ZephordSlider
+                    size="sm"
                     min={0}
                     max={200}
                     value={member.volume}
-                    onChange={(e) =>
-                      onSetParticipantVolume(
-                        member.userId,
-                        Number(e.target.value),
-                      )
+                    onChange={(val) =>
+                      onSetParticipantVolume(member.userId, val)
                     }
                     title={`Âm lượng: ${member.volume}% (tối đa 200%)`}
-                    className="h-1 flex-1 cursor-pointer accent-[#5865f2]"
+                    ariaLabel={`Âm lượng của ${member.name}`}
+                    className="min-w-0 flex-1"
                   />
                   <span
                     className={`w-8 text-right text-[10px] ${
@@ -904,18 +903,14 @@ export function ChannelSidebar({
                   </button>
                 </div>
               </div>
-              <input
-                type="range"
+              <ZephordSlider
                 min={0}
                 max={200}
                 value={userVolumes[voiceContextMenu.userId] ?? 100}
-                onChange={(e) =>
-                  setParticipantVolume(
-                    voiceContextMenu.userId,
-                    Number(e.target.value),
-                  )
+                onChange={(val) =>
+                  setParticipantVolume(voiceContextMenu.userId, val)
                 }
-                className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+                ariaLabel="Âm lượng thành viên"
               />
             </div>
           )}

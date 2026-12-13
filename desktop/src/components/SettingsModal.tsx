@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -42,6 +43,33 @@ import { useVoiceStore } from "../stores/voiceStore";
 import type { CameraQuality } from "../types/api";
 import { MyAccountTab } from "./settings/MyAccountTab";
 import { UserProfileTab } from "./settings/UserProfileTab";
+import { ZephordColorPicker } from "./ui/ZephordColorPicker";
+import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
+import { ZephordSlider } from "./ui/ZephordSlider";
+
+const CAMERA_QUALITY_OPTIONS: ZephordSelectOption[] = [
+  { value: "720p30", label: "720p • 30fps" },
+  { value: "1080p30", label: "1080p • 30fps" },
+];
+
+function buildDeviceOptions(
+  devices: MediaDeviceInfo[],
+  fallbackPrefix: string,
+): ZephordSelectOption[] {
+  const seen = new Set<string>();
+  const opts: ZephordSelectOption[] = [
+    { value: "", label: "Mặc định hệ thống" },
+  ];
+  devices.forEach((d, idx) => {
+    if (!d.deviceId || seen.has(d.deviceId)) return;
+    seen.add(d.deviceId);
+    opts.push({
+      value: d.deviceId,
+      label: d.label || `${fallbackPrefix} #${idx + 1}`,
+    });
+  });
+  return opts;
+}
 
 export type UserSettingsTab =
   | "account"
@@ -137,6 +165,19 @@ export function SettingsModal({
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
+
+  const inputDeviceOptions = useMemo(
+    () => buildDeviceOptions(inputDevices, "Micro"),
+    [inputDevices],
+  );
+  const outputDeviceOptions = useMemo(
+    () => buildDeviceOptions(outputDevices, "Thiết bị phát"),
+    [outputDevices],
+  );
+  const videoDeviceOptions = useMemo(
+    () => buildDeviceOptions(videoDevices, "Camera"),
+    [videoDevices],
+  );
 
   const [isMicTesting, setIsMicTesting] = useState(false);
   const [micTestRnnoiseActive, setMicTestRnnoiseActive] = useState<
@@ -605,81 +646,68 @@ export function SettingsModal({
                         <label className="mb-1.5 block text-xs font-medium text-[#c4b5fd]">
                           Thiết bị thu (Micro)
                         </label>
-                        <select
+                        <ZephordSelect
                           value={audioInputId}
-                          onChange={(e) => {
-                            updateSettings({ audioInputId: e.target.value });
+                          options={inputDeviceOptions}
+                          onChange={(val) => {
+                            updateSettings({ audioInputId: val });
                             void applyAudioDeviceChanges();
                           }}
-                          className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-2 text-xs text-white outline-none focus:border-[#5865f2]"
-                        >
-                          <option value="">Mặc định hệ thống</option>
-                          {inputDevices.map((d, idx) => (
-                            <option key={d.deviceId || idx} value={d.deviceId}>
-                              {d.label || `Micro #${idx + 1}`}
-                            </option>
-                          ))}
-                        </select>
+                          placeholder="Mặc định hệ thống"
+                          ariaLabel="Thiết bị thu Micro"
+                          className="w-full"
+                        />
                       </div>
 
                       <div>
                         <label className="mb-1.5 block text-xs font-medium text-[#c4b5fd]">
                           Thiết bị phát (Loa / Tai nghe)
                         </label>
-                        <select
+                        <ZephordSelect
                           value={audioOutputId}
-                          onChange={(e) => {
-                            updateSettings({ audioOutputId: e.target.value });
+                          options={outputDeviceOptions}
+                          onChange={(val) => {
+                            updateSettings({ audioOutputId: val });
                             void applyAudioDeviceChanges();
                           }}
-                          className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-2 text-xs text-white outline-none focus:border-[#5865f2]"
-                        >
-                          <option value="">Mặc định hệ thống</option>
-                          {outputDevices.map((d, idx) => (
-                            <option key={d.deviceId || idx} value={d.deviceId}>
-                              {d.label || `Thiết bị phát #${idx + 1}`}
-                            </option>
-                          ))}
-                        </select>
+                          placeholder="Mặc định hệ thống"
+                          ariaLabel="Thiết bị phát Loa hoặc Tai nghe"
+                          className="w-full"
+                        />
                       </div>
 
                       <div>
                         <label className="mb-1.5 block text-xs font-medium text-[#c4b5fd]">
                           Thiết bị ghi hình (Camera)
                         </label>
-                        <select
+                        <ZephordSelect
                           value={videoInputId}
-                          onChange={(e) => {
-                            updateSettings({ videoInputId: e.target.value });
+                          options={videoDeviceOptions}
+                          onChange={(val) => {
+                            updateSettings({ videoInputId: val });
                             void applyVideoDeviceChange();
                           }}
-                          className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-2 text-xs text-white outline-none focus:border-[#5865f2]"
-                        >
-                          <option value="">Mặc định hệ thống</option>
-                          {videoDevices.map((d, idx) => (
-                            <option key={d.deviceId || idx} value={d.deviceId}>
-                              {d.label || `Camera #${idx + 1}`}
-                            </option>
-                          ))}
-                        </select>
+                          placeholder="Mặc định hệ thống"
+                          ariaLabel="Thiết bị ghi hình Camera"
+                          className="w-full"
+                        />
                       </div>
 
                       <div>
                         <label className="mb-1.5 block text-xs font-medium text-[#c4b5fd]">
                           Độ phân giải Camera
                         </label>
-                        <select
+                        <ZephordSelect
                           value={cameraQuality}
-                          onChange={(e) =>
+                          options={CAMERA_QUALITY_OPTIONS}
+                          onChange={(val) =>
                             updateSettings({
-                              cameraQuality: e.target.value as CameraQuality,
+                              cameraQuality: val as CameraQuality,
                             })
                           }
-                          className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-2 text-xs text-white outline-none focus:border-[#5865f2]"
-                        >
-                          <option value="720p30">720p • 30fps</option>
-                          <option value="1080p30">1080p • 30fps</option>
-                        </select>
+                          ariaLabel="Độ phân giải Camera"
+                          className="w-full"
+                        />
                       </div>
                     </div>
                   </section>
@@ -701,17 +729,16 @@ export function SettingsModal({
                             {micGain}%
                           </strong>
                         </div>
-                        <input
-                          type="range"
+                        <ZephordSlider
                           min={50}
                           max={200}
                           step={5}
                           value={micGain}
-                          onChange={(e) => {
-                            updateSettings({ micGain: Number(e.target.value) });
+                          onChange={(val) => {
+                            updateSettings({ micGain: val });
                             applyMicGainLive();
                           }}
-                          className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+                          ariaLabel="Khuếch đại Micro"
                         />
                         <p className="text-[11px] text-[#949ba4]">
                           50% – 200% độ nhạy đầu vào.
@@ -727,19 +754,18 @@ export function SettingsModal({
                             {masterOutputVolume}%
                           </strong>
                         </div>
-                        <input
-                          type="range"
+                        <ZephordSlider
                           min={0}
                           max={200}
                           step={5}
                           value={masterOutputVolume}
-                          onChange={(e) => {
+                          onChange={(val) => {
                             updateSettings({
-                              masterOutputVolume: Number(e.target.value),
+                              masterOutputVolume: val,
                             });
                             applyMasterOutputVolumeLive();
                           }}
-                          className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+                          ariaLabel="Âm lượng đầu ra tổng"
                         />
                         <p className="text-[11px] text-[#949ba4]">
                           Điều chỉnh tổng giọng nói & stream.
@@ -755,16 +781,13 @@ export function SettingsModal({
                             {soundboardVolume}%
                           </strong>
                         </div>
-                        <input
-                          type="range"
+                        <ZephordSlider
                           min={0}
                           max={100}
                           step={5}
                           value={soundboardVolume}
-                          onChange={(e) =>
-                            setSoundboardVolume(Number(e.target.value))
-                          }
-                          className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+                          onChange={setSoundboardVolume}
+                          ariaLabel="Âm lượng Soundboard"
                         />
                         <p className="text-[11px] text-[#949ba4]">
                           Mức âm lượng mặc định khi nghe hiệu ứng.
@@ -847,19 +870,18 @@ export function SettingsModal({
                         </span>
                       </div>
 
-                      <input
-                        type="range"
+                      <ZephordSlider
                         min={-90}
                         max={0}
                         step={1}
                         value={voiceThresholdDb}
-                        onChange={(e) => {
+                        onChange={(val) => {
                           updateSettings({
-                            voiceThresholdDb: Number(e.target.value),
+                            voiceThresholdDb: val,
                           });
                           void applyMicProcessingSettings();
                         }}
-                        className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+                        ariaLabel="Ngưỡng nhận giọng Noise Gate"
                       />
                     </div>
                   </section>
@@ -1262,20 +1284,16 @@ export function SettingsModal({
                       </div>
 
                       <div className="flex items-center gap-2.5">
-                        <span className="font-mono text-xs uppercase text-[#c4b5fd]">
-                          {customAccentHex}
-                        </span>
-                        <input
-                          type="color"
+                        <ZephordColorPicker
                           value={customAccentHex}
-                          onChange={(e) =>
+                          showHex
+                          onChange={(hex) =>
                             updateSettings({
                               accentColor: "custom",
-                              customAccentHex: e.target.value,
+                              customAccentHex: hex,
                             })
                           }
-                          aria-label="Chọn màu nhấn tùy ý"
-                          className="h-8 w-12 cursor-pointer rounded border border-white/20 bg-transparent p-0.5"
+                          ariaLabel="Chọn màu nhấn tùy ý"
                         />
                       </div>
                     </div>
@@ -1442,18 +1460,17 @@ export function SettingsModal({
                             {backgroundDimming}%
                           </strong>
                         </div>
-                        <input
-                          type="range"
+                        <ZephordSlider
                           min={20}
                           max={95}
                           step={1}
                           value={backgroundDimming}
-                          onChange={(e) =>
+                          onChange={(val) =>
                             updateSettings({
-                              backgroundDimming: Number(e.target.value),
+                              backgroundDimming: val,
                             })
                           }
-                          className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+                          ariaLabel="Độ tối lớp phủ"
                         />
                       </div>
 
@@ -1464,18 +1481,17 @@ export function SettingsModal({
                             {backgroundBlur}px
                           </strong>
                         </div>
-                        <input
-                          type="range"
+                        <ZephordSlider
                           min={0}
                           max={20}
                           step={1}
                           value={backgroundBlur}
-                          onChange={(e) =>
+                          onChange={(val) =>
                             updateSettings({
-                              backgroundBlur: Number(e.target.value),
+                              backgroundBlur: val,
                             })
                           }
-                          className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+                          ariaLabel="Độ mờ ảnh nền"
                         />
                       </div>
                     </div>

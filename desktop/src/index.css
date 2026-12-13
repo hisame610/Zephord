@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --zp-bg-rail: #0f0b16;
   --zp-bg-sidebar: #161122;
   --zp-bg-panel: #120d1d;
@@ -44,6 +45,7 @@ body.has-custom-bg {
   html,
   body,
   #root {
+    color-scheme: dark;
     height: 100%;
     width: 100%;
     margin: 0;
@@ -58,17 +60,94 @@ body.has-custom-bg {
   }
 
   ::-webkit-scrollbar-track {
-    background: transparent;
+    background: rgba(15, 11, 22, 0.35);
+    border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(181, 69, 240, 0.25);
+    background: rgba(181, 69, 240, 0.28);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
     background: var(--zp-accent);
   }
+}
+
+/* Custom Zephord purple-pink range slider */
+.zp-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  outline: none;
+  background:
+    linear-gradient(90deg, #a855f7, #ec4899) 0 / var(--zp-slider-pct, 0%) 100% no-repeat,
+    #251c38;
+  border: 1px solid rgba(181, 69, 240, 0.2);
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+.zp-slider.zp-slider-sm {
+  height: 4px;
+}
+
+.zp-slider:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.zp-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f5d0fe;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.zp-slider.zp-slider-sm::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+}
+
+.zp-slider:hover:not(:disabled)::-webkit-slider-thumb,
+.zp-slider:active:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.14);
+  background: #ffffff;
+}
+
+.zp-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: transparent;
+}
+
+.zp-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f5d0fe;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.zp-slider.zp-slider-sm::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+}
+
+.zp-slider:hover:not(:disabled)::-moz-range-thumb,
+.zp-slider:active:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.14);
+  background: #ffffff;
 }
 
 /* Zephord deep purple-pink surface & accent utilities */

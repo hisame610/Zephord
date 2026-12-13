@@ -26,6 +26,7 @@ import {
 import type { NativeScreenStats } from "../types/api";
 import { GoLiveModal } from "./GoLiveModal";
 import { PersistentStreamVideo } from "./PersistentStreamVideo";
+import { ZephordSlider } from "./ui/ZephordSlider";
 
 interface VideoTileProps {
   item: VoiceVideoTrackItem;
@@ -431,19 +432,17 @@ const VideoTile = memo(function VideoTile({
                   ) : (
                     <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#C4B5FD]" />
                   )}
-                  <input
-                    type="range"
+                  <ZephordSlider
+                    size="sm"
                     min={0}
                     max={200}
                     value={streamVolume}
-                    onChange={(e) =>
-                      onSetStreamVolume(
-                        item.participantId,
-                        Number(e.target.value),
-                      )
+                    onChange={(val) =>
+                      onSetStreamVolume(item.participantId, val)
                     }
                     title={`Âm lượng stream: ${streamVolume}%`}
-                    className="h-1 w-20 cursor-pointer accent-[#D946EF]"
+                    ariaLabel={`Âm lượng stream của ${item.participantName}`}
+                    className="w-20"
                   />
                   <span
                     className={`w-8 text-right font-mono text-[10px] ${streamVolume > 100

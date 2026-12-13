@@ -25,6 +25,7 @@ import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { Role, ServerMember, ServerWithChannels } from "../types/api";
 import { Avatar } from "./Avatar";
+import { ZephordSlider } from "./ui/ZephordSlider";
 
 interface MemberActionMenuProps {
   server: ServerWithChannels;
@@ -363,15 +364,14 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                     {userVolumes[target.user_id] ?? 100}%
                   </span>
                 </div>
-                <input
-                  type="range"
+                <ZephordSlider
                   min={0}
                   max={200}
                   value={userVolumes[target.user_id] ?? 100}
-                  onChange={(e) =>
-                    setParticipantVolume(target.user_id, Number(e.target.value))
+                  onChange={(val) =>
+                    setParticipantVolume(target.user_id, val)
                   }
-                  className="h-1.5 w-full cursor-pointer accent-[#5865f2]"
+                  ariaLabel={`Âm lượng cá nhân của ${target.display_name}`}
                 />
               </div>
             )}
