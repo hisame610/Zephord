@@ -181,6 +181,14 @@ fn spawn_profile_updated_broadcast(pool: PgPool, ws_hub: Arc<WsHub>, user: &User
             INNER JOIN server_members sm2 ON sm2.server_id = sm1.server_id
             WHERE sm1.user_id = $1
             UNION
+            SELECT CASE
+                WHEN user_low_id = $1 THEN user_high_id
+                ELSE user_low_id
+            END AS peer_id
+            FROM friendships
+            WHERE status = 'accepted'
+              AND (user_low_id = $1 OR user_high_id = $1)
+            UNION
             SELECT $1::uuid
             "#,
         )

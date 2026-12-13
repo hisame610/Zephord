@@ -10,6 +10,7 @@ mod ws;
 
 use anyhow::Context;
 use axum::http::HeaderValue;
+use dashmap::DashMap;
 use sqlx::postgres::PgPoolOptions;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::RwLock;
@@ -60,6 +61,7 @@ async fn main() -> anyhow::Result<()> {
         mail_http_client,
         qr_sessions: Arc::new(RwLock::new(HashMap::new())),
         pending_registrations: Arc::new(RwLock::new(HashMap::new())),
+        active_dm_calls: Arc::new(DashMap::new()),
     };
 
     let cors_layer = build_cors_layer(config.cors_origins.as_deref());

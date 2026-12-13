@@ -1,8 +1,23 @@
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::Serialize;
 use sqlx::PgPool;
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use tokio::sync::RwLock;
+use uuid::Uuid;
 
 use crate::{config::Config, routes::auth::AuthResponse, ws::hub::WsHub};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActiveDmCall {
+    pub call_id: Uuid,
+    pub dm_channel_id: Uuid,
+    pub caller_id: Uuid,
+    pub callee_id: Uuid,
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+    pub accepted_at: Option<DateTime<Utc>>,
+}
 
 #[derive(Debug, Clone)]
 pub struct QrSession {
@@ -34,4 +49,5 @@ pub struct AppState {
     pub mail_http_client: reqwest::Client,
     pub qr_sessions: Arc<RwLock<HashMap<String, QrSession>>>,
     pub pending_registrations: Arc<RwLock<HashMap<String, PendingRegistration>>>,
+    pub active_dm_calls: Arc<DashMap<Uuid, ActiveDmCall>>,
 }

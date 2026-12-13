@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::models::{
     channel::Channel,
+    dm::{DmCallParticipantSummary, DmMessageResponse, FriendshipItemResponse},
     message::{MessageReactionSummary, MessageResponse},
     server::ServerMemberResponse,
 };
@@ -202,6 +203,75 @@ pub enum ServerWsEvent {
         audio_url: String,
         triggered_by_user_id: Uuid,
         triggered_by_name: String,
+    },
+    UserPresenceUpdated {
+        user_id: Uuid,
+        status: String,
+    },
+    FriendRequestReceived {
+        friendship: FriendshipItemResponse,
+    },
+    FriendRequestAccepted {
+        friendship: FriendshipItemResponse,
+    },
+    FriendRemoved {
+        user_id: Uuid,
+        peer_id: Uuid,
+    },
+    UserBlockUpdated {
+        blocker_id: Uuid,
+        blocked_id: Uuid,
+        blocked: bool,
+    },
+    DmMessageCreated {
+        dm_channel_id: Uuid,
+        message: DmMessageResponse,
+    },
+    DmMessageUpdated {
+        dm_channel_id: Uuid,
+        message: DmMessageResponse,
+    },
+    DmMessageDeleted {
+        dm_channel_id: Uuid,
+        message_id: Uuid,
+    },
+    DmReactionUpdated {
+        dm_channel_id: Uuid,
+        message_id: Uuid,
+        reactions: Vec<MessageReactionSummary>,
+    },
+    DmTyping {
+        dm_channel_id: Uuid,
+        user_id: Uuid,
+        username: String,
+        display_name: Option<String>,
+    },
+    DmCallIncoming {
+        dm_channel_id: Uuid,
+        call_id: Uuid,
+        caller: DmCallParticipantSummary,
+        started_at: DateTime<Utc>,
+    },
+    DmCallAccepted {
+        dm_channel_id: Uuid,
+        call_id: Uuid,
+        accepted_by: Uuid,
+        accepted_at: DateTime<Utc>,
+    },
+    DmCallDeclined {
+        dm_channel_id: Uuid,
+        call_id: Uuid,
+        declined_by: Uuid,
+    },
+    DmCallEnded {
+        dm_channel_id: Uuid,
+        call_id: Uuid,
+        ended_by: Uuid,
+    },
+    DmCallMissed {
+        dm_channel_id: Uuid,
+        call_id: Uuid,
+        caller_id: Uuid,
     },
     Error {
         message: String,

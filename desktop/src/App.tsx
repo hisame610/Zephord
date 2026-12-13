@@ -5,8 +5,13 @@ import { ChannelPermissionsModal } from "./components/ChannelPermissionsModal";
 import { ChannelSidebar } from "./components/ChannelSidebar";
 import { ChatArea } from "./components/ChatArea";
 import { CreateChannelModal } from "./components/CreateChannelModal";
+import { DmChatView } from "./components/DmChatView";
+import { FriendsView } from "./components/FriendsView";
+import { HomeSidebar } from "./components/HomeSidebar";
+import { IncomingCallModal } from "./components/IncomingCallModal";
 import { InviteModal } from "./components/InviteModal";
 import { MemberActionMenu } from "./components/MemberActionMenu";
+import { PersistentStreamVideo } from "./components/PersistentStreamVideo";
 import { QrConfirmScreen } from "./components/QrConfirmScreen";
 import { RolePreviewBanner } from "./components/RolePreviewBanner";
 import { ServerActionModal } from "./components/ServerActionModal";
@@ -15,6 +20,7 @@ import { ServerSidebar } from "./components/ServerSidebar";
 import { SettingsModal, type UserSettingsTab } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UserProfilePopout } from "./components/UserProfilePopout";
+import { VoiceUserContextMenu } from "./components/VoiceUserContextMenu";
 import { usePushToTalk } from "./hooks/usePushToTalk";
 import { initAppPowerMonitor } from "./lib/appPower";
 import {
@@ -27,6 +33,8 @@ import { loadWallpaperBlob } from "./lib/wallpaperDb";
 import { useAuthStore } from "./stores/authStore";
 import { useChatStore } from "./stores/chatStore";
 import { useSettingsStore } from "./stores/settingsStore";
+import { useDmCallStore } from "./stores/useDmCallStore";
+import { useSocialStore } from "./stores/useSocialStore";
 import { useUpdaterStore } from "./stores/updaterStore";
 import { useVoiceStore } from "./stores/voiceStore";
 import type { Channel, ChannelKind } from "./types/api";
@@ -67,6 +75,7 @@ export function App() {
   const pendingVoiceModeration = useChatStore((s) => s.pendingVoiceModeration);
   const inspectedMemberUserId = useChatStore((s) => s.inspectedMemberUserId);
   const profilePopout = useChatStore((s) => s.profilePopout);
+  const voiceContextMenu = useChatStore((s) => s.voiceContextMenu);
   const setCurrentSession = useChatStore((s) => s.setCurrentSession);
   const connectWs = useChatStore((s) => s.connectWs);
   const disconnectWs = useChatStore((s) => s.disconnectWs);
@@ -92,7 +101,11 @@ export function App() {
 
   const voiceActiveServerId = useVoiceStore((s) => s.activeServerId);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
+  const voiceActiveCallMode = useVoiceStore((s) => s.activeCallMode);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
+  const voiceVideoTracks = useVoiceStore((s) => s.videoTracks);
+  const voiceWatchedStreamKeys = useVoiceStore((s) => s.watchedStreamKeys);
+  const stopWatchingStream = useVoiceStore((s) => s.stopWatchingStream);
   const syncVoicePresenceToWs = useVoiceStore((s) => s.syncVoicePresenceToWs);
   const applyServerVoiceModeration = useVoiceStore(
     (s) => s.applyServerVoiceModeration,
@@ -103,6 +116,18 @@ export function App() {
   const voiceDisconnect = useVoiceStore((s) => s.disconnect);
   const streamNotice = useVoiceStore((s) => s.streamNotice);
   const clearStreamNotice = useVoiceStore((s) => s.clearStreamNotice);
+
+  const isHomeActive = useSocialStore((s) => s.isHomeActive);
+  const activeHomeMode = useSocialStore((s) => s.activeHomeMode);
+  const activeDmChannelId = useSocialStore((s) => s.activeDmChannelId);
+  const dmCallNotice = useSocialStore((s) => s.dmCallNotice);
+  const clearDmCallNotice = useSocialStore((s) => s.clearDmCallNotice);
+  const selectDmChannel = useSocialStore((s) => s.selectDmChannel);
+
+  const dmCallStatus = useDmCallStore((s) => s.status);
+  const dmCallChannelId = useDmCallStore((s) => s.dmChannelId);
+  const dmCallToast = useDmCallStore((s) => s.callToast);
+  const clearDmCallToast = useDmCallStore((s) => s.clearCallToast);
 
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
@@ -187,6 +212,8 @@ export function App() {
     if (!token || !user) {
       setCurrentSession(null, null);
       disconnectWs();
+      useSocialStore.getState().reset();
+      useDmCallStore.getState().reset();
       return;
     }
     setCurrentSession(token, {
@@ -197,6 +224,7 @@ export function App() {
     });
     connectWs(token);
     void loadServers(token);
+    void useSocialStore.getState().loadSocialData(token);
     return () => {
       disconnectWs();
     };
@@ -459,19 +487,78 @@ export function App() {
         </div>
       )}
 
+      {dmCallNotice && (
+        <div className="fixed top-4 right-4 z-50 flex max-w-sm items-center gap-2.5 rounded-2xl border border-[#d946ef]/40 bg-[#160f26] px-4 py-3 text-xs font-medium text-[#ede9fe] shadow-2xl">
+          <button
+            type="button"
+            onClick={() => {
+              if (token) void selectDmChannel(token, dmCallNotice.dmChannelId);
+              clearDmCallNotice();
+            }}
+            className="flex-1 text-left hover:text-white"
+          >
+            {dmCallNotice.message}
+          </button>
+          <button
+            type="button"
+            onClick={clearDmCallNotice}
+            title="Đóng"
+            className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {dmCallToast && (
+        <div className="fixed top-4 right-4 z-[9995] flex max-w-sm items-center gap-2.5 rounded-2xl border border-[#d946ef]/40 bg-[#160f26] px-4 py-3 text-xs font-medium text-[#ede9fe] shadow-2xl">
+          <button
+            type="button"
+            onClick={() => {
+              if (token && dmCallToast.dmChannelId) {
+                void selectDmChannel(token, dmCallToast.dmChannelId);
+              }
+              clearDmCallToast();
+            }}
+            className="flex-1 text-left hover:text-white"
+          >
+            {dmCallToast.message}
+          </button>
+          <button
+            type="button"
+            onClick={clearDmCallToast}
+            title="Đóng"
+            className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      <IncomingCallModal />
+
       <ServerSidebar
         onOpenServerModal={() => setServerModalOpen(true)}
         onOpenUserSettings={openUserSettings}
       />
 
-      <ChannelSidebar
-        onOpenCreateChannel={(kind) => setChannelModalKind(kind)}
-        onOpenInvite={() => setInviteModalOpen(true)}
-        onOpenServerSettings={() => setServerSettingsOpen(true)}
-        onOpenChannelPermissions={(channel) => setPermChannel(channel)}
-      />
+      {isHomeActive ? (
+        <>
+          <HomeSidebar />
+          {activeHomeMode === "dm" ? <DmChatView /> : <FriendsView />}
+        </>
+      ) : (
+        <>
+          <ChannelSidebar
+            onOpenCreateChannel={(kind) => setChannelModalKind(kind)}
+            onOpenInvite={() => setInviteModalOpen(true)}
+            onOpenServerSettings={() => setServerSettingsOpen(true)}
+            onOpenChannelPermissions={(channel) => setPermChannel(channel)}
+          />
 
-      <ChatArea />
+          <ChatArea />
+        </>
+      )}
 
       {serverModalOpen && (
         <ServerActionModal
@@ -508,6 +595,13 @@ export function App() {
         />
       )}
 
+      {voiceContextMenu && (
+        <VoiceUserContextMenu
+          server={activeServer}
+          onOpenVoiceSettings={() => openUserSettings("voice")}
+        />
+      )}
+
       {channelModalKind && activeServer && (
         <CreateChannelModal
           serverId={activeServer.id}
@@ -531,6 +625,78 @@ export function App() {
           onClose={() => setInviteModalOpen(false)}
         />
       )}
+
+      {(() => {
+        const isViewingActiveDmCall =
+          isHomeActive &&
+          activeHomeMode === "dm" &&
+          activeDmChannelId === dmCallChannelId;
+        if (
+          voiceActiveCallMode !== "dm" ||
+          dmCallStatus !== "active" ||
+          isViewingActiveDmCall ||
+          !dmCallChannelId
+        ) {
+          return null;
+        }
+        const miniTrack =
+          voiceVideoTracks.find(
+            (t) =>
+              !t.isLocal &&
+              t.source === "screen_share" &&
+              Boolean(voiceWatchedStreamKeys[t.key]) &&
+              t.track !== null,
+          ) ??
+          voiceVideoTracks.find(
+            (t) =>
+              t.source === "screen_share" &&
+              Boolean(voiceWatchedStreamKeys[t.key]) &&
+              t.track !== null,
+          ) ??
+          null;
+        if (!miniTrack || !miniTrack.track) return null;
+
+        return (
+          <div className="group fixed right-4 bottom-4 z-40 aspect-video w-[300px] overflow-hidden rounded-xl border border-purple-500/40 bg-black shadow-2xl">
+            <PersistentStreamVideo
+              track={miniTrack.track}
+              streamKey={miniTrack.key}
+              className="h-full w-full object-contain"
+            />
+            <div
+              style={{
+                background:
+                  "linear-gradient(0deg, rgba(13, 9, 24, 0.92) 0%, rgba(13, 9, 24, 0.55) 65%, rgba(13, 9, 24, 0) 100%)",
+              }}
+              className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 px-3 pt-7 pb-2 text-xs opacity-0 transition-opacity duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+            >
+              <span className="min-w-0 flex-1 truncate font-semibold text-white">
+                {miniTrack.participantName}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (token && dmCallChannelId) {
+                      void selectDmChannel(token, dmCallChannelId);
+                    }
+                  }}
+                  className="rounded-md bg-[#b545f0] px-2 py-1 text-[11px] font-semibold text-white hover:brightness-110"
+                >
+                  Quay lại cuộc gọi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stopWatchingStream(miniTrack.key)}
+                  className="rounded-md bg-[#251c38] px-2 py-1 text-[11px] font-medium text-[#e9e3f5] hover:bg-rose-600 hover:text-white"
+                >
+                  Ngừng xem
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
         </div>
       </div>
     </div>

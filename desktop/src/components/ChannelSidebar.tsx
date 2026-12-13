@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useMemo } from "react";
 import {
   Bell,
   BellOff,
@@ -8,10 +8,10 @@ import {
   MessageSquare,
   MicOff,
   Plus,
-  RotateCcw,
   Settings,
   UserPlus,
   Volume2,
+  VolumeX,
 } from "lucide-react";
 import {
   hasPermission,
@@ -21,10 +21,9 @@ import {
   resolveEffectiveServerPermissions,
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
-import { useChatStore } from "../stores/chatStore";
+import { useChatStore, type VoiceContextMenuState } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
-import { ZephordSlider } from "./ui/ZephordSlider";
 import type {
   Channel,
   ChannelKind,
@@ -61,8 +60,6 @@ interface MergedVoiceMember {
   isMuted: boolean;
   isDeafened: boolean;
   isScreenSharing: boolean;
-  volume: number;
-  inLiveKitRoom: boolean;
 }
 
 interface TextChannelRowProps {
@@ -182,6 +179,8 @@ interface VoiceChannelRowProps {
   voiceParticipants: VoiceParticipantState[];
   livekitByIdentity: Map<string, VoiceParticipantState>;
   serverMemberMap: Map<string, ServerMember>;
+  localMutedUsers: Record<string, boolean>;
+  userVolumes: Record<string, number>;
   onJoinVoice: (
     channel: Channel,
     perms: {
@@ -193,15 +192,8 @@ interface VoiceChannelRowProps {
   onOpenVoiceStage: () => void;
   onOpenChannelChat: (channelId: string) => void;
   onOpenChannelPermissions: (channel: Channel) => void;
-  onOpenMemberMenu: (userId: string) => void;
-  onSetParticipantVolume: (userId: string, volume: number) => void;
-  onOpenVoiceContextMenu: (menu: {
-    userId: string;
-    name: string;
-    isLocal: boolean;
-    x: number;
-    y: number;
-  }) => void;
+  onOpenProfilePopout: (userId: string, anchorRect: DOMRect) => void;
+  onOpenVoiceContextMenu: (menu: VoiceContextMenuState) => void;
 }
 
 const VoiceChannelRow = memo(function VoiceChannelRow({
@@ -222,12 +214,13 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
   voiceParticipants,
   livekitByIdentity,
   serverMemberMap,
+  localMutedUsers,
+  userVolumes,
   onJoinVoice,
   onOpenVoiceStage,
   onOpenChannelChat,
   onOpenChannelPermissions,
-  onOpenMemberMenu,
-  onSetParticipantVolume,
+  onOpenProfilePopout,
   onOpenVoiceContextMenu,
 }: VoiceChannelRowProps) {
   const unreadCount = isChatActive ? 0 : channel.unread_count;
@@ -260,8 +253,6 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
         isMuted: lk ? lk.isMuted : item.muted,
         isDeafened: item.deafened,
         isScreenSharing: lk?.isScreenSharing ?? false,
-        volume: lk?.volume ?? 100,
-        inLiveKitRoom: Boolean(lk),
       });
     }
 
@@ -283,8 +274,6 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
           isMuted: lk.isMuted,
           isDeafened: false,
           isScreenSharing: lk.isScreenSharing,
-          volume: lk.volume,
-          inLiveKitRoom: true,
         });
       }
     }
@@ -396,30 +385,44 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
       </div>
 
       {mergedMembers.length > 0 && (
-        <div className="mt-1 space-y-1.5 pl-6 pr-1">
-          {mergedMembers.map((member) => (
-            <div
-              key={member.userId}
-              data-zephord-contextmenu="true"
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onOpenVoiceContextMenu({
-                  userId: member.userId,
-                  name: member.name,
-                  isLocal: member.isLocal,
-                  x: e.clientX,
-                  y: e.clientY,
-                });
-              }}
-              className="rounded-md px-1.5 py-1 hover:bg-[#35373c]/60"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenMemberMenu(member.userId)}
-                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                >
+        <div className="mt-1 space-y-0.5 pl-6 pr-1">
+          {mergedMembers.map((member) => {
+            const isLocallyMuted =
+              !member.isLocal &&
+              (Boolean(localMutedUsers[member.userId]) ||
+                (userVolumes[member.userId] ?? 100) === 0);
+
+            return (
+              <button
+                key={member.userId}
+                type="button"
+                data-zephord-context="voice-participant"
+                title={
+                  member.isLocal
+                    ? "Chuột trái xem hồ sơ · Chuột phải tùy chọn thoại"
+                    : "Chuột phải để chỉnh âm lượng & tùy chọn"
+                }
+                onClick={(e) =>
+                  onOpenProfilePopout(
+                    member.userId,
+                    e.currentTarget.getBoundingClientRect(),
+                  )
+                }
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onOpenVoiceContextMenu({
+                    userId: member.userId,
+                    displayName: member.name,
+                    avatarUrl: member.avatarUrl,
+                    isLocal: member.isLocal,
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[#35373c]/60"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2">
                   <Avatar
                     name={member.name}
                     avatarUrl={member.avatarUrl}
@@ -441,12 +444,17 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
                     {member.name}
                     {member.isLocal ? " (Bạn)" : ""}
                   </span>
-                </button>
+                </div>
 
                 <div className="flex shrink-0 items-center gap-1">
                   {member.isScreenSharing && (
                     <span className="rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-1.5 py-0.5 text-[9px] font-bold leading-none text-white">
                       TRỰC TIẾP
+                    </span>
+                  )}
+                  {isLocallyMuted && (
+                    <span title="Bạn đang tắt tiếng người này">
+                      <VolumeX className="h-3.5 w-3.5 text-pink-300" />
                     </span>
                   )}
                   {(member.isMuted || member.isDeafened) && (
@@ -456,35 +464,9 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
                     <HeadphoneOff className="h-3.5 w-3.5 text-rose-400" />
                   )}
                 </div>
-              </div>
-
-              {isConnectedHere && !member.isLocal && member.inLiveKitRoom && (
-                <div className="mt-1 flex items-center gap-2 pl-8">
-                  <ZephordSlider
-                    size="sm"
-                    min={0}
-                    max={200}
-                    value={member.volume}
-                    onChange={(val) =>
-                      onSetParticipantVolume(member.userId, val)
-                    }
-                    title={`Âm lượng: ${member.volume}% (tối đa 200%)`}
-                    ariaLabel={`Âm lượng của ${member.name}`}
-                    className="min-w-0 flex-1"
-                  />
-                  <span
-                    className={`w-8 text-right text-[10px] ${
-                      member.volume > 100
-                        ? "font-semibold text-amber-300"
-                        : "text-[#949ba4]"
-                    }`}
-                  >
-                    {member.volume}%
-                  </span>
-                </div>
-              )}
-            </div>
-          ))}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
@@ -524,35 +506,17 @@ export function ChannelSidebar({
   const voicePresenceByChannel = useChatStore((s) => s.voicePresenceByChannel);
   const selectChannel = useChatStore((s) => s.selectChannel);
   const toggleChannelMute = useChatStore((s) => s.toggleChannelMute);
-  const openMemberMenu = useChatStore((s) => s.openMemberMenu);
+  const openProfilePopout = useChatStore((s) => s.openProfilePopout);
+  const openVoiceContextMenu = useChatStore((s) => s.openVoiceContextMenu);
 
   const voiceChannelId = useVoiceStore((s) => s.activeChannelId);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
   const voiceParticipants = useVoiceStore((s) => s.participants);
   const voiceVideoCount = useVoiceStore((s) => s.videoTracks.length);
   const joinVoiceChannel = useVoiceStore((s) => s.joinVoiceChannel);
-  const setParticipantVolume = useVoiceStore((s) => s.setParticipantVolume);
   const setShowVoiceStage = useVoiceStore((s) => s.setShowVoiceStage);
   const userVolumes = useSettingsStore((s) => s.userVolumes);
-
-  const [voiceContextMenu, setVoiceContextMenu] = useState<{
-    userId: string;
-    name: string;
-    isLocal: boolean;
-    x: number;
-    y: number;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!voiceContextMenu) return;
-    const close = () => setVoiceContextMenu(null);
-    window.addEventListener("click", close);
-    window.addEventListener("keydown", close);
-    return () => {
-      window.removeEventListener("click", close);
-      window.removeEventListener("keydown", close);
-    };
-  }, [voiceContextMenu]);
+  const localMutedUsers = useSettingsStore((s) => s.localMutedUsers);
 
   const activeServer = useMemo(
     () => servers.find((s) => s.id === activeServerId) ?? null,
@@ -846,13 +810,14 @@ export function ChannelSidebar({
                         isConnectedHere ? livekitByIdentity : EMPTY_LK_MAP
                       }
                       serverMemberMap={serverMemberMap}
+                      localMutedUsers={localMutedUsers}
+                      userVolumes={userVolumes}
                       onJoinVoice={handleJoinVoice}
                       onOpenVoiceStage={handleOpenVoiceStage}
                       onOpenChannelChat={handleOpenChannelChat}
                       onOpenChannelPermissions={onOpenChannelPermissions}
-                      onOpenMemberMenu={openMemberMenu}
-                      onSetParticipantVolume={setParticipantVolume}
-                      onOpenVoiceContextMenu={setVoiceContextMenu}
+                      onOpenProfilePopout={openProfilePopout}
+                      onOpenVoiceContextMenu={openVoiceContextMenu}
                     />
                   );
                 })}
@@ -863,71 +828,6 @@ export function ChannelSidebar({
       </div>
 
       <UserPanel />
-
-      {voiceContextMenu && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            left: Math.min(voiceContextMenu.x, window.innerWidth - 230),
-            top: Math.min(voiceContextMenu.y, window.innerHeight - 170),
-          }}
-          className="fixed z-50 w-56 rounded-lg border border-[#1e1f22] bg-[#1e1f22] p-3 shadow-2xl"
-        >
-          <div className="mb-2 truncate text-xs font-bold text-white">
-            {voiceContextMenu.name}
-          </div>
-
-          {!voiceContextMenu.isLocal && (
-            <div className="mb-3 space-y-1.5 border-b border-[#2b2d31] pb-2.5">
-              <div className="flex items-center justify-between text-[11px] text-[#b5bac1]">
-                <span>Âm lượng</span>
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={
-                      (userVolumes[voiceContextMenu.userId] ?? 100) > 100
-                        ? "font-semibold text-amber-300"
-                        : "text-white"
-                    }
-                  >
-                    {userVolumes[voiceContextMenu.userId] ?? 100}%
-                  </span>
-                  <button
-                    type="button"
-                    title="Đặt lại 100%"
-                    onClick={() =>
-                      setParticipantVolume(voiceContextMenu.userId, 100)
-                    }
-                    className="rounded p-0.5 text-[#949ba4] hover:text-white"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-              <ZephordSlider
-                min={0}
-                max={200}
-                value={userVolumes[voiceContextMenu.userId] ?? 100}
-                onChange={(val) =>
-                  setParticipantVolume(voiceContextMenu.userId, val)
-                }
-                ariaLabel="Âm lượng thành viên"
-              />
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              const uid = voiceContextMenu.userId;
-              setVoiceContextMenu(null);
-              openMemberMenu(uid);
-            }}
-            className="w-full rounded bg-[#2b2d31] px-2.5 py-1.5 text-left text-xs font-medium text-[#dbdee1] hover:bg-[#5865f2] hover:text-white"
-          >
-            Hồ sơ & Kiểm duyệt
-          </button>
-        </div>
-      )}
     </aside>
   );
 }

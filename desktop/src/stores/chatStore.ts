@@ -28,7 +28,9 @@ import type {
   ServerWsEvent,
   VoicePresenceState,
 } from "../types/api";
+import { useDmCallStore } from "./useDmCallStore";
 import { useSettingsStore } from "./settingsStore";
+import { useSocialStore } from "./useSocialStore";
 import { useVoiceStore } from "./voiceStore";
 
 export interface TypingUser {
@@ -44,6 +46,15 @@ export interface ProfilePopoutAnchor {
   bottom: number;
   width: number;
   height: number;
+}
+
+export interface VoiceContextMenuState {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  isLocal: boolean;
+  x: number;
+  y: number;
 }
 
 export interface ChatSessionUser {
@@ -73,6 +84,7 @@ interface ChatState {
     userId: string;
     anchorRect: ProfilePopoutAnchor;
   } | null;
+  voiceContextMenu: VoiceContextMenuState | null;
   moderationNotice: string | null;
   pendingVoiceModeration: {
     server_id: string;
@@ -107,6 +119,8 @@ interface ChatState {
   closeMemberMenu: () => void;
   openProfilePopout: (userId: string, anchorRect: ProfilePopoutAnchor) => void;
   closeProfilePopout: () => void;
+  openVoiceContextMenu: (menu: VoiceContextMenuState) => void;
+  closeVoiceContextMenu: () => void;
   clearModerationNotice: () => void;
   consumePendingVoiceModeration: () => void;
 
@@ -396,6 +410,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   activeSoundToast: null,
   inspectedMemberUserId: null,
   profilePopout: null,
+  voiceContextMenu: null,
   moderationNotice: null,
   pendingVoiceModeration: null,
   activeServerId: null,
@@ -467,6 +482,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       activeSoundToast: null,
       inspectedMemberUserId: null,
       profilePopout: null,
+      voiceContextMenu: null,
       moderationNotice: null,
       pendingVoiceModeration: null,
       activeServerId: null,
@@ -505,6 +521,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       },
     }),
   closeProfilePopout: () => set({ profilePopout: null }),
+  openVoiceContextMenu: (menu) => set({ voiceContextMenu: menu }),
+  closeVoiceContextMenu: () => set({ voiceContextMenu: null }),
   clearModerationNotice: () => set({ moderationNotice: null }),
   consumePendingVoiceModeration: () => set({ pendingVoiceModeration: null }),
   pruneInactiveChannelCaches: () =>
@@ -2851,6 +2869,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
         break;
       }
+
+      case "user_presence_updated": {
+        set((state) => {
+          let membersChanged = false;
+          const nextMembersByServer: Record<string, ServerMember[]> = {};
+          for (const [sid, list] of Object.entries(state.membersByServer)) {
+            let listChanged = false;
+            const mapped = list.map((m) => {
+              if (m.user_id !== event.user_id) return m;
+              listChanged = true;
+              return { ...m, status: event.status };
+            });
+            if (listChanged) membersChanged = true;
+            nextMembersByServer[sid] = listChanged ? mapped : list;
+          }
+          return membersChanged
+            ? { membersByServer: nextMembersByServer }
+            : state;
+        });
+        break;
+      }
     }
+
+    useSocialStore
+      .getState()
+      .handleWsEvent(event, get().currentUser?.id ?? null, get().currentToken);
+    useDmCallStore
+      .getState()
+      .handleWsEvent(event, get().currentUser?.id ?? null, get().currentToken);
   },
 }));

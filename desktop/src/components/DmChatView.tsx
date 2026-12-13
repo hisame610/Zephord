@@ -1,0 +1,1480 @@
+import {
+  Ban,
+  Check,
+  CornerUpLeft,
+  FileText,
+  Film,
+  ImagePlus,
+  Loader2,
+  MonitorPlay,
+  Music,
+  PanelRight,
+  Pencil,
+  Phone,
+  Plus,
+  Reply,
+  Send,
+  ShieldOff,
+  Smile,
+  SmilePlus,
+  Trash2,
+  UserMinus,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import { api } from "../lib/api";
+import { formatVietnameseError } from "../lib/errorMessages";
+import { useAuthStore } from "../stores/authStore";
+import { useChatStore } from "../stores/chatStore";
+import { useDmCallStore } from "../stores/useDmCallStore";
+import { useSocialStore } from "../stores/useSocialStore";
+import { useVoiceStore } from "../stores/voiceStore";
+import type { Attachment, DmChannel, DmMessage } from "../types/api";
+import { Avatar } from "./Avatar";
+import { DmCallStage } from "./DmCallStage";
+import { EmojiPicker, QUICK_EMOJIS } from "./EmojiPicker";
+import { MessageAttachments, formatFileSize } from "./MessageAttachments";
+import { MessageContent } from "./MessageContent";
+import { UserProfileCard } from "./UserProfileCard";
+import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
+
+const EMPTY_DM_MESSAGES: DmMessage[] = [];
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+const MAX_FILES_PER_MESSAGE = 10;
+
+interface PendingUploadItem {
+  localId: string;
+  file: File;
+  previewUrl: string | null;
+}
+
+function formatTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+interface DmMessageItemProps {
+  message: DmMessage;
+  dmChannelId: string;
+  token: string | null;
+  currentUserId: string | null;
+  currentUsername: string | null;
+  senderDisplayName: string;
+  senderAvatarUrl: string | null;
+  isHighlighted: boolean;
+  isGroupedWithPrev: boolean;
+  isGroupedWithNext: boolean;
+  isBlocked: boolean;
+  onReply: (msg: DmMessage) => void;
+  onJumpToMessage: (messageId: string) => void;
+  onOpenProfile: (userId: string, rect: DOMRect) => void;
+  registerRef: (id: string, el: HTMLDivElement | null) => void;
+}
+
+const DmMessageItem = memo(function DmMessageItem({
+  message: msg,
+  dmChannelId,
+  token,
+  currentUserId,
+  currentUsername,
+  senderDisplayName,
+  senderAvatarUrl,
+  isHighlighted,
+  isGroupedWithPrev,
+  isGroupedWithNext,
+  isBlocked,
+  onReply,
+  onJumpToMessage,
+  onOpenProfile,
+  registerRef,
+}: DmMessageItemProps) {
+  const editDmMessage = useSocialStore((s) => s.editDmMessage);
+  const deleteDmMessage = useSocialStore((s) => s.deleteDmMessage);
+  const toggleDmReaction = useSocialStore((s) => s.toggleDmReaction);
+
+  const [isEditing, setIsEditing] = useState(false);
+  const [editingText, setEditingText] = useState("");
+  const [pinToolbarInside, setPinToolbarInside] = useState(false);
+  const [emojiPickerAnchor, setEmojiPickerAnchor] = useState<{
+    rect: DOMRect;
+    element: HTMLElement;
+  } | null>(null);
+
+  const rowRef = useRef<HTMLDivElement | null>(null);
+
+  const setRowRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      rowRef.current = el;
+      registerRef(msg.id, el);
+    },
+    [msg.id, registerRef],
+  );
+
+  const handleRowMouseEnter = useCallback(() => {
+    const rowEl = rowRef.current;
+    if (!rowEl) return;
+    const scrollEl = rowEl.closest(
+      "[data-chat-scroll-container='true']",
+    ) as HTMLElement | null;
+    if (!scrollEl) {
+      setPinToolbarInside((prev) => (prev ? false : prev));
+      return;
+    }
+    const rowRect = rowEl.getBoundingClientRect();
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const shouldPinInside = rowRect.top - scrollRect.top < 40;
+    setPinToolbarInside((prev) =>
+      prev === shouldPinInside ? prev : shouldPinInside,
+    );
+  }, []);
+
+  const toggleEmojiPickerFromButton = useCallback(
+    (buttonEl: HTMLButtonElement) => {
+      const rect = buttonEl.getBoundingClientRect();
+      setEmojiPickerAnchor((prev) =>
+        prev && prev.element === buttonEl
+          ? null
+          : { rect, element: buttonEl },
+      );
+    },
+    [],
+  );
+
+  const isSelf = currentUserId === msg.sender_id;
+
+  const displayAttachments = useMemo<Attachment[]>(() => {
+    if (msg.attachments && msg.attachments.length > 0) {
+      return msg.attachments;
+    }
+    if (msg.attachment_url) {
+      return [
+        {
+          id: `${msg.id}-legacy`,
+          message_id: null,
+          uploader_id: msg.sender_id,
+          filename: msg.attachment_name || "tệp_đính_kèm",
+          content_type: msg.attachment_type || "application/octet-stream",
+          size_bytes: 0,
+          url: msg.attachment_url,
+          created_at: msg.created_at,
+        },
+      ];
+    }
+    return [];
+  }, [
+    msg.attachments,
+    msg.attachment_url,
+    msg.attachment_name,
+    msg.attachment_type,
+    msg.id,
+    msg.sender_id,
+    msg.created_at,
+  ]);
+
+  const hasText = msg.content.trim().length > 0;
+  const hasAttachments = displayAttachments.length > 0;
+  const timeText = formatTime(msg.created_at);
+
+  const bubbleRadiusClass = isSelf
+    ? `rounded-2xl ${isGroupedWithPrev ? "rounded-tr-md" : ""} ${
+        isGroupedWithNext ? "rounded-br-md" : ""
+      }`
+    : `rounded-2xl ${isGroupedWithPrev ? "rounded-tl-md" : ""} ${
+        isGroupedWithNext ? "rounded-bl-md" : ""
+      }`;
+
+  const submitEdit = async () => {
+    const trimmed = editingText.trim();
+    if (!trimmed || !token) return;
+    await editDmMessage(token, dmChannelId, msg.id, trimmed);
+    setIsEditing(false);
+    setEditingText("");
+  };
+
+  return (
+    <div
+      ref={setRowRef}
+      onMouseEnter={handleRowMouseEnter}
+      className={`zp-msg-row group relative flex flex-col overflow-visible px-2 transition-colors hover:z-20 focus-within:z-20 ${
+        emojiPickerAnchor ? "z-30" : ""
+      } ${isGroupedWithPrev ? "pt-0.5" : "pt-2.5"} ${
+        isGroupedWithNext ? "pb-0.5" : "pb-1"
+      } ${isHighlighted ? "rounded-xl bg-[#5865f2]/20" : ""}`}
+    >
+      <div
+        className={`flex items-start gap-2.5 ${
+          isSelf ? "justify-end" : "justify-start"
+        }`}
+      >
+        {!isSelf &&
+          (isGroupedWithPrev ? (
+            <div className="w-9 shrink-0" />
+          ) : (
+            <button
+              type="button"
+              onClick={(e) =>
+                onOpenProfile(
+                  msg.sender_id,
+                  e.currentTarget.getBoundingClientRect(),
+                )
+              }
+              className="mt-0.5 shrink-0 cursor-pointer rounded-full focus:outline-none"
+            >
+              <Avatar
+                name={senderDisplayName}
+                avatarUrl={senderAvatarUrl}
+                size="md"
+              />
+            </button>
+          ))}
+
+        <div
+          className={`relative flex max-w-[74%] flex-col overflow-visible ${
+            isSelf ? "items-end" : "items-start"
+          }`}
+        >
+          {/* Floating Hover Action Bar */}
+          {!isEditing && (
+            <div
+              className={`absolute z-30 w-max ${
+                emojiPickerAnchor
+                  ? "flex"
+                  : "hidden group-hover:flex group-focus-within:flex"
+              } ${
+                pinToolbarInside ? "top-1" : "-top-4 pb-1.5"
+              } ${isSelf ? "right-0" : "left-0"}`}
+            >
+              <div className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-xl border border-purple-500/30 bg-[#161122] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.68)]">
+                {!isBlocked &&
+                  QUICK_EMOJIS.slice(0, 3).map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      title={`Thả cảm xúc ${emoji}`}
+                      onClick={() => {
+                        if (token) {
+                          void toggleDmReaction(
+                            token,
+                            dmChannelId,
+                            msg.id,
+                            emoji,
+                          );
+                        }
+                      }}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm transition hover:bg-[#251c38]"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+
+                {!isBlocked && (
+                  <button
+                    type="button"
+                    title="Chọn biểu cảm khác"
+                    onClick={(e) => toggleEmojiPickerFromButton(e.currentTarget)}
+                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] ${
+                      emojiPickerAnchor
+                        ? "bg-[#2b1a44] text-[#e879f9]"
+                        : "text-[#c4b5fd] hover:text-white"
+                    }`}
+                  >
+                    <SmilePlus className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  title="Trả lời tin nhắn"
+                  onClick={() => onReply(msg)}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
+                >
+                  <Reply className="h-3.5 w-3.5" />
+                </button>
+
+                {isSelf && (
+                  <button
+                    type="button"
+                    title="Sửa tin nhắn"
+                    onClick={() => {
+                      setIsEditing(true);
+                      setEditingText(msg.content);
+                    }}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                {isSelf && (
+                  <button
+                    type="button"
+                    title="Xóa tin nhắn"
+                    onClick={() => {
+                      if (token) {
+                        void deleteDmMessage(token, dmChannelId, msg.id);
+                      }
+                    }}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!isGroupedWithPrev && (
+            <div
+              className={`mb-1 flex items-center gap-2 px-1 ${
+                isSelf ? "justify-end" : "justify-start"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={(e) =>
+                  onOpenProfile(
+                    msg.sender_id,
+                    e.currentTarget.getBoundingClientRect(),
+                  )
+                }
+                className="cursor-pointer text-xs font-semibold text-[#ede9fe] hover:underline"
+              >
+                {senderDisplayName}
+              </button>
+            </div>
+          )}
+
+          {msg.reply_to && (
+            <button
+              type="button"
+              onClick={() => onJumpToMessage(msg.reply_to!.id)}
+              className={`mb-1 flex max-w-full items-center gap-1.5 rounded-lg bg-[#251c38]/75 px-2.5 py-1 text-left text-[11px] text-[#c4b5fd] hover:bg-[#2e2246] hover:text-white ${
+                isSelf ? "self-end" : "self-start"
+              }`}
+            >
+              <CornerUpLeft className="h-3 w-3 shrink-0 text-[#949ba4]" />
+              <span className="shrink-0 font-semibold text-white">
+                @{msg.reply_to.sender_display_name}
+              </span>
+              <span className="truncate opacity-80">
+                {msg.reply_to.content || "[Tệp đính kèm]"}
+              </span>
+            </button>
+          )}
+
+          {isEditing ? (
+            <div className="flex w-full min-w-[260px] items-center gap-2 rounded-2xl border border-[#d946ef] bg-[#161122] px-3 py-2">
+              <input
+                type="text"
+                autoFocus
+                value={editingText}
+                onChange={(e) => setEditingText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void submitEdit();
+                  } else if (e.key === "Escape") {
+                    setIsEditing(false);
+                    setEditingText("");
+                  }
+                }}
+                className="flex-1 bg-transparent text-sm text-white outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void submitEdit()}
+                className="rounded-md bg-[#23a55a] p-1.5 text-white hover:opacity-90"
+                title="Lưu"
+              >
+                <Check className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditing(false);
+                  setEditingText("");
+                }}
+                className="rounded-md bg-[#2e2246] p-1.5 text-[#ede9fe] hover:text-white"
+                title="Hủy"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div
+              className={`max-w-full ${
+                hasText
+                  ? `${bubbleRadiusClass} px-3.5 py-2 ${
+                      isSelf
+                        ? "zp-self-bubble text-white"
+                        : "zp-other-bubble text-[#ede9fe]"
+                    }`
+                  : ""
+              }`}
+            >
+              {hasText && (
+                <MessageContent
+                  content={msg.content}
+                  currentUsername={currentUsername}
+                  isSelf={isSelf}
+                />
+              )}
+              {hasAttachments && (
+                <div className={hasText ? "mt-2" : ""}>
+                  <MessageAttachments attachments={displayAttachments} />
+                </div>
+              )}
+            </div>
+          )}
+
+          {msg.reactions && msg.reactions.length > 0 && (
+            <div
+              className={`mt-1 flex flex-wrap items-center gap-1 ${
+                isSelf ? "justify-end" : "justify-start"
+              }`}
+            >
+              {msg.reactions.map((reaction) => (
+                <button
+                  key={reaction.emoji}
+                  type="button"
+                  disabled={isBlocked}
+                  onClick={() => {
+                    if (!isBlocked && token) {
+                      void toggleDmReaction(
+                        token,
+                        dmChannelId,
+                        msg.id,
+                        reaction.emoji,
+                      );
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition ${
+                    reaction.me_reacted
+                      ? "border-[#d946ef] bg-[#d946ef]/25 text-white"
+                      : "border-[#1e1f22] bg-[#251c38] text-[#c4b5fd] hover:border-[#d946ef]/60 hover:text-white"
+                  }`}
+                >
+                  <span>{reaction.emoji}</span>
+                  <span className="text-[11px] font-medium">
+                    {reaction.count}
+                  </span>
+                </button>
+              ))}
+
+              {!isBlocked && (
+                <button
+                  type="button"
+                  title="Thêm cảm xúc"
+                  onClick={(e) => toggleEmojiPickerFromButton(e.currentTarget)}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[#1e1f22] bg-[#251c38] text-[#949ba4] hover:border-[#d946ef]/60 hover:text-white"
+                >
+                  <SmilePlus className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {(!isGroupedWithNext || msg.edited_at) && (
+            <div
+              className={`mt-0.5 flex items-center gap-1.5 px-1 text-[10px] text-[#949ba4] ${
+                isSelf ? "justify-end" : "justify-start"
+              }`}
+            >
+              <span>{timeText}</span>
+              {msg.edited_at && <span>(đã sửa)</span>}
+            </div>
+          )}
+
+          {emojiPickerAnchor && (
+            <EmojiPicker
+              anchorRect={emojiPickerAnchor.rect}
+              anchorElement={emojiPickerAnchor.element}
+              align={isSelf ? "right" : "left"}
+              position="bottom"
+              onSelect={(emoji) => {
+                if (token) {
+                  void toggleDmReaction(token, dmChannelId, msg.id, emoji);
+                }
+              }}
+              onClose={() => setEmojiPickerAnchor(null)}
+            />
+          )}
+        </div>
+
+        {isSelf &&
+          (isGroupedWithPrev ? (
+            <div className="w-9 shrink-0" />
+          ) : (
+            <button
+              type="button"
+              onClick={(e) =>
+                onOpenProfile(
+                  msg.sender_id,
+                  e.currentTarget.getBoundingClientRect(),
+                )
+              }
+              className="mt-0.5 shrink-0 cursor-pointer rounded-full focus:outline-none"
+            >
+              <Avatar
+                name={senderDisplayName}
+                avatarUrl={senderAvatarUrl}
+                size="md"
+              />
+            </button>
+          ))}
+      </div>
+    </div>
+  );
+});
+
+export function DmChatView() {
+  const token = useAuthStore((s) => s.token);
+  const currentUser = useAuthStore((s) => s.user);
+  const openProfilePopout = useChatStore((s) => s.openProfilePopout);
+
+  const dmChannels = useSocialStore((s) => s.dmChannels);
+  const activeDmChannelId = useSocialStore((s) => s.activeDmChannelId);
+  const dmMessagesByChannel = useSocialStore((s) => s.dmMessagesByChannel);
+  const dmHasMoreByChannel = useSocialStore((s) => s.dmHasMoreByChannel);
+  const loadingDmMessagesChannelId = useSocialStore(
+    (s) => s.loadingDmMessagesChannelId,
+  );
+  const dmTypingByChannel = useSocialStore((s) => s.dmTypingByChannel);
+  const friends = useSocialStore((s) => s.friends);
+  const incomingRequests = useSocialStore((s) => s.incomingRequests);
+  const outgoingRequests = useSocialStore((s) => s.outgoingRequests);
+  const setActiveHomeMode = useSocialStore((s) => s.setActiveHomeMode);
+  const loadOlderDmMessages = useSocialStore((s) => s.loadOlderDmMessages);
+  const sendDmMessage = useSocialStore((s) => s.sendDmMessage);
+  const sendDmTyping = useSocialStore((s) => s.sendDmTyping);
+  const startQuickDmCall = useSocialStore((s) => s.startQuickDmCall);
+  const sendFriendRequest = useSocialStore((s) => s.sendFriendRequest);
+  const acceptFriendRequest = useSocialStore((s) => s.acceptFriendRequest);
+  const removeFriend = useSocialStore((s) => s.removeFriend);
+  const blockUser = useSocialStore((s) => s.blockUser);
+  const unblockUser = useSocialStore((s) => s.unblockUser);
+
+  const dmCallStatus = useDmCallStore((s) => s.status);
+  const dmCallChannelId = useDmCallStore((s) => s.dmChannelId);
+  const dmCallStageCollapsed = useDmCallStore((s) => s.stageCollapsed);
+  const dmCallStageSplit = useDmCallStore((s) => s.stageSplit);
+  const hasVoiceVideoTracks = useVoiceStore((s) => s.videoTracks.length > 0);
+
+  const activeChannel: DmChannel | null = useMemo(
+    () => dmChannels.find((c) => c.id === activeDmChannelId) ?? null,
+    [dmChannels, activeDmChannelId],
+  );
+
+  const messages = activeDmChannelId
+    ? (dmMessagesByChannel[activeDmChannelId] ?? EMPTY_DM_MESSAGES)
+    : EMPTY_DM_MESSAGES;
+  const hasMore = activeDmChannelId
+    ? Boolean(dmHasMoreByChannel[activeDmChannelId])
+    : false;
+  const isLoadingMessages =
+    activeDmChannelId !== null &&
+    loadingDmMessagesChannelId === activeDmChannelId;
+  const typingUser = activeDmChannelId
+    ? (dmTypingByChannel[activeDmChannelId] ?? null)
+    : null;
+
+  const [showProfilePane, setShowProfilePane] = useState(true);
+  const [draft, setDraft] = useState("");
+  const [replyTo, setReplyTo] = useState<DmMessage | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<PendingUploadItem[]>([]);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [showComposerEmoji, setShowComposerEmoji] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    kind: "unfriend" | "block";
+    userId: string;
+    name: string;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [socialBusy, setSocialBusy] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastTypingAtRef = useRef(0);
+  const dragCounterRef = useRef(0);
+
+  const pendingFilesRef = useRef(pendingFiles);
+  pendingFilesRef.current = pendingFiles;
+
+  useEffect(() => {
+    setReplyTo(null);
+    setComposerError(null);
+    setShowComposerEmoji(false);
+  }, [activeDmChannelId]);
+
+  useEffect(() => {
+    return () => {
+      for (const item of pendingFilesRef.current) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
+
+  const prevMsgCountRef = useRef(0);
+  const prevChannelRef = useRef<string | null>(null);
+  useEffect(() => {
+    const channelChanged = prevChannelRef.current !== activeDmChannelId;
+    const grew = messages.length > prevMsgCountRef.current;
+    prevChannelRef.current = activeDmChannelId;
+    prevMsgCountRef.current = messages.length;
+    if (channelChanged || grew) {
+      messagesEndRef.current?.scrollIntoView({
+        behavior: channelChanged ? "auto" : "smooth",
+      });
+    }
+  }, [activeDmChannelId, messages.length]);
+
+  const registerRef = useCallback((id: string, el: HTMLDivElement | null) => {
+    if (el) {
+      messageRefs.current[id] = el;
+    } else {
+      delete messageRefs.current[id];
+    }
+  }, []);
+
+  const scrollToMessage = useCallback((messageId: string) => {
+    const el = messageRefs.current[messageId];
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedMsgId(messageId);
+    window.setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
+    }, 1800);
+  }, []);
+
+  const addFiles = useCallback((fileList: FileList | File[]) => {
+    const incoming = Array.from(fileList);
+    if (incoming.length === 0) return;
+
+    setPendingFiles((prev) => {
+      const next = [...prev];
+      for (const file of incoming) {
+        if (next.length >= MAX_FILES_PER_MESSAGE) {
+          setComposerError(
+            `Mỗi tin nhắn chỉ đính kèm tối đa ${MAX_FILES_PER_MESSAGE} tệp.`,
+          );
+          break;
+        }
+        if (file.size > MAX_UPLOAD_BYTES) {
+          setComposerError(
+            `Tệp "${file.name}" vượt quá giới hạn 15MB (${formatFileSize(file.size)}).`,
+          );
+          continue;
+        }
+        const previewUrl = file.type.startsWith("image/")
+          ? URL.createObjectURL(file)
+          : null;
+        next.push({
+          localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          previewUrl,
+        });
+      }
+      return next;
+    });
+  }, []);
+
+  const removePendingFile = (localId: string) => {
+    setPendingFiles((prev) => {
+      const target = prev.find((f) => f.localId === localId);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((f) => f.localId !== localId);
+    });
+  };
+
+  const handleSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!token || !activeChannel || uploadingFiles) return;
+    if (activeChannel.is_blocked_by_me || activeChannel.is_blocked_by_peer) {
+      return;
+    }
+
+    const trimmed = draft.trim();
+    if (!trimmed && pendingFiles.length === 0) return;
+
+    setComposerError(null);
+    setUploadingFiles(true);
+    try {
+      const attachmentIds: string[] = [];
+      for (const item of pendingFiles) {
+        const uploaded = await api.uploadFile(token, item.file);
+        attachmentIds.push(uploaded.id);
+      }
+
+      await sendDmMessage(token, activeChannel.id, {
+        content: trimmed,
+        reply_to_id: replyTo?.id ?? null,
+        attachment_ids: attachmentIds.length > 0 ? attachmentIds : undefined,
+      });
+
+      setDraft("");
+      setReplyTo(null);
+      for (const item of pendingFiles) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+      setPendingFiles([]);
+      textareaRef.current?.focus();
+    } catch (err) {
+      setComposerError(
+        formatVietnameseError(err, "Không thể gửi tin nhắn riêng."),
+      );
+    } finally {
+      setUploadingFiles(false);
+    }
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void handleSubmit();
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      addFiles(files);
+    }
+  };
+
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    dragCounterRef.current += 1;
+    setIsDraggingFiles(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    dragCounterRef.current = 0;
+    setIsDraggingFiles(false);
+    addFiles(e.dataTransfer.files);
+  };
+
+  if (!activeChannel) {
+    return (
+      <main className="flex flex-1 flex-col items-center justify-center gap-3 bg-[#313338] p-6 text-center">
+        <Users className="h-10 w-10 text-[#9a8ec2]" />
+        <div className="text-sm font-bold text-white">
+          Chưa chọn cuộc trò chuyện riêng tư nào
+        </div>
+        <button
+          type="button"
+          onClick={() => setActiveHomeMode("friends")}
+          className="btn-accent-gradient rounded-xl px-4 py-2 text-xs font-bold text-white"
+        >
+          Về danh sách Bạn bè
+        </button>
+      </main>
+    );
+  }
+
+  const peer = activeChannel.peer;
+  const peerName = (peer.display_name || "").trim() || peer.username;
+  const myName =
+    (currentUser?.display_name || "").trim() ||
+    currentUser?.username ||
+    "Bạn";
+  const isBlocked =
+    activeChannel.is_blocked_by_me || activeChannel.is_blocked_by_peer;
+  const isInThisDmCall =
+    dmCallChannelId === activeChannel.id &&
+    (dmCallStatus === "outgoing_ringing" || dmCallStatus === "active");
+  const isSplitStage =
+    isInThisDmCall &&
+    dmCallStatus === "active" &&
+    !dmCallStageCollapsed &&
+    dmCallStageSplit &&
+    hasVoiceVideoTracks;
+
+  const friendRecord = friends.find((f) => f.peer.id === peer.id) ?? null;
+  const incomingReq =
+    incomingRequests.find((r) => r.peer.id === peer.id) ?? null;
+  const outgoingReq =
+    outgoingRequests.find((r) => r.peer.id === peer.id) ?? null;
+
+  const insertEmojiIntoDraft = (emoji: string) => {
+    const el = textareaRef.current;
+    if (!el) {
+      setDraft((prev) => `${prev}${emoji}`);
+      return;
+    }
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? draft.length;
+    const next = `${draft.slice(0, start)}${emoji}${draft.slice(end)}`;
+    setDraft(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + emoji.length;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  return (
+    <main className="flex min-w-0 flex-1 flex-col bg-[#313338]">
+      {/* DM Header */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[#1e1f22] px-4">
+        <button
+          type="button"
+          onClick={(e) =>
+            openProfilePopout(peer.id, e.currentTarget.getBoundingClientRect())
+          }
+          className="flex min-w-0 items-center gap-2.5 text-left"
+        >
+          <Avatar
+            name={peerName}
+            avatarUrl={peer.avatar_url}
+            size="sm"
+            status={peer.status}
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-sm font-bold text-white">
+                {peerName}
+              </span>
+              <span className="hidden truncate text-xs text-[#9a8ec2] sm:inline">
+                @{peer.username}
+              </span>
+            </div>
+          </div>
+        </button>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={isBlocked}
+            title={
+              isBlocked
+                ? "Không thể gọi khi đang có trạng thái chặn"
+                : isInThisDmCall
+                  ? "Đang trong cuộc gọi 1-1"
+                  : "Gọi thoại 1-1"
+            }
+            onClick={() => {
+              if (!token) return;
+              if (isInThisDmCall) {
+                if (dmCallStageCollapsed) {
+                  useDmCallStore.setState({ stageCollapsed: false });
+                }
+                return;
+              }
+              void startQuickDmCall(token, peer.id);
+            }}
+            className={`flex h-8 w-8 items-center justify-center rounded-lg transition disabled:cursor-not-allowed disabled:opacity-45 ${
+              isInThisDmCall
+                ? "bg-[#23a55a] text-white"
+                : "bg-[#251c38] text-[#c4b5fd] hover:bg-[#23a55a] hover:text-white"
+            }`}
+          >
+            <Phone className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            disabled={isBlocked}
+            title={
+              isBlocked
+                ? "Không thể chia sẻ màn hình khi đang có trạng thái chặn"
+                : isInThisDmCall
+                  ? "Chia sẻ màn hình trong cuộc gọi"
+                  : "Gọi & Chia sẻ màn hình"
+            }
+            onClick={() => {
+              if (!token) return;
+              if (isInThisDmCall && dmCallStageCollapsed) {
+                useDmCallStore.setState({ stageCollapsed: false });
+              }
+              void startQuickDmCall(token, peer.id, {
+                withScreenShare: true,
+              });
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#251c38] text-[#c4b5fd] transition hover:bg-[#b545f0] hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <MonitorPlay className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            title={
+              showProfilePane
+                ? "Ẩn cột hồ sơ bạn bè"
+                : "Hiện cột hồ sơ bạn bè"
+            }
+            onClick={() => setShowProfilePane((prev) => !prev)}
+            className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
+              showProfilePane
+                ? "bg-[#b545f0] text-white"
+                : "bg-[#251c38] text-[#c4b5fd] hover:bg-[#2e2246] hover:text-white"
+            }`}
+          >
+            <PanelRight className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Body Split: Call Stage + Chat + Right Profile Card */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div
+          className={`flex min-h-0 min-w-0 flex-1 ${
+            isSplitStage ? "flex-col lg:flex-row" : "flex-col"
+          }`}
+        >
+          {isInThisDmCall && (
+            <div
+              className={
+                isSplitStage
+                  ? "flex min-h-0 flex-col lg:w-[58%] lg:border-r lg:border-purple-500/20"
+                  : "shrink-0"
+              }
+            >
+              <DmCallStage
+                dmChannel={activeChannel}
+                layoutMode={isSplitStage ? "side" : "full"}
+              />
+            </div>
+          )}
+
+          <div
+            onDragEnter={handleDragEnter}
+            onDragLeave={handleDragLeave}
+            onDragOver={handleDragOver}
+            onDrop={handleDrop}
+            className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+          >
+          {isDraggingFiles && !isBlocked && (
+            <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#d946ef] bg-[#160f26]/90 text-center">
+              <ImagePlus className="h-9 w-9 text-[#e879f9]" />
+              <div className="text-sm font-bold text-white">
+                Thả ảnh hoặc tệp để gửi cho {peerName}
+              </div>
+              <div className="text-xs text-[#c4b5fd]">
+                Tối đa 15MB/tệp · Tối đa 10 tệp cùng lúc
+              </div>
+            </div>
+          )}
+
+          {/* Messages Scroll Container */}
+          <div
+            data-chat-scroll-container="true"
+            className="flex-1 overflow-y-auto px-4 py-4"
+          >
+            {hasMore && (
+              <div className="mb-4 flex justify-center">
+                <button
+                  type="button"
+                  disabled={isLoadingMessages}
+                  onClick={() => {
+                    if (token) void loadOlderDmMessages(token, activeChannel.id);
+                  }}
+                  className="rounded-lg bg-[#251c38] px-3 py-1.5 text-xs font-medium text-[#c4b5fd] transition hover:bg-[#2e2246] hover:text-white disabled:opacity-50"
+                >
+                  {isLoadingMessages ? "Đang tải..." : "Tải tin nhắn cũ hơn"}
+                </button>
+              </div>
+            )}
+
+            {isLoadingMessages && messages.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-[#9a8ec2]">
+                <Loader2 className="h-6 w-6 animate-spin" />
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 py-12 text-center">
+                <Avatar
+                  name={peerName}
+                  avatarUrl={peer.avatar_url}
+                  size="lg"
+                  status={peer.status}
+                />
+                <div className="text-base font-extrabold text-white">
+                  {peerName}
+                </div>
+                <p className="max-w-sm text-xs text-[#9a8ec2]">
+                  Đây là khởi đầu cuộc trò chuyện riêng tư giữa bạn và{" "}
+                  <strong className="text-[#ede9fe]">@{peer.username}</strong>.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {messages.map((msg, idx) => {
+                  const prev = idx > 0 ? messages[idx - 1] : null;
+                  const next =
+                    idx + 1 < messages.length ? messages[idx + 1] : null;
+                  const msgTime = Date.parse(msg.created_at);
+                  const prevTime = prev ? Date.parse(prev.created_at) : NaN;
+                  const nextTime = next ? Date.parse(next.created_at) : NaN;
+
+                  const isGroupedWithPrev = Boolean(
+                    prev &&
+                      prev.sender_id === msg.sender_id &&
+                      !msg.reply_to &&
+                      Number.isFinite(msgTime) &&
+                      Number.isFinite(prevTime) &&
+                      msgTime - prevTime < 3 * 60 * 1000,
+                  );
+
+                  const isGroupedWithNext = Boolean(
+                    next &&
+                      next.sender_id === msg.sender_id &&
+                      !next.reply_to &&
+                      Number.isFinite(msgTime) &&
+                      Number.isFinite(nextTime) &&
+                      nextTime - msgTime < 3 * 60 * 1000,
+                  );
+
+                  const isSelfMsg = msg.sender_id === currentUser?.id;
+
+                  return (
+                    <DmMessageItem
+                      key={msg.id}
+                      message={msg}
+                      dmChannelId={activeChannel.id}
+                      token={token}
+                      currentUserId={currentUser?.id ?? null}
+                      currentUsername={currentUser?.username ?? null}
+                      senderDisplayName={isSelfMsg ? myName : peerName}
+                      senderAvatarUrl={
+                        isSelfMsg
+                          ? (currentUser?.avatar_url ?? null)
+                          : peer.avatar_url
+                      }
+                      isHighlighted={highlightedMsgId === msg.id}
+                      isGroupedWithPrev={isGroupedWithPrev}
+                      isGroupedWithNext={isGroupedWithNext}
+                      isBlocked={isBlocked}
+                      onReply={(targetMsg) => {
+                        setReplyTo(targetMsg);
+                        textareaRef.current?.focus();
+                      }}
+                      onJumpToMessage={scrollToMessage}
+                      onOpenProfile={openProfilePopout}
+                      registerRef={registerRef}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
+
+          {/* Typing Indicator */}
+          {typingUser && (
+            <div className="px-5 pb-1 text-xs font-medium text-[#d8b4fe]">
+              {typingUser.display_name || typingUser.username} đang nhập tin nhắn...
+            </div>
+          )}
+
+          {/* Composer or Block Banner */}
+          {isBlocked ? (
+            <div className="border-t border-[#1e1f22] bg-[#161122] px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/25 bg-[#1c152b] px-4 py-2.5 text-xs">
+                <span className="flex items-center gap-2 text-rose-200">
+                  <Ban className="h-4 w-4 shrink-0 text-rose-400" />
+                  <span>
+                    {activeChannel.is_blocked_by_me
+                      ? "Bạn đã chặn người dùng này."
+                      : "Không thể gửi tin nhắn cho người dùng này."}
+                  </span>
+                </span>
+                {activeChannel.is_blocked_by_me && (
+                  <button
+                    type="button"
+                    disabled={socialBusy}
+                    onClick={async () => {
+                      if (!token) return;
+                      setSocialBusy(true);
+                      try {
+                        await unblockUser(token, peer.id);
+                      } finally {
+                        setSocialBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/30 bg-[#251c38] px-3 py-1.5 text-xs font-semibold text-white transition hover:border-[#d946ef]"
+                  >
+                    <ShieldOff className="h-3.5 w-3.5 text-[#e879f9]" />
+                    <span>Gỡ chặn</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="px-4 pb-4">
+              {composerError && (
+                <div className="mb-2 flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 py-1.5 text-xs text-rose-200">
+                  <span>{composerError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setComposerError(null)}
+                    className="text-rose-200 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {replyTo && (
+                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-purple-500/20 bg-[#161122] px-3 py-1.5 text-xs">
+                  <span className="min-w-0 truncate text-[#c4b5fd]">
+                    Đang trả lời{" "}
+                    <strong className="text-white">
+                      {replyTo.sender_id === currentUser?.id
+                        ? myName
+                        : peerName}
+                    </strong>
+                    : {replyTo.content || "[Tệp đính kèm]"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setReplyTo(null)}
+                    className="shrink-0 text-[#9a8ec2] hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {pendingFiles.length > 0 && (
+                <div className="mb-2 flex flex-wrap gap-2 rounded-xl border border-purple-500/20 bg-[#161122] p-2.5">
+                  {pendingFiles.map((item) => {
+                    const isAudio = item.file.type.startsWith("audio/");
+                    const isVideo = item.file.type.startsWith("video/");
+                    return (
+                      <div
+                        key={item.localId}
+                        className="relative flex w-36 items-center gap-2 rounded-lg border border-purple-500/25 bg-[#251c38] p-1.5"
+                      >
+                        {item.previewUrl ? (
+                          <img
+                            src={item.previewUrl}
+                            alt={item.file.name}
+                            className="h-10 w-10 shrink-0 rounded object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded bg-[#161122] text-[#e879f9]">
+                            {isVideo ? (
+                              <Film className="h-4 w-4" />
+                            ) : isAudio ? (
+                              <Music className="h-4 w-4" />
+                            ) : (
+                              <FileText className="h-4 w-4" />
+                            )}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1 pr-3">
+                          <div className="truncate text-[11px] font-medium text-white">
+                            {item.file.name}
+                          </div>
+                          <div className="text-[10px] text-[#9a8ec2]">
+                            {formatFileSize(item.file.size)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removePendingFile(item.localId)}
+                          className="absolute top-1 right-1 rounded-full bg-black/60 p-0.5 text-white hover:bg-rose-500"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <form
+                noValidate
+                onSubmit={(e) => void handleSubmit(e)}
+                className="flex items-end gap-2 rounded-2xl border border-purple-500/25 bg-[#251c38] px-3 py-2 focus-within:border-[#d946ef]"
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                    if (e.target.files) addFiles(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+
+                <button
+                  type="button"
+                  title="Đính kèm ảnh hoặc tệp"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[#c4b5fd] transition hover:bg-[#2e2246] hover:text-white"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={draft}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    if (token && Date.now() - lastTypingAtRef.current > 2500) {
+                      lastTypingAtRef.current = Date.now();
+                      void sendDmTyping(token, activeChannel.id).catch(
+                        () => {},
+                      );
+                    }
+                  }}
+                  onKeyDown={handleKeyDown}
+                  onPaste={handlePaste}
+                  placeholder={`Nhắn tin cho ${peerName}...`}
+                  className="max-h-32 flex-1 resize-none bg-transparent py-1.5 text-sm text-white placeholder-[#8e82b5] outline-none"
+                />
+
+                <div className="relative flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    title="Chèn biểu cảm"
+                    onClick={() => setShowComposerEmoji((prev) => !prev)}
+                    className="rounded-lg p-1.5 text-[#c4b5fd] transition hover:bg-[#2e2246] hover:text-white"
+                  >
+                    <Smile className="h-4 w-4" />
+                  </button>
+
+                  {showComposerEmoji && (
+                    <EmojiPicker
+                      align="right"
+                      position="top"
+                      onSelect={insertEmojiIntoDraft}
+                      onClose={() => setShowComposerEmoji(false)}
+                    />
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={
+                      uploadingFiles ||
+                      (!draft.trim() && pendingFiles.length === 0)
+                    }
+                    title="Gửi tin nhắn"
+                    className="btn-accent-gradient rounded-lg p-2 text-white transition disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {uploadingFiles ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+          </div>
+        </div>
+
+        {/* Right Friend Profile Sidebar */}
+        {showProfilePane && (
+          <aside className="hidden w-[344px] shrink-0 overflow-y-auto border-l border-[#1e1f22] bg-[#161122] p-3 lg:block">
+            <UserProfileCard
+              profile={peer}
+              className="w-full"
+              footer={
+                <div className="space-y-2">
+                  {activeChannel.is_blocked_by_me ? (
+                    <button
+                      type="button"
+                      disabled={socialBusy}
+                      onClick={async () => {
+                        if (!token) return;
+                        setSocialBusy(true);
+                        try {
+                          await unblockUser(token, peer.id);
+                        } finally {
+                          setSocialBusy(false);
+                        }
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-purple-500/25 bg-[#251c38] px-3 py-2 text-xs font-semibold text-white transition hover:border-[#d946ef]"
+                    >
+                      <ShieldOff className="h-3.5 w-3.5 text-[#e879f9]" />
+                      <span>Gỡ chặn</span>
+                    </button>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {friendRecord ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmState({
+                              kind: "unfriend",
+                              userId: peer.id,
+                              name: peerName,
+                            })
+                          }
+                          className="flex items-center justify-center gap-1.5 rounded-xl border border-purple-500/20 bg-[#251c38] px-2.5 py-2 text-xs font-semibold text-[#ede9fe] transition hover:bg-rose-500/20 hover:text-rose-200"
+                        >
+                          <UserMinus className="h-3.5 w-3.5" />
+                          <span>Hủy kết bạn</span>
+                        </button>
+                      ) : incomingReq ? (
+                        <button
+                          type="button"
+                          disabled={socialBusy}
+                          onClick={async () => {
+                            if (!token) return;
+                            setSocialBusy(true);
+                            try {
+                              await acceptFriendRequest(token, incomingReq.id);
+                            } finally {
+                              setSocialBusy(false);
+                            }
+                          }}
+                          className="flex items-center justify-center gap-1.5 rounded-xl bg-[#23a55a] px-2.5 py-2 text-xs font-bold text-white transition hover:brightness-110"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>Chấp nhận</span>
+                        </button>
+                      ) : outgoingReq ? (
+                        <button
+                          type="button"
+                          disabled={socialBusy}
+                          onClick={async () => {
+                            if (!token) return;
+                            setSocialBusy(true);
+                            try {
+                              await removeFriend(token, peer.id);
+                            } finally {
+                              setSocialBusy(false);
+                            }
+                          }}
+                          className="flex items-center justify-center gap-1.5 rounded-xl border border-purple-500/20 bg-[#251c38] px-2.5 py-2 text-xs font-medium text-[#b4a7d6] transition hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          <span>Đã gửi lời mời</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={socialBusy || activeChannel.is_blocked_by_peer}
+                          onClick={async () => {
+                            if (!token) return;
+                            setSocialBusy(true);
+                            try {
+                              await sendFriendRequest(token, {
+                                target_user_id: peer.id,
+                              });
+                            } finally {
+                              setSocialBusy(false);
+                            }
+                          }}
+                          className="btn-accent-gradient flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-bold text-white disabled:opacity-50"
+                        >
+                          <UserPlus className="h-3.5 w-3.5" />
+                          <span>Kết bạn</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmState({
+                            kind: "block",
+                            userId: peer.id,
+                            name: peerName,
+                          })
+                        }
+                        className="flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/25 bg-[#251c38] px-2.5 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-200"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        <span>Chặn</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              }
+            />
+          </aside>
+        )}
+      </div>
+
+      <ZephordConfirmModal
+        open={confirmState !== null}
+        variant="danger"
+        loading={confirmBusy}
+        title={
+          confirmState?.kind === "block"
+            ? `Chặn ${confirmState.name}?`
+            : `Hủy kết bạn với ${confirmState?.name ?? ""}?`
+        }
+        description={
+          confirmState?.kind === "block"
+            ? "Người này sẽ bị xóa khỏi danh sách bạn bè và không thể nhắn tin hoặc gọi thoại cho bạn nữa."
+            : "Hai bạn sẽ không còn là bạn bè của nhau nữa."
+        }
+        confirmLabel={
+          confirmState?.kind === "block" ? "Chặn người dùng" : "Hủy kết bạn"
+        }
+        onCancel={() => setConfirmState(null)}
+        onConfirm={async () => {
+          if (!token || !confirmState || confirmBusy) return;
+          setConfirmBusy(true);
+          try {
+            if (confirmState.kind === "unfriend") {
+              await removeFriend(token, confirmState.userId);
+            } else {
+              await blockUser(token, confirmState.userId);
+            }
+            setConfirmState(null);
+          } finally {
+            setConfirmBusy(false);
+          }
+        }}
+      />
+    </main>
+  );
+}

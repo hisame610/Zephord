@@ -103,7 +103,61 @@ pub async fn ws_handler(
     Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, claims.sub, claims.username)))
 }
 
+async fn broadcast_presence_update(state: &AppState, user_id: Uuid, online: bool) {
+    let status = if online {
+        match sqlx::query_scalar::<_, String>("SELECT status FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+        {
+            Ok(Some(st)) => st,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(user_id = %user_id, error = %err, "Failed to query user status for WS presence");
+                return;
+            }
+        }
+    } else {
+        "offline".to_string()
+    };
+
+    let recipient_ids = match sqlx::query_scalar::<_, Uuid>(
+        r#"
+        SELECT DISTINCT sm2.user_id
+        FROM server_members sm1
+        INNER JOIN server_members sm2 ON sm2.server_id = sm1.server_id
+        WHERE sm1.user_id = $1 AND sm2.user_id <> $1
+        UNION
+        SELECT CASE
+            WHEN user_low_id = $1 THEN user_high_id
+            ELSE user_low_id
+        END AS peer_id
+        FROM friendships
+        WHERE status = 'accepted'
+          AND (user_low_id = $1 OR user_high_id = $1)
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(user_id = %user_id, error = %err, "Failed to query presence recipients");
+            return;
+        }
+    };
+
+    if !recipient_ids.is_empty() {
+        state.ws_hub.broadcast_to_users(
+            &recipient_ids,
+            &ServerWsEvent::UserPresenceUpdated { user_id, status },
+        );
+    }
+}
+
 async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, username: String) {
+    let was_online = state.ws_hub.is_user_online(user_id);
     let (mut sender, mut receiver) = socket.split();
     let (conn_id, mut rx) = state.ws_hub.register(user_id);
 
@@ -142,6 +196,13 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
         Err(err) => {
             tracing::error!(user_id = %user_id, error = %err, "Failed to sync voice states on WS connect");
         }
+    }
+
+    if !was_online {
+        let state_clone = state.clone();
+        tokio::spawn(async move {
+            broadcast_presence_update(&state_clone, user_id, true).await;
+        });
     }
 
     while let Some(msg_result) = receiver.next().await {
@@ -196,6 +257,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
 
     state.ws_hub.unregister(user_id, conn_id);
     writer_task.abort();
+
+    if !state.ws_hub.is_user_online(user_id) {
+        broadcast_presence_update(&state, user_id, false).await;
+    }
 
     if let Some(prev_voice) = state
         .ws_hub

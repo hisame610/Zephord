@@ -1,5 +1,7 @@
 pub mod auth;
 pub mod channels;
+pub mod dms;
+pub mod friends;
 pub mod health;
 pub mod invites;
 pub mod moderation;
@@ -63,6 +65,59 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/users/me/username", patch(users::change_username))
         .route("/api/v1/users/me/delete", post(users::delete_account))
         .route("/api/v1/users/{user_id}/profile", get(users::get_user_profile))
+        .route(
+            "/api/v1/users/{user_id}/block",
+            post(friends::block_user).delete(friends::unblock_user),
+        )
+        .route("/api/v1/friends", get(friends::list_friends))
+        .route("/api/v1/friends/request", post(friends::send_friend_request))
+        .route(
+            "/api/v1/friends/{friendship_id}/accept",
+            post(friends::accept_friend_request),
+        )
+        .route(
+            "/api/v1/friends/{user_id}",
+            delete(friends::remove_friend_or_request),
+        )
+        .route(
+            "/api/v1/dms",
+            get(dms::list_dm_channels).post(dms::get_or_create_dm_channel),
+        )
+        .route(
+            "/api/v1/dms/{dm_channel_id}/messages",
+            get(dms::get_dm_messages).post(dms::send_dm_message),
+        )
+        .route(
+            "/api/v1/dms/{dm_channel_id}/messages/{message_id}",
+            patch(dms::edit_dm_message).delete(dms::delete_dm_message),
+        )
+        .route(
+            "/api/v1/dms/{dm_channel_id}/messages/{message_id}/reactions",
+            post(dms::toggle_dm_reaction),
+        )
+        .route("/api/v1/dms/{dm_channel_id}/read", post(dms::mark_dm_read))
+        .route("/api/v1/dms/{dm_channel_id}/typing", post(dms::send_dm_typing))
+        .route(
+            "/api/v1/dms/{dm_channel_id}/call/start",
+            post(dms::start_dm_call),
+        )
+        .route(
+            "/api/v1/dms/{dm_channel_id}/call/accept",
+            post(dms::accept_dm_call),
+        )
+        .route(
+            "/api/v1/dms/{dm_channel_id}/call/decline",
+            post(dms::decline_dm_call),
+        )
+        .route("/api/v1/dms/{dm_channel_id}/call/end", post(dms::end_dm_call))
+        .route(
+            "/api/v1/dms/{dm_channel_id}/call/state",
+            get(dms::get_dm_call_state),
+        )
+        .route(
+            "/api/v1/dms/{dm_channel_id}/call/token",
+            post(dms::create_dm_call_token),
+        )
         .route(
             "/api/v1/servers",
             post(servers::create_server).get(servers::list_servers),

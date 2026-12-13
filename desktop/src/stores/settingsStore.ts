@@ -43,6 +43,7 @@ export interface AppSettingsData {
   muteKey: string;
   deafenKey: string;
   userVolumes: Record<string, number>;
+  localMutedUsers: Record<string, boolean>;
   streamVolumes: Record<string, number>;
   soundboardVolume: number;
   soundboardMuted: boolean;
@@ -79,6 +80,7 @@ const DEFAULT_SETTINGS: AppSettingsData = {
   muteKey: "Ctrl+Shift+M",
   deafenKey: "Ctrl+Shift+D",
   userVolumes: {},
+  localMutedUsers: {},
   streamVolumes: {},
   soundboardVolume: 80,
   soundboardMuted: false,
@@ -252,6 +254,14 @@ function loadInitialSettings(): AppSettingsData {
                   ]),
                 )
               : base.userVolumes,
+          localMutedUsers:
+            parsed.localMutedUsers && typeof parsed.localMutedUsers === "object"
+              ? Object.fromEntries(
+                  Object.entries(parsed.localMutedUsers)
+                    .filter(([, v]) => Boolean(v))
+                    .map(([k]) => [k, true]),
+                )
+              : base.localMutedUsers,
           streamVolumes:
             parsed.streamVolumes && typeof parsed.streamVolumes === "object"
               ? Object.fromEntries(
@@ -330,6 +340,7 @@ function persistSettings(state: AppSettingsData): void {
       muteKey: state.muteKey,
       deafenKey: state.deafenKey,
       userVolumes: state.userVolumes,
+      localMutedUsers: state.localMutedUsers,
       streamVolumes: state.streamVolumes,
       soundboardVolume: state.soundboardVolume,
       soundboardMuted: state.soundboardMuted,
@@ -362,6 +373,7 @@ interface SettingsState extends AppSettingsData {
   updateSettings: (partial: Partial<AppSettingsData>) => void;
   bumpWallpaperVersion: () => void;
   setUserVolume: (userId: string, volume: number) => void;
+  setUserLocalMuted: (userId: string, muted: boolean) => void;
   setStreamVolume: (participantId: string, volume: number) => void;
   setSoundboardVolume: (volume: number) => void;
   toggleSoundboardMuted: () => void;
@@ -410,6 +422,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       muteKey: partial.muteKey ?? prev.muteKey,
       deafenKey: partial.deafenKey ?? prev.deafenKey,
       userVolumes: partial.userVolumes ?? prev.userVolumes,
+      localMutedUsers: partial.localMutedUsers ?? prev.localMutedUsers,
       streamVolumes: partial.streamVolumes ?? prev.streamVolumes,
       soundboardVolume:
         partial.soundboardVolume !== undefined
@@ -452,6 +465,22 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     };
     persistSettings(nextData);
     set({ userVolumes: nextVolumes });
+  },
+
+  setUserLocalMuted: (userId, muted) => {
+    const prev = get();
+    const nextMutedMap = { ...prev.localMutedUsers };
+    if (muted) {
+      nextMutedMap[userId] = true;
+    } else {
+      delete nextMutedMap[userId];
+    }
+    const nextData: AppSettingsData = {
+      ...prev,
+      localMutedUsers: nextMutedMap,
+    };
+    persistSettings(nextData);
+    set({ localMutedUsers: nextMutedMap });
   },
 
   setStreamVolume: (participantId, volume) => {

@@ -1,0 +1,862 @@
+import { create } from "zustand";
+import { api } from "../lib/api";
+import type {
+  BlockedUserItem,
+  DmChannel,
+  DmMessage,
+  FriendshipItem,
+  PublicUserProfile,
+  ServerWsEvent,
+  UserStatus,
+} from "../types/api";
+import { useDmCallStore } from "./useDmCallStore";
+
+export type HomeMode = "friends" | "dm";
+export type FriendsTab = "online" | "all" | "pending" | "blocked" | "add";
+
+export interface DmTypingIndicator {
+  user_id: string;
+  username: string;
+  display_name: string | null;
+}
+
+export interface DmCallNotice {
+  id: string;
+  message: string;
+  dmChannelId: string;
+}
+
+interface SocialState {
+  isHomeActive: boolean;
+  activeHomeMode: HomeMode;
+  activeFriendsTab: FriendsTab;
+
+  friends: FriendshipItem[];
+  incomingRequests: FriendshipItem[];
+  outgoingRequests: FriendshipItem[];
+  blockedUsers: BlockedUserItem[];
+  loadingFriends: boolean;
+
+  dmChannels: DmChannel[];
+  loadingDms: boolean;
+  activeDmChannelId: string | null;
+  dmMessagesByChannel: Record<string, DmMessage[]>;
+  dmHasMoreByChannel: Record<string, boolean>;
+  loadingDmMessagesChannelId: string | null;
+  dmTypingByChannel: Record<string, DmTypingIndicator | null>;
+  dmCallNotice: DmCallNotice | null;
+
+  enterHome: (mode?: HomeMode) => void;
+  exitHome: () => void;
+  setActiveHomeMode: (mode: HomeMode) => void;
+  setActiveFriendsTab: (tab: FriendsTab) => void;
+  clearDmCallNotice: () => void;
+
+  loadSocialData: (token: string) => Promise<void>;
+  refreshFriends: (token: string) => Promise<void>;
+  refreshDmChannels: (token: string) => Promise<void>;
+
+  sendFriendRequest: (
+    token: string,
+    payload: { username?: string; target_user_id?: string },
+  ) => Promise<FriendshipItem>;
+  acceptFriendRequest: (token: string, friendshipId: string) => Promise<void>;
+  removeFriend: (token: string, targetUserId: string) => Promise<void>;
+  blockUser: (token: string, targetUserId: string) => Promise<void>;
+  unblockUser: (token: string, targetUserId: string) => Promise<void>;
+
+  openDmWithUser: (token: string, targetUserId: string) => Promise<DmChannel>;
+  selectDmChannel: (token: string, dmChannelId: string) => Promise<void>;
+  loadDmMessages: (token: string, dmChannelId: string) => Promise<void>;
+  loadOlderDmMessages: (token: string, dmChannelId: string) => Promise<void>;
+  sendDmMessage: (
+    token: string,
+    dmChannelId: string,
+    payload: {
+      content: string;
+      reply_to_id?: string | null;
+      attachment_ids?: string[];
+    },
+  ) => Promise<DmMessage>;
+  editDmMessage: (
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+    content: string,
+  ) => Promise<void>;
+  deleteDmMessage: (
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+  ) => Promise<void>;
+  toggleDmReaction: (
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+    emoji: string,
+  ) => Promise<void>;
+  markDmRead: (token: string, dmChannelId: string) => Promise<void>;
+  sendDmTyping: (token: string, dmChannelId: string) => Promise<void>;
+  startQuickDmCall: (
+    token: string,
+    targetUserId: string,
+    options?: { withScreenShare?: boolean },
+  ) => Promise<void>;
+
+  handleWsEvent: (
+    event: ServerWsEvent,
+    currentUserId: string | null,
+    token: string | null,
+  ) => void;
+  reset: () => void;
+}
+
+const typingTimers = new Map<string, number>();
+
+function buildMessagePreview(msg: DmMessage): string {
+  const clean = msg.content.trim();
+  if (clean) return clean.slice(0, 120);
+  if (msg.attachment_name) return `[Tệp] ${msg.attachment_name}`;
+  if (msg.attachments && msg.attachments.length > 0) {
+    return `[Tệp] ${msg.attachments[0].filename}`;
+  }
+  return "[Tệp đính kèm]";
+}
+
+function patchProfile(
+  peer: PublicUserProfile,
+  event: Extract<ServerWsEvent, { type: "user_profile_updated" }>,
+): PublicUserProfile {
+  if (peer.id !== event.user_id) return peer;
+  return {
+    ...peer,
+    ...(event.username !== undefined ? { username: event.username } : {}),
+    display_name: event.display_name,
+    avatar_url: event.avatar_url,
+    ...(event.banner_url !== undefined ? { banner_url: event.banner_url } : {}),
+    ...(event.banner_color !== undefined
+      ? { banner_color: event.banner_color }
+      : {}),
+    ...(event.bio !== undefined ? { bio: event.bio } : {}),
+    ...(event.pronouns !== undefined ? { pronouns: event.pronouns } : {}),
+    status: (event.status as UserStatus) || peer.status,
+    ...(event.custom_status_text !== undefined
+      ? { custom_status_text: event.custom_status_text }
+      : {}),
+    ...(event.custom_status_emoji !== undefined
+      ? { custom_status_emoji: event.custom_status_emoji }
+      : {}),
+    ...(event.custom_status_expires_at !== undefined
+      ? { custom_status_expires_at: event.custom_status_expires_at }
+      : {}),
+    ...(event.profile_accent_color !== undefined
+      ? { profile_accent_color: event.profile_accent_color }
+      : {}),
+  };
+}
+
+function upsertDmMessageList(
+  existing: DmMessage[],
+  incoming: DmMessage,
+): DmMessage[] {
+  const idx = existing.findIndex((m) => m.id === incoming.id);
+  if (idx >= 0) {
+    const next = [...existing];
+    next[idx] = incoming;
+    return next;
+  }
+  return [...existing, incoming];
+}
+
+export const useSocialStore = create<SocialState>((set, get) => ({
+  isHomeActive: false,
+  activeHomeMode: "friends",
+  activeFriendsTab: "online",
+
+  friends: [],
+  incomingRequests: [],
+  outgoingRequests: [],
+  blockedUsers: [],
+  loadingFriends: false,
+
+  dmChannels: [],
+  loadingDms: false,
+  activeDmChannelId: null,
+  dmMessagesByChannel: {},
+  dmHasMoreByChannel: {},
+  loadingDmMessagesChannelId: null,
+  dmTypingByChannel: {},
+  dmCallNotice: null,
+
+  enterHome: (mode) =>
+    set((state) => ({
+      isHomeActive: true,
+      activeHomeMode: mode ?? state.activeHomeMode,
+    })),
+
+  exitHome: () => set({ isHomeActive: false }),
+
+  setActiveHomeMode: (mode) => set({ activeHomeMode: mode }),
+
+  setActiveFriendsTab: (tab) => set({ activeFriendsTab: tab }),
+
+  clearDmCallNotice: () => set({ dmCallNotice: null }),
+
+  loadSocialData: async (token) => {
+    set({ loadingFriends: true, loadingDms: true });
+    try {
+      const [friendsRes, dmsRes] = await Promise.all([
+        api.getFriends(token),
+        api.listDmChannels(token),
+      ]);
+      set({
+        friends: friendsRes.friends,
+        incomingRequests: friendsRes.incoming_requests,
+        outgoingRequests: friendsRes.outgoing_requests,
+        blockedUsers: friendsRes.blocked_users,
+        dmChannels: dmsRes,
+      });
+    } finally {
+      set({ loadingFriends: false, loadingDms: false });
+    }
+  },
+
+  refreshFriends: async (token) => {
+    const friendsRes = await api.getFriends(token);
+    set({
+      friends: friendsRes.friends,
+      incomingRequests: friendsRes.incoming_requests,
+      outgoingRequests: friendsRes.outgoing_requests,
+      blockedUsers: friendsRes.blocked_users,
+    });
+  },
+
+  refreshDmChannels: async (token) => {
+    const dmsRes = await api.listDmChannels(token);
+    set({ dmChannels: dmsRes });
+  },
+
+  sendFriendRequest: async (token, payload) => {
+    const item = await api.sendFriendRequest(token, payload);
+    set((state) => {
+      if (item.status === "accepted") {
+        return {
+          friends: [
+            item,
+            ...state.friends.filter((f) => f.peer.id !== item.peer.id),
+          ],
+          incomingRequests: state.incomingRequests.filter(
+            (r) => r.peer.id !== item.peer.id,
+          ),
+          outgoingRequests: state.outgoingRequests.filter(
+            (r) => r.peer.id !== item.peer.id,
+          ),
+        };
+      }
+      return {
+        outgoingRequests: [
+          item,
+          ...state.outgoingRequests.filter((r) => r.peer.id !== item.peer.id),
+        ],
+      };
+    });
+    return item;
+  },
+
+  acceptFriendRequest: async (token, friendshipId) => {
+    const item = await api.acceptFriendRequest(token, friendshipId);
+    set((state) => ({
+      friends: [
+        item,
+        ...state.friends.filter((f) => f.peer.id !== item.peer.id),
+      ],
+      incomingRequests: state.incomingRequests.filter(
+        (r) => r.id !== friendshipId && r.peer.id !== item.peer.id,
+      ),
+      outgoingRequests: state.outgoingRequests.filter(
+        (r) => r.id !== friendshipId && r.peer.id !== item.peer.id,
+      ),
+    }));
+  },
+
+  removeFriend: async (token, targetUserId) => {
+    await api.removeFriend(token, targetUserId);
+    set((state) => ({
+      friends: state.friends.filter((f) => f.peer.id !== targetUserId),
+      incomingRequests: state.incomingRequests.filter(
+        (r) => r.peer.id !== targetUserId,
+      ),
+      outgoingRequests: state.outgoingRequests.filter(
+        (r) => r.peer.id !== targetUserId,
+      ),
+    }));
+  },
+
+  blockUser: async (token, targetUserId) => {
+    await api.blockUser(token, targetUserId);
+    await get().loadSocialData(token);
+  },
+
+  unblockUser: async (token, targetUserId) => {
+    await api.unblockUser(token, targetUserId);
+    set((state) => ({
+      blockedUsers: state.blockedUsers.filter(
+        (b) => b.user.id !== targetUserId,
+      ),
+      dmChannels: state.dmChannels.map((dc) =>
+        dc.peer.id === targetUserId
+          ? { ...dc, is_blocked_by_me: false }
+          : dc,
+      ),
+    }));
+  },
+
+  openDmWithUser: async (token, targetUserId) => {
+    const channel = await api.getOrCreateDmChannel(token, targetUserId);
+    set((state) => ({
+      isHomeActive: true,
+      activeHomeMode: "dm",
+      activeDmChannelId: channel.id,
+      dmChannels: [
+        { ...channel, unread_count: 0 },
+        ...state.dmChannels.filter((c) => c.id !== channel.id),
+      ],
+    }));
+    await get().loadDmMessages(token, channel.id);
+    if (channel.unread_count > 0) {
+      void api.markDmRead(token, channel.id).catch(() => {});
+    }
+    return channel;
+  },
+
+  selectDmChannel: async (token, dmChannelId) => {
+    const channel = get().dmChannels.find((c) => c.id === dmChannelId);
+    set((state) => ({
+      isHomeActive: true,
+      activeHomeMode: "dm",
+      activeDmChannelId: dmChannelId,
+      dmChannels: state.dmChannels.map((c) =>
+        c.id === dmChannelId ? { ...c, unread_count: 0 } : c,
+      ),
+    }));
+    const existing = get().dmMessagesByChannel[dmChannelId];
+    if (!existing) {
+      await get().loadDmMessages(token, dmChannelId);
+    }
+    if ((channel?.unread_count ?? 0) > 0 || !existing) {
+      void api.markDmRead(token, dmChannelId).catch(() => {});
+    }
+  },
+
+  loadDmMessages: async (token, dmChannelId) => {
+    set({ loadingDmMessagesChannelId: dmChannelId });
+    try {
+      const messages = await api.getDmMessages(token, dmChannelId, {
+        limit: 50,
+      });
+      set((state) => ({
+        dmMessagesByChannel: {
+          ...state.dmMessagesByChannel,
+          [dmChannelId]: messages,
+        },
+        dmHasMoreByChannel: {
+          ...state.dmHasMoreByChannel,
+          [dmChannelId]: messages.length >= 50,
+        },
+      }));
+    } finally {
+      set((state) =>
+        state.loadingDmMessagesChannelId === dmChannelId
+          ? { loadingDmMessagesChannelId: null }
+          : state,
+      );
+    }
+  },
+
+  loadOlderDmMessages: async (token, dmChannelId) => {
+    const current = get().dmMessagesByChannel[dmChannelId] ?? [];
+    if (current.length === 0) return;
+    const oldest = current[0];
+    set({ loadingDmMessagesChannelId: dmChannelId });
+    try {
+      const older = await api.getDmMessages(token, dmChannelId, {
+        limit: 50,
+        before: oldest.created_at,
+      });
+      set((state) => {
+        const existing = state.dmMessagesByChannel[dmChannelId] ?? [];
+        const existingIds = new Set(existing.map((m) => m.id));
+        const prepended = older.filter((m) => !existingIds.has(m.id));
+        return {
+          dmMessagesByChannel: {
+            ...state.dmMessagesByChannel,
+            [dmChannelId]: [...prepended, ...existing],
+          },
+          dmHasMoreByChannel: {
+            ...state.dmHasMoreByChannel,
+            [dmChannelId]: older.length >= 50,
+          },
+        };
+      });
+    } finally {
+      set((state) =>
+        state.loadingDmMessagesChannelId === dmChannelId
+          ? { loadingDmMessagesChannelId: null }
+          : state,
+      );
+    }
+  },
+
+  sendDmMessage: async (token, dmChannelId, payload) => {
+    const msg = await api.sendDmMessage(token, dmChannelId, payload);
+    set((state) => {
+      const list = state.dmMessagesByChannel[dmChannelId] ?? [];
+      const nextList = upsertDmMessageList(list, msg);
+      const existingCh = state.dmChannels.find((c) => c.id === dmChannelId);
+      const nextChannels = existingCh
+        ? [
+            {
+              ...existingCh,
+              last_message_at: msg.created_at,
+              last_message_preview: buildMessagePreview(msg),
+              unread_count: 0,
+            },
+            ...state.dmChannels.filter((c) => c.id !== dmChannelId),
+          ]
+        : state.dmChannels;
+      return {
+        dmMessagesByChannel: {
+          ...state.dmMessagesByChannel,
+          [dmChannelId]: nextList,
+        },
+        dmChannels: nextChannels,
+      };
+    });
+    return msg;
+  },
+
+  editDmMessage: async (token, dmChannelId, messageId, content) => {
+    const updated = await api.editDmMessage(
+      token,
+      dmChannelId,
+      messageId,
+      content,
+    );
+    set((state) => {
+      const list = state.dmMessagesByChannel[dmChannelId];
+      if (!list) return state;
+      return {
+        dmMessagesByChannel: {
+          ...state.dmMessagesByChannel,
+          [dmChannelId]: list.map((m) => (m.id === updated.id ? updated : m)),
+        },
+      };
+    });
+  },
+
+  deleteDmMessage: async (token, dmChannelId, messageId) => {
+    await api.deleteDmMessage(token, dmChannelId, messageId);
+    set((state) => {
+      const list = state.dmMessagesByChannel[dmChannelId];
+      if (!list) return state;
+      return {
+        dmMessagesByChannel: {
+          ...state.dmMessagesByChannel,
+          [dmChannelId]: list.filter((m) => m.id !== messageId),
+        },
+      };
+    });
+  },
+
+  toggleDmReaction: async (token, dmChannelId, messageId, emoji) => {
+    const reactions = await api.toggleDmReaction(
+      token,
+      dmChannelId,
+      messageId,
+      emoji,
+    );
+    set((state) => {
+      const list = state.dmMessagesByChannel[dmChannelId];
+      if (!list) return state;
+      return {
+        dmMessagesByChannel: {
+          ...state.dmMessagesByChannel,
+          [dmChannelId]: list.map((m) =>
+            m.id === messageId ? { ...m, reactions } : m,
+          ),
+        },
+      };
+    });
+  },
+
+  markDmRead: async (token, dmChannelId) => {
+    set((state) => ({
+      dmChannels: state.dmChannels.map((c) =>
+        c.id === dmChannelId ? { ...c, unread_count: 0 } : c,
+      ),
+    }));
+    await api.markDmRead(token, dmChannelId);
+  },
+
+  sendDmTyping: async (token, dmChannelId) => {
+    await api.sendDmTyping(token, dmChannelId);
+  },
+
+  startQuickDmCall: async (token, targetUserId, options) => {
+    await useDmCallStore.getState().startCall(token, targetUserId, options);
+  },
+
+  handleWsEvent: (event, currentUserId, token) => {
+    switch (event.type) {
+      case "user_presence_updated": {
+        const nextStatus = (event.status as UserStatus) || "offline";
+        set((state) => ({
+          friends: state.friends.map((f) =>
+            f.peer.id === event.user_id
+              ? { ...f, peer: { ...f.peer, status: nextStatus } }
+              : f,
+          ),
+          incomingRequests: state.incomingRequests.map((r) =>
+            r.peer.id === event.user_id
+              ? { ...r, peer: { ...r.peer, status: nextStatus } }
+              : r,
+          ),
+          outgoingRequests: state.outgoingRequests.map((r) =>
+            r.peer.id === event.user_id
+              ? { ...r, peer: { ...r.peer, status: nextStatus } }
+              : r,
+          ),
+          dmChannels: state.dmChannels.map((dc) =>
+            dc.peer.id === event.user_id
+              ? { ...dc, peer: { ...dc.peer, status: nextStatus } }
+              : dc,
+          ),
+        }));
+        break;
+      }
+
+      case "user_profile_updated": {
+        set((state) => ({
+          friends: state.friends.map((f) =>
+            f.peer.id === event.user_id
+              ? { ...f, peer: patchProfile(f.peer, event) }
+              : f,
+          ),
+          incomingRequests: state.incomingRequests.map((r) =>
+            r.peer.id === event.user_id
+              ? { ...r, peer: patchProfile(r.peer, event) }
+              : r,
+          ),
+          outgoingRequests: state.outgoingRequests.map((r) =>
+            r.peer.id === event.user_id
+              ? { ...r, peer: patchProfile(r.peer, event) }
+              : r,
+          ),
+          blockedUsers: state.blockedUsers.map((b) =>
+            b.user.id === event.user_id
+              ? { ...b, user: patchProfile(b.user, event) }
+              : b,
+          ),
+          dmChannels: state.dmChannels.map((dc) =>
+            dc.peer.id === event.user_id
+              ? { ...dc, peer: patchProfile(dc.peer, event) }
+              : dc,
+          ),
+        }));
+        break;
+      }
+
+      case "friend_request_received": {
+        const incoming = event.friendship;
+        set((state) => ({
+          incomingRequests: [
+            incoming,
+            ...state.incomingRequests.filter(
+              (r) => r.id !== incoming.id && r.peer.id !== incoming.peer.id,
+            ),
+          ],
+        }));
+        break;
+      }
+
+      case "friend_request_accepted": {
+        const accepted = event.friendship;
+        set((state) => ({
+          friends: [
+            accepted,
+            ...state.friends.filter((f) => f.peer.id !== accepted.peer.id),
+          ],
+          incomingRequests: state.incomingRequests.filter(
+            (r) => r.id !== accepted.id && r.peer.id !== accepted.peer.id,
+          ),
+          outgoingRequests: state.outgoingRequests.filter(
+            (r) => r.id !== accepted.id && r.peer.id !== accepted.peer.id,
+          ),
+        }));
+        break;
+      }
+
+      case "friend_removed": {
+        set((state) => ({
+          friends: state.friends.filter(
+            (f) =>
+              f.peer.id !== event.user_id && f.peer.id !== event.peer_id,
+          ),
+          incomingRequests: state.incomingRequests.filter(
+            (r) =>
+              r.peer.id !== event.user_id && r.peer.id !== event.peer_id,
+          ),
+          outgoingRequests: state.outgoingRequests.filter(
+            (r) =>
+              r.peer.id !== event.user_id && r.peer.id !== event.peer_id,
+          ),
+        }));
+        break;
+      }
+
+      case "user_block_updated": {
+        if (token) {
+          void get().loadSocialData(token).catch(() => {});
+        }
+        set((state) => ({
+          dmChannels: state.dmChannels.map((dc) => {
+            if (
+              event.blocker_id === currentUserId &&
+              dc.peer.id === event.blocked_id
+            ) {
+              return { ...dc, is_blocked_by_me: event.blocked };
+            }
+            if (
+              event.blocked_id === currentUserId &&
+              dc.peer.id === event.blocker_id
+            ) {
+              return { ...dc, is_blocked_by_peer: event.blocked };
+            }
+            return dc;
+          }),
+        }));
+        break;
+      }
+
+      case "dm_message_created": {
+        const { dm_channel_id, message } = event;
+        const state = get();
+        const isViewingThisDm =
+          state.isHomeActive &&
+          state.activeHomeMode === "dm" &&
+          state.activeDmChannelId === dm_channel_id;
+        const isFromOther =
+          currentUserId !== null && message.sender_id !== currentUserId;
+
+        if (isViewingThisDm && isFromOther && token) {
+          void api.markDmRead(token, dm_channel_id).catch(() => {});
+        }
+
+        const existingChannel = state.dmChannels.find(
+          (c) => c.id === dm_channel_id,
+        );
+        if (!existingChannel && token) {
+          void get().refreshDmChannels(token).catch(() => {});
+        }
+
+        const prevTimer = typingTimers.get(dm_channel_id);
+        if (prevTimer !== undefined) {
+          window.clearTimeout(prevTimer);
+          typingTimers.delete(dm_channel_id);
+        }
+
+        set((prev) => {
+          const prevList = prev.dmMessagesByChannel[dm_channel_id];
+          const nextList = prevList
+            ? upsertDmMessageList(prevList, message)
+            : [message];
+          const ch = prev.dmChannels.find((c) => c.id === dm_channel_id);
+          const nextChannels = ch
+            ? [
+                {
+                  ...ch,
+                  last_message_at: message.created_at,
+                  last_message_preview: buildMessagePreview(message),
+                  unread_count:
+                    isFromOther && !isViewingThisDm ? ch.unread_count + 1 : 0,
+                },
+                ...prev.dmChannels.filter((c) => c.id !== dm_channel_id),
+              ]
+            : prev.dmChannels;
+          return {
+            dmMessagesByChannel: {
+              ...prev.dmMessagesByChannel,
+              [dm_channel_id]: nextList,
+            },
+            dmChannels: nextChannels,
+            dmTypingByChannel: {
+              ...prev.dmTypingByChannel,
+              [dm_channel_id]: null,
+            },
+          };
+        });
+        break;
+      }
+
+      case "dm_message_updated": {
+        const { dm_channel_id, message } = event;
+        set((state) => {
+          const list = state.dmMessagesByChannel[dm_channel_id];
+          if (!list) return state;
+          return {
+            dmMessagesByChannel: {
+              ...state.dmMessagesByChannel,
+              [dm_channel_id]: list.map((m) =>
+                m.id === message.id ? message : m,
+              ),
+            },
+          };
+        });
+        break;
+      }
+
+      case "dm_message_deleted": {
+        const { dm_channel_id, message_id } = event;
+        set((state) => {
+          const list = state.dmMessagesByChannel[dm_channel_id];
+          if (!list) return state;
+          return {
+            dmMessagesByChannel: {
+              ...state.dmMessagesByChannel,
+              [dm_channel_id]: list.filter((m) => m.id !== message_id),
+            },
+          };
+        });
+        break;
+      }
+
+      case "dm_reaction_updated": {
+        const { dm_channel_id, message_id, reactions } = event;
+        set((state) => {
+          const list = state.dmMessagesByChannel[dm_channel_id];
+          if (!list) return state;
+          return {
+            dmMessagesByChannel: {
+              ...state.dmMessagesByChannel,
+              [dm_channel_id]: list.map((m) =>
+                m.id === message_id ? { ...m, reactions } : m,
+              ),
+            },
+          };
+        });
+        break;
+      }
+
+      case "dm_typing": {
+        if (event.user_id === currentUserId) break;
+        const { dm_channel_id, user_id, username, display_name } = event;
+        const prevTimer = typingTimers.get(dm_channel_id);
+        if (prevTimer !== undefined) {
+          window.clearTimeout(prevTimer);
+        }
+        const timer = window.setTimeout(() => {
+          typingTimers.delete(dm_channel_id);
+          set((state) => ({
+            dmTypingByChannel: {
+              ...state.dmTypingByChannel,
+              [dm_channel_id]: null,
+            },
+          }));
+        }, 4000);
+        typingTimers.set(dm_channel_id, timer);
+
+        set((state) => ({
+          dmTypingByChannel: {
+            ...state.dmTypingByChannel,
+            [dm_channel_id]: { user_id, username, display_name },
+          },
+        }));
+        break;
+      }
+
+      case "dm_call_incoming": {
+        set((state) => ({
+          dmChannels: state.dmChannels.map((dc) =>
+            dc.id === event.dm_channel_id
+              ? {
+                  ...dc,
+                  active_call: {
+                    call_id: event.call_id,
+                    dm_channel_id: event.dm_channel_id,
+                    caller_id: event.caller.id,
+                    callee_id: currentUserId ?? "",
+                    status: "ringing",
+                    started_at: event.started_at,
+                    accepted_at: null,
+                  },
+                }
+              : dc,
+          ),
+        }));
+        break;
+      }
+
+      case "dm_call_accepted": {
+        set((state) => ({
+          dmChannels: state.dmChannels.map((dc) =>
+            dc.id === event.dm_channel_id && dc.active_call
+              ? {
+                  ...dc,
+                  active_call: {
+                    ...dc.active_call,
+                    status: "active",
+                    accepted_at: event.accepted_at,
+                  },
+                }
+              : dc,
+          ),
+          dmCallNotice:
+            state.dmCallNotice?.dmChannelId === event.dm_channel_id
+              ? null
+              : state.dmCallNotice,
+        }));
+        break;
+      }
+
+      case "dm_call_declined":
+      case "dm_call_ended":
+      case "dm_call_missed": {
+        set((state) => ({
+          dmChannels: state.dmChannels.map((dc) =>
+            dc.id === event.dm_channel_id ? { ...dc, active_call: null } : dc,
+          ),
+          dmCallNotice:
+            state.dmCallNotice?.dmChannelId === event.dm_channel_id
+              ? null
+              : state.dmCallNotice,
+        }));
+        break;
+      }
+    }
+  },
+
+  reset: () => {
+    for (const timer of typingTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    typingTimers.clear();
+    set({
+      isHomeActive: false,
+      activeHomeMode: "friends",
+      activeFriendsTab: "online",
+      friends: [],
+      incomingRequests: [],
+      outgoingRequests: [],
+      blockedUsers: [],
+      loadingFriends: false,
+      dmChannels: [],
+      loadingDms: false,
+      activeDmChannelId: null,
+      dmMessagesByChannel: {},
+      dmHasMoreByChannel: {},
+      loadingDmMessagesChannelId: null,
+      dmTypingByChannel: {},
+      dmCallNotice: null,
+    });
+  },
+}));

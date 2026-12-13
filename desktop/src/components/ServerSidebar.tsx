@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Gamepad2,
   HeadphoneOff,
@@ -11,6 +11,7 @@ import { formatKeyCode } from "../hooks/usePushToTalk";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
+import { useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import {
   AudioQuickMenu,
@@ -40,6 +41,18 @@ export function ServerSidebar({
   const servers = useChatStore((s) => s.servers);
   const activeServerId = useChatStore((s) => s.activeServerId);
   const selectServer = useChatStore((s) => s.selectServer);
+
+  const isHomeActive = useSocialStore((s) => s.isHomeActive);
+  const enterHome = useSocialStore((s) => s.enterHome);
+  const exitHome = useSocialStore((s) => s.exitHome);
+  const incomingCount = useSocialStore((s) => s.incomingRequests.length);
+  const dmChannels = useSocialStore((s) => s.dmChannels);
+
+  const totalUnreadDms = useMemo(
+    () => dmChannels.reduce((sum, ch) => sum + (ch.unread_count || 0), 0),
+    [dmChannels],
+  );
+  const homeBadgeCount = incomingCount + totalUnreadDms;
 
   const isMuted = useVoiceStore((s) => s.isMuted);
   const isDeafened = useVoiceStore((s) => s.isDeafened);
@@ -85,17 +98,36 @@ export function ServerSidebar({
 
   return (
     <aside className="flex h-full w-[72px] shrink-0 flex-col items-center justify-between border-r border-[#1e1f22] bg-[#1e1f22] py-3">
-      {/* Top: Brand Logo */}
+      {/* Top: Brand Logo (Trang chủ Zephord) */}
       <div className="flex flex-col items-center gap-2">
-        <div
-          title="Zephord"
-          className="group relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl border border-[#b545f0]/30 bg-[#161122] transition hover:border-[#d946ef]/70 hover:shadow-[0_0_16px_rgba(192,68,240,0.4)] select-none"
-        >
-          <img
-            src="/zephord-logo.png"
-            alt="Zephord"
-            className="h-full w-full object-cover"
+        <div className="group relative flex items-center">
+          <span
+            className={`absolute -left-3 w-1 rounded-r-full bg-[#e879f9] transition-all ${
+              isHomeActive ? "h-10" : "h-0 group-hover:h-5"
+            }`}
           />
+          <button
+            type="button"
+            title="Trang chủ Zephord · Bạn bè & Tin nhắn riêng"
+            onClick={() => enterHome("friends")}
+            className={`relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl border bg-[#161122] transition select-none ${
+              isHomeActive
+                ? "border-[#d946ef] shadow-[0_0_18px_rgba(217,70,239,0.45)] ring-2 ring-[#d946ef]/40"
+                : "border-[#b545f0]/30 hover:border-[#d946ef]/70 hover:shadow-[0_0_16px_rgba(192,68,240,0.4)]"
+            }`}
+          >
+            <img
+              src="/zephord-logo.png"
+              alt="Trang chủ Zephord"
+              className="h-full w-full object-cover"
+            />
+          </button>
+
+          {homeBadgeCount > 0 && (
+            <span className="pointer-events-none absolute -right-1 -bottom-1 flex h-5 min-w-[20px] items-center justify-center rounded-full border-2 border-[#1e1f22] bg-rose-500 px-1 text-[10px] font-bold leading-none text-white shadow">
+              {homeBadgeCount > 99 ? "99+" : homeBadgeCount}
+            </span>
+          )}
         </div>
 
         <div className="h-[2px] w-8 rounded-full bg-[#b545f0]/20" />
@@ -104,7 +136,7 @@ export function ServerSidebar({
       {/* Middle: Servers List + Add Server */}
       <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-2">
         {servers.map((server) => {
-          const isActive = server.id === activeServerId;
+          const isActive = !isHomeActive && server.id === activeServerId;
           return (
             <div key={server.id} className="group relative flex items-center">
               <span
@@ -116,6 +148,7 @@ export function ServerSidebar({
                 type="button"
                 title={server.name}
                 onClick={() => {
+                  exitHome();
                   if (token) void selectServer(token, server.id);
                 }}
                 className={`flex h-12 w-12 items-center justify-center overflow-hidden text-sm font-semibold transition-all ${

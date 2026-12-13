@@ -26,6 +26,9 @@ interface SoundboardPopoverProps {
   serverId: string;
   channelId: string;
   onClose: () => void;
+  onPlaySoundOverride?: (sound: ServerSound) => void;
+  allowServerSwitch?: boolean;
+  onChangeServerId?: (serverId: string) => void;
 }
 
 const EMPTY_SOUNDS: ServerSound[] = [];
@@ -37,6 +40,9 @@ export function SoundboardPopover({
   serverId,
   channelId,
   onClose,
+  onPlaySoundOverride,
+  allowServerSwitch = false,
+  onChangeServerId,
 }: SoundboardPopoverProps) {
   const token = useAuthStore((s) => s.token);
   const currentUserId = useAuthStore((s) => s.user?.id ?? null);
@@ -183,15 +189,15 @@ export function SoundboardPopover({
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[#2b2d31] px-3.5 py-2.5">
-        <div className="flex items-center gap-2">
-          <Music className="h-4 w-4 text-[#5865f2]" />
+        <div className="flex min-w-0 items-center gap-2">
+          <Music className="h-4 w-4 shrink-0 text-[#5865f2]" />
           <span className="text-xs font-bold text-white">Soundboard</span>
           <span className="text-[11px] text-[#949ba4]">
             ({sounds.length}/24)
           </span>
         </div>
         <div className="flex items-center gap-1">
-          {canManageAll && (
+          {canManageAll && !onPlaySoundOverride && (
             <button
               type="button"
               onClick={() => setShowAddForm((prev) => !prev)}
@@ -211,6 +217,25 @@ export function SoundboardPopover({
           </button>
         </div>
       </div>
+
+      {allowServerSwitch && servers.length > 1 && onChangeServerId && (
+        <div className="flex gap-1 overflow-x-auto border-b border-[#2b2d31] bg-[#161122] px-2.5 py-1.5">
+          {servers.map((srv) => (
+            <button
+              key={srv.id}
+              type="button"
+              onClick={() => onChangeServerId(srv.id)}
+              className={`shrink-0 rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                srv.id === serverId
+                  ? "bg-[#b545f0] text-white"
+                  : "bg-[#251c38] text-[#b4a7d6] hover:text-white"
+              }`}
+            >
+              {srv.name}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Personal Soundboard Volume */}
       <div className="flex items-center gap-2 border-b border-[#2b2d31] bg-[#232428] px-3.5 py-2">
@@ -339,7 +364,13 @@ export function SoundboardPopover({
                 <div key={sound.id} className="group relative">
                   <button
                     type="button"
-                    onClick={() => playSound(serverId, channelId, sound.id)}
+                    onClick={() => {
+                      if (onPlaySoundOverride) {
+                        onPlaySoundOverride(sound);
+                      } else {
+                        playSound(serverId, channelId, sound.id);
+                      }
+                    }}
                     className="flex w-full items-center gap-2 rounded-lg border border-[#2b2d31] bg-[#2b2d31] px-2.5 py-2 text-left text-xs font-medium text-[#dbdee1] transition hover:border-[#5865f2] hover:bg-[#35373c] hover:text-white active:scale-95"
                     title={`Phát ${sound.name}`}
                   >

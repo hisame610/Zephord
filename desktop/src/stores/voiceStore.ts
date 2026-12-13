@@ -26,6 +26,7 @@ import { formatVietnameseError } from "../lib/errorMessages";
 import { hasPermission, PERM } from "../lib/permissions";
 import {
   playPttBeep,
+  playSoundboardAudio,
   playVoiceCue,
   setSoundboardOutputDevice,
 } from "../lib/sound";
@@ -46,6 +47,7 @@ import type {
   VoiceParticipantState,
   VoiceVideoSource,
 } from "../types/api";
+import { useDmCallStore } from "./useDmCallStore";
 import { useSettingsStore } from "./settingsStore";
 
 export interface VoiceVideoTrackItem {
@@ -266,6 +268,7 @@ function getVolumeForStreamKey(streamKey: string): number {
   }
   if (streamKey.endsWith(":mic")) {
     const pid = streamKey.slice(0, -":mic".length);
+    if (settings.localMutedUsers[pid]) return 0;
     return settings.userVolumes[pid] ?? 100;
   }
   return 100;
@@ -716,8 +719,10 @@ function shouldSuspendMicProcessor(state: {
 
 interface VoiceState {
   connectionState: "disconnected" | "connecting" | "connected";
+  activeCallMode: "none" | "server" | "dm";
   activeServerId: string | null;
   activeChannelId: string | null;
+  activeDmChannelId: string | null;
   activeChannelName: string | null;
   participants: VoiceParticipantState[];
   isMuted: boolean;
@@ -757,6 +762,17 @@ interface VoiceState {
       canUseSoundboard?: boolean;
     },
   ) => Promise<void>;
+  joinDmCallRoom: (
+    token: string,
+    dmChannelId: string,
+    peerDisplayName: string,
+  ) => Promise<void>;
+  sendDmSoundboardPacket: (payload: {
+    audio_url: string;
+    name: string;
+    emoji: string;
+    triggered_by_name: string;
+  }) => Promise<void>;
   applyServerVoiceModeration: (
     token: string,
     server: ServerWithChannels | undefined,
@@ -774,6 +790,7 @@ interface VoiceState {
   toggleMute: () => Promise<void>;
   toggleDeafen: () => Promise<void>;
   setParticipantVolume: (identity: string, volume: number) => void;
+  setParticipantLocalMuted: (identity: string, muted: boolean) => void;
   setStreamVolume: (participantId: string, volume: number) => void;
   setMicMode: (mode: MicMode) => Promise<void>;
   setPttActive: (active: boolean) => Promise<void>;
@@ -906,7 +923,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   };
 
   const notifyWsVoiceStateChange = (muted: boolean, deafened: boolean) => {
-    if (get().connectionState === "connected") {
+    if (
+      get().connectionState === "connected" &&
+      get().activeCallMode === "server"
+    ) {
       wsClient.send({
         type: "voice_state_change",
         muted,
@@ -915,10 +935,481 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     }
   };
 
+  const fetchScreenTokenForActiveMode = async (
+    token: string,
+    channelId: string,
+  ): Promise<{ token: string; url: string }> => {
+    if (get().activeCallMode === "dm") {
+      const dmRes = await api.createDmCallToken(token, channelId, true);
+      return { token: dmRes.token, url: dmRes.url.trim() };
+    }
+    const res = await api.createScreenToken(token, channelId);
+    return { token: res.token, url: res.url.trim() };
+  };
+
+  const connectLiveKitRoom = async (params: {
+    mode: "server" | "dm";
+    token: string;
+    serverId: string | null;
+    channelId: string;
+    channelName: string;
+    lkToken: string;
+    livekitUrl: string;
+    joinSeq: number;
+    options?: {
+      serverMuted?: boolean;
+      serverDeafened?: boolean;
+      canSpeak?: boolean;
+      canStream?: boolean;
+      canUseSoundboard?: boolean;
+    };
+  }) => {
+    const {
+      mode,
+      token,
+      channelId,
+      lkToken,
+      livekitUrl,
+      joinSeq,
+      options,
+    } = params;
+
+    const settings = useSettingsStore.getState();
+    remoteAudioController.setMasterVolume(settings.masterOutputVolume);
+    if (settings.audioOutputId) {
+      void remoteAudioController.setOutputDevice(settings.audioOutputId);
+    }
+
+    const room = new Room({
+      adaptiveStream: false,
+      dynacast: true,
+      audioCaptureDefaults: getMicCaptureOptions(settings.audioInputId),
+      publishDefaults: SPEECH_PUBLISH_DEFAULTS,
+      videoCaptureDefaults: {
+        ...(settings.videoInputId ? { deviceId: settings.videoInputId } : {}),
+        resolution:
+          settings.cameraQuality === "1080p30"
+            ? { width: 1920, height: 1080, frameRate: 30 }
+            : { width: 1280, height: 720, frameRate: 30 },
+      },
+      ...(settings.audioOutputId
+        ? { audioOutput: { deviceId: settings.audioOutputId } }
+        : {}),
+    });
+    activeRoom = room;
+
+    const autoWatchDmRemoteScreen = (
+      pub: RemoteTrackPublication,
+      participant: RemoteParticipant,
+    ) => {
+      if (mode !== "dm") return;
+      if (pub.source !== Track.Source.ScreenShare) return;
+      const { ownerId } = resolvePublisherOwner(room, participant);
+      const localId = room.localParticipant?.identity;
+      if (!ownerId || ownerId === localId) return;
+      const key = `${ownerId}:screen_share`;
+      pub.setSubscribed(true);
+      pub.setVideoQuality(VideoQuality.HIGH);
+      const audioPub = participant.getTrackPublication(
+        Track.Source.ScreenShareAudio,
+      );
+      if (audioPub instanceof RemoteTrackPublication) {
+        audioPub.setSubscribed(true);
+      }
+      if (!get().watchedStreamKeys[key]) {
+        set({
+          watchedStreamKeys: {
+            ...get().watchedStreamKeys,
+            [key]: true,
+          },
+        });
+      }
+    };
+
+    room.on(RoomEvent.ParticipantConnected, () => syncParticipants());
+    room.on(
+      RoomEvent.ParticipantDisconnected,
+      (participant: RemoteParticipant) => {
+        const resolved = resolvePublisherOwner(room, participant);
+        if (resolved.isScreenPublisher) {
+          remoteAudioController.detach(`${resolved.ownerId}:screen_audio`);
+          const screenKey = `${resolved.ownerId}:screen_share`;
+          if (get().watchedStreamKeys[screenKey]) {
+            const nextWatched = { ...get().watchedStreamKeys };
+            delete nextWatched[screenKey];
+            set({ watchedStreamKeys: nextWatched });
+          }
+        } else {
+          remoteAudioController.detachPrefix(`${participant.identity}:`);
+          const prefix = `${participant.identity}:`;
+          const prevWatched = get().watchedStreamKeys;
+          if (Object.keys(prevWatched).some((k) => k.startsWith(prefix))) {
+            const nextWatched: Record<string, boolean> = {};
+            for (const [k, v] of Object.entries(prevWatched)) {
+              if (v && !k.startsWith(prefix)) {
+                nextWatched[k] = true;
+              }
+            }
+            set({ watchedStreamKeys: nextWatched });
+          }
+        }
+        syncParticipants();
+      },
+    );
+    room.on(RoomEvent.ActiveSpeakersChanged, () => syncParticipants());
+    room.on(RoomEvent.TrackMuted, () => syncParticipants());
+    room.on(RoomEvent.TrackUnmuted, () => syncParticipants());
+    room.on(RoomEvent.TrackPublished, (pub, participant) => {
+      autoWatchDmRemoteScreen(pub, participant);
+      syncParticipants();
+    });
+    room.on(RoomEvent.TrackUnpublished, (pub, participant) => {
+      const sourceKey =
+        pub.source === Track.Source.ScreenShare
+          ? "screen_share"
+          : pub.source === Track.Source.Camera
+            ? "camera"
+            : null;
+      if (sourceKey) {
+        const { ownerId } = resolvePublisherOwner(room, participant);
+        const key = `${ownerId}:${sourceKey}`;
+        if (get().watchedStreamKeys[key]) {
+          const nextWatched = { ...get().watchedStreamKeys };
+          delete nextWatched[key];
+          set({ watchedStreamKeys: nextWatched });
+        }
+      }
+      syncParticipants();
+    });
+    room.on(RoomEvent.LocalTrackPublished, () => {
+      void attachMicProcessorIfPresent(room);
+      syncParticipants();
+    });
+    room.on(RoomEvent.LocalTrackUnpublished, (pub) => {
+      if (pub.source === Track.Source.ScreenShare) {
+        clearScreenEndedListener();
+      }
+      const sourceKey =
+        pub.source === Track.Source.ScreenShare
+          ? "screen_share"
+          : pub.source === Track.Source.Camera
+            ? "camera"
+            : null;
+      const localId = room.localParticipant.identity;
+      if (sourceKey && localId) {
+        const key = `${localId}:${sourceKey}`;
+        if (get().watchedStreamKeys[key]) {
+          const nextWatched = { ...get().watchedStreamKeys };
+          delete nextWatched[key];
+          set({ watchedStreamKeys: nextWatched });
+        }
+      }
+      syncParticipants();
+    });
+
+    if (mode === "dm") {
+      room.on(RoomEvent.DataReceived, (payload: Uint8Array) => {
+        try {
+          const raw = new TextDecoder().decode(payload);
+          const parsed = JSON.parse(raw) as {
+            type?: string;
+            audio_url?: string;
+            name?: string;
+            emoji?: string;
+            triggered_by_name?: string;
+          };
+          if (parsed.type === "dm_soundboard" && parsed.audio_url) {
+            const latestSettings = useSettingsStore.getState();
+            if (!get().isDeafened && !latestSettings.soundboardMuted) {
+              playSoundboardAudio(
+                parsed.audio_url,
+                latestSettings.soundboardVolume,
+                latestSettings.audioOutputId,
+              );
+            }
+            useDmCallStore.getState().showDmSoundToast({
+              emoji: parsed.emoji || "🔊",
+              name: parsed.name || "Âm thanh",
+              triggeredByName: parsed.triggered_by_name || "Đối phương",
+            });
+          }
+        } catch {
+          // Ignore invalid data packet
+        }
+      });
+    }
+
+    room.on(
+      RoomEvent.TrackSubscribed,
+      (
+        track: RemoteTrack,
+        pub: RemoteTrackPublication,
+        participant: RemoteParticipant,
+      ) => {
+        try {
+          if (typeof track.setPlayoutDelay === "function") {
+            track.setPlayoutDelay(0);
+          }
+          const receiver = (
+            track as unknown as {
+              receiver?: RTCRtpReceiver & { playoutDelayHint?: number };
+            }
+          ).receiver;
+          if (receiver && "playoutDelayHint" in receiver) {
+            receiver.playoutDelayHint = 0;
+          }
+        } catch {
+          // Ignore unsupported playoutDelayHint
+        }
+
+        if (track.kind === Track.Kind.Video) {
+          autoWatchDmRemoteScreen(pub, participant);
+        }
+
+        if (track.kind === Track.Kind.Audio) {
+          const { ownerId } = resolvePublisherOwner(room, participant);
+          const isScreenAudio = pub.source === Track.Source.ScreenShareAudio;
+          const localId = room.localParticipant.identity;
+          if (
+            isScreenAudio &&
+            (ownerId === localId ||
+              (Boolean(localId) &&
+                participant.identity === `${localId}__screen`))
+          ) {
+            pub.setSubscribed(false);
+            remoteAudioController.detach(`${ownerId}:screen_audio`);
+            syncParticipants();
+            return;
+          }
+          const streamKey = isScreenAudio
+            ? `${ownerId}:screen_audio`
+            : `${ownerId}:mic`;
+          const volume = getVolumeForStreamKey(streamKey);
+          remoteAudioController.attach(
+            streamKey,
+            track,
+            volume,
+            get().isDeafened,
+          );
+        }
+        syncParticipants();
+      },
+    );
+
+    room.on(
+      RoomEvent.TrackUnsubscribed,
+      (
+        track: RemoteTrack,
+        pub: RemoteTrackPublication,
+        participant: RemoteParticipant,
+      ) => {
+        if (track.kind === Track.Kind.Audio) {
+          const { ownerId } = resolvePublisherOwner(room, participant);
+          const isScreenAudio = pub.source === Track.Source.ScreenShareAudio;
+          const streamKey = isScreenAudio
+            ? `${ownerId}:screen_audio`
+            : `${ownerId}:mic`;
+          remoteAudioController.detach(streamKey);
+        }
+        syncParticipants();
+      },
+    );
+
+    room.on(RoomEvent.Disconnected, () => {
+      if (activeRoom !== room) return;
+      const wasServer = get().activeCallMode === "server";
+      clearPttReleaseTimer();
+      stopPingPolling();
+      stopHideShareBarLoop();
+      clearScreenEndedListener();
+      clearScreenTokenCache();
+      activeRoom = null;
+      remoteAudioController.cleanupAll();
+      if (wasServer) {
+        wsClient.send({ type: "voice_leave" });
+      }
+      set({
+        connectionState: "disconnected",
+        activeCallMode: "none",
+        activeServerId: null,
+        activeChannelId: null,
+        activeDmChannelId: null,
+        activeChannelName: null,
+        participants: [],
+        videoTracks: [],
+        watchedStreamKeys: {},
+        isScreenSharing: false,
+        isNativeScreenSharing: false,
+        nativeScreenStats: null,
+        isCameraOn: false,
+        spotlightTrackKey: null,
+        showVoiceStage: false,
+        serverMuted: false,
+        serverDeafened: false,
+        canSpeak: true,
+        canStream: true,
+        canUseSoundboard: true,
+        isPttActive: false,
+        voicePingMs: null,
+        voiceRegion: null,
+        voiceTransportType: null,
+      });
+    });
+
+    await room.connect(livekitUrl, lkToken, { autoSubscribe: true });
+
+    if (activeRoom !== room || joinSeq !== activeJoinSeq) {
+      room.removeAllListeners();
+      await room.disconnect();
+      return;
+    }
+
+    if (mode === "dm") {
+      for (const remote of room.remoteParticipants.values()) {
+        const screenPub = remote.getTrackPublication(Track.Source.ScreenShare);
+        if (screenPub instanceof RemoteTrackPublication) {
+          autoWatchDmRemoteScreen(screenPub, remote);
+        }
+      }
+    }
+
+    const { isDeafened } = get();
+    const micMode = useSettingsStore.getState().inputMode;
+    const serverMuted = Boolean(options?.serverMuted);
+    const serverDeafened = Boolean(options?.serverDeafened);
+    const canSpeak = options?.canSpeak !== false;
+    const canStream = options?.canStream !== false;
+    const canUseSoundboard = options?.canUseSoundboard !== false;
+    const effectiveDeafened = serverDeafened || isDeafened;
+    const shouldEnableMic =
+      micMode === "voice_activity" &&
+      !effectiveDeafened &&
+      !serverMuted &&
+      canSpeak;
+
+    if (effectiveDeafened) {
+      remoteAudioController.setDeafenedAll(true, getVolumeForStreamKey);
+    }
+
+    const finalMuted = !shouldEnableMic;
+    set({
+      connectionState: "connected",
+      isMuted: finalMuted,
+      isDeafened: effectiveDeafened,
+      serverMuted,
+      serverDeafened,
+      canSpeak,
+      canStream,
+      canUseSoundboard,
+      isPttActive: false,
+      voiceRegion: formatVoiceRegion(room, livekitUrl),
+    });
+    syncParticipants();
+
+    if (mode === "server") {
+      wsClient.send({
+        type: "voice_join",
+        channel_id: channelId,
+        muted: finalMuted,
+        deafened: effectiveDeafened,
+      });
+      if (settings.voiceSoundsEnabled) {
+        playVoiceCue("join");
+      }
+    }
+
+    if (isTauriRuntime() && canStream && !serverMuted) {
+      void get().prewarmScreenToken(token, channelId);
+    }
+
+    if (shouldEnableMic) {
+      void (async () => {
+        try {
+          await room.localParticipant.setMicrophoneEnabled(true);
+          if (activeRoom !== room || joinSeq !== activeJoinSeq) return;
+          await attachMicProcessorIfPresent(
+            room,
+            shouldSuspendMicProcessor(get()),
+          );
+          syncParticipants();
+        } catch (micErr) {
+          console.warn("Could not initialize microphone:", micErr);
+          if (activeRoom === room && joinSeq === activeJoinSeq) {
+            activeMicProcessor?.setSuspended(true);
+            set({ isMuted: true });
+            syncParticipants();
+            notifyWsVoiceStateChange(true, get().isDeafened);
+          }
+        }
+      })();
+    } else {
+      activeMicProcessor?.setSuspended(true);
+    }
+
+    stopPingPolling();
+    const refreshMetrics = () => {
+      if (activeRoom !== room) return;
+      void readRoomWebRtcMetrics(room).then(({ pingMs, transportType }) => {
+        if (activeRoom !== room) return;
+        const current = get();
+        const nextRegion =
+          formatVoiceRegion(room, livekitUrl) ?? current.voiceRegion;
+        const pingChanged =
+          pingMs !== null &&
+          (current.voicePingMs === null ||
+            Math.abs(pingMs - current.voicePingMs) >= 2);
+        const transportChanged =
+          transportType !== null &&
+          transportType !== current.voiceTransportType;
+        const regionChanged = nextRegion !== current.voiceRegion;
+
+        if (pingChanged || transportChanged || regionChanged) {
+          set({
+            ...(pingChanged ? { voicePingMs: pingMs } : {}),
+            ...(transportChanged ? { voiceTransportType: transportType } : {}),
+            ...(regionChanged ? { voiceRegion: nextRegion } : {}),
+          });
+        }
+      });
+    };
+
+    const getPingPollDelayMs = (): number => {
+      if (isAppBackgroundPaused()) return 12_000;
+      if (useSettingsStore.getState().gamingMode) return 10_000;
+      return 3_500;
+    };
+
+    const scheduleNextPingPoll = () => {
+      if (activeRoom !== room) return;
+      if (pingPollTimer !== null) {
+        window.clearTimeout(pingPollTimer);
+      }
+      pingPollTimer = window.setTimeout(() => {
+        pingPollTimer = null;
+        if (activeRoom !== room) return;
+        refreshMetrics();
+        scheduleNextPingPoll();
+      }, getPingPollDelayMs());
+    };
+
+    refreshMetrics();
+    pingWarmTimer = window.setTimeout(refreshMetrics, 1200);
+    scheduleNextPingPoll();
+    pingPowerUnsubscribe = subscribeAppPower((paused) => {
+      if (activeRoom !== room) return;
+      if (!paused) {
+        refreshMetrics();
+      }
+      scheduleNextPingPoll();
+    });
+  };
+
   return {
     connectionState: "disconnected",
+    activeCallMode: "none",
     activeServerId: null,
     activeChannelId: null,
+    activeDmChannelId: null,
     activeChannelName: null,
     participants: [],
     isMuted: false,
@@ -949,21 +1440,30 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     joinVoiceChannel: async (token, serverId, channel, options) => {
       if (
+        get().activeCallMode === "server" &&
         get().activeChannelId === channel.id &&
         get().connectionState !== "disconnected"
       ) {
         return;
       }
 
+      if (useDmCallStore.getState().status !== "idle") {
+        await useDmCallStore.getState().endCall(token, { silent: true });
+      }
+
       const joinSeq = ++activeJoinSeq;
       const wasConnectedBefore =
-        get().connectionState === "connected" && get().activeChannelId !== null;
+        get().connectionState === "connected" &&
+        get().activeCallMode === "server" &&
+        get().activeChannelId !== null;
 
       // Optimistic UI at 0ms before detaching previous room or fetching token
       set({
         connectionState: "connecting",
+        activeCallMode: "server",
         activeServerId: serverId,
         activeChannelId: channel.id,
+        activeDmChannelId: null,
         activeChannelName: channel.name,
         participants: [],
         videoTracks: [],
@@ -996,355 +1496,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         const { token: lkToken, url } = tokenResponse;
         livekitUrl = url.trim();
 
-        const settings = useSettingsStore.getState();
-        remoteAudioController.setMasterVolume(settings.masterOutputVolume);
-        if (settings.audioOutputId) {
-          void remoteAudioController.setOutputDevice(settings.audioOutputId);
-        }
-
-        const room = new Room({
-          adaptiveStream: false,
-          dynacast: true,
-          audioCaptureDefaults: getMicCaptureOptions(settings.audioInputId),
-          publishDefaults: SPEECH_PUBLISH_DEFAULTS,
-          videoCaptureDefaults: {
-            ...(settings.videoInputId ? { deviceId: settings.videoInputId } : {}),
-            resolution:
-              settings.cameraQuality === "1080p30"
-                ? { width: 1920, height: 1080, frameRate: 30 }
-                : { width: 1280, height: 720, frameRate: 30 },
-          },
-          ...(settings.audioOutputId
-            ? { audioOutput: { deviceId: settings.audioOutputId } }
-            : {}),
-        });
-        activeRoom = room;
-
-        room.on(RoomEvent.ParticipantConnected, () => syncParticipants());
-        room.on(
-          RoomEvent.ParticipantDisconnected,
-          (participant: RemoteParticipant) => {
-            const resolved = resolvePublisherOwner(room, participant);
-            if (resolved.isScreenPublisher) {
-              remoteAudioController.detach(
-                `${resolved.ownerId}:screen_audio`,
-              );
-              const screenKey = `${resolved.ownerId}:screen_share`;
-              if (get().watchedStreamKeys[screenKey]) {
-                const nextWatched = { ...get().watchedStreamKeys };
-                delete nextWatched[screenKey];
-                set({ watchedStreamKeys: nextWatched });
-              }
-            } else {
-              remoteAudioController.detachPrefix(`${participant.identity}:`);
-              const prefix = `${participant.identity}:`;
-              const prevWatched = get().watchedStreamKeys;
-              if (Object.keys(prevWatched).some((k) => k.startsWith(prefix))) {
-                const nextWatched: Record<string, boolean> = {};
-                for (const [k, v] of Object.entries(prevWatched)) {
-                  if (v && !k.startsWith(prefix)) {
-                    nextWatched[k] = true;
-                  }
-                }
-                set({ watchedStreamKeys: nextWatched });
-              }
-            }
-            syncParticipants();
-          },
-        );
-        room.on(RoomEvent.ActiveSpeakersChanged, () => syncParticipants());
-        room.on(RoomEvent.TrackMuted, () => syncParticipants());
-        room.on(RoomEvent.TrackUnmuted, () => syncParticipants());
-        room.on(RoomEvent.TrackPublished, () => syncParticipants());
-        room.on(RoomEvent.TrackUnpublished, (pub, participant) => {
-          const sourceKey =
-            pub.source === Track.Source.ScreenShare
-              ? "screen_share"
-              : pub.source === Track.Source.Camera
-                ? "camera"
-                : null;
-          if (sourceKey) {
-            const { ownerId } = resolvePublisherOwner(room, participant);
-            const key = `${ownerId}:${sourceKey}`;
-            if (get().watchedStreamKeys[key]) {
-              const nextWatched = { ...get().watchedStreamKeys };
-              delete nextWatched[key];
-              set({ watchedStreamKeys: nextWatched });
-            }
-          }
-          syncParticipants();
-        });
-        room.on(RoomEvent.LocalTrackPublished, () => {
-          void attachMicProcessorIfPresent(room);
-          syncParticipants();
-        });
-        room.on(RoomEvent.LocalTrackUnpublished, (pub) => {
-          if (pub.source === Track.Source.ScreenShare) {
-            clearScreenEndedListener();
-          }
-          const sourceKey =
-            pub.source === Track.Source.ScreenShare
-              ? "screen_share"
-              : pub.source === Track.Source.Camera
-                ? "camera"
-                : null;
-          const localId = room.localParticipant.identity;
-          if (sourceKey && localId) {
-            const key = `${localId}:${sourceKey}`;
-            if (get().watchedStreamKeys[key]) {
-              const nextWatched = { ...get().watchedStreamKeys };
-              delete nextWatched[key];
-              set({ watchedStreamKeys: nextWatched });
-            }
-          }
-          syncParticipants();
-        });
-
-        room.on(
-          RoomEvent.TrackSubscribed,
-          (
-            track: RemoteTrack,
-            pub: RemoteTrackPublication,
-            participant: RemoteParticipant,
-          ) => {
-            try {
-              if (typeof track.setPlayoutDelay === "function") {
-                track.setPlayoutDelay(0);
-              }
-              const receiver = (
-                track as unknown as {
-                  receiver?: RTCRtpReceiver & { playoutDelayHint?: number };
-                }
-              ).receiver;
-              if (receiver && "playoutDelayHint" in receiver) {
-                receiver.playoutDelayHint = 0;
-              }
-            } catch {
-              // Ignore unsupported playoutDelayHint
-            }
-
-            if (track.kind === Track.Kind.Audio) {
-              const { ownerId } = resolvePublisherOwner(room, participant);
-              const isScreenAudio =
-                pub.source === Track.Source.ScreenShareAudio;
-              const localId = room.localParticipant.identity;
-              if (
-                isScreenAudio &&
-                (ownerId === localId ||
-                  (Boolean(localId) &&
-                    participant.identity === `${localId}__screen`))
-              ) {
-                pub.setSubscribed(false);
-                remoteAudioController.detach(`${ownerId}:screen_audio`);
-                syncParticipants();
-                return;
-              }
-              const streamKey = isScreenAudio
-                ? `${ownerId}:screen_audio`
-                : `${ownerId}:mic`;
-              const volume = getVolumeForStreamKey(streamKey);
-              remoteAudioController.attach(
-                streamKey,
-                track,
-                volume,
-                get().isDeafened,
-              );
-            }
-            syncParticipants();
-          },
-        );
-
-        room.on(
-          RoomEvent.TrackUnsubscribed,
-          (
-            track: RemoteTrack,
-            pub: RemoteTrackPublication,
-            participant: RemoteParticipant,
-          ) => {
-            if (track.kind === Track.Kind.Audio) {
-              const { ownerId } = resolvePublisherOwner(room, participant);
-              const isScreenAudio =
-                pub.source === Track.Source.ScreenShareAudio;
-              const streamKey = isScreenAudio
-                ? `${ownerId}:screen_audio`
-                : `${ownerId}:mic`;
-              remoteAudioController.detach(streamKey);
-            }
-            syncParticipants();
-          },
-        );
-
-        room.on(RoomEvent.Disconnected, () => {
-          if (activeRoom !== room) return;
-          clearPttReleaseTimer();
-          stopPingPolling();
-          stopHideShareBarLoop();
-          clearScreenEndedListener();
-          clearScreenTokenCache();
-          activeRoom = null;
-          remoteAudioController.cleanupAll();
-          wsClient.send({ type: "voice_leave" });
-          set({
-            connectionState: "disconnected",
-            activeServerId: null,
-            activeChannelId: null,
-            activeChannelName: null,
-            participants: [],
-            videoTracks: [],
-            watchedStreamKeys: {},
-            isScreenSharing: false,
-            isNativeScreenSharing: false,
-            nativeScreenStats: null,
-            isCameraOn: false,
-            spotlightTrackKey: null,
-            showVoiceStage: false,
-            serverMuted: false,
-            serverDeafened: false,
-            canSpeak: true,
-            canStream: true,
-            canUseSoundboard: true,
-            isPttActive: false,
-            voicePingMs: null,
-            voiceRegion: null,
-            voiceTransportType: null,
-          });
-        });
-
-        await room.connect(livekitUrl, lkToken, { autoSubscribe: true });
-
-        if (activeRoom !== room || joinSeq !== activeJoinSeq) {
-          room.removeAllListeners();
-          await room.disconnect();
-          return;
-        }
-
-        const { isDeafened } = get();
-        const micMode = useSettingsStore.getState().inputMode;
-        const serverMuted = Boolean(options?.serverMuted);
-        const serverDeafened = Boolean(options?.serverDeafened);
-        const canSpeak = options?.canSpeak !== false;
-        const canStream = options?.canStream !== false;
-        const canUseSoundboard = options?.canUseSoundboard !== false;
-        const effectiveDeafened = serverDeafened || isDeafened;
-        const shouldEnableMic =
-          micMode === "voice_activity" &&
-          !effectiveDeafened &&
-          !serverMuted &&
-          canSpeak;
-
-        if (effectiveDeafened) {
-          remoteAudioController.setDeafenedAll(true, getVolumeForStreamKey);
-        }
-
-        const finalMuted = !shouldEnableMic;
-        set({
-          connectionState: "connected",
-          isMuted: finalMuted,
-          isDeafened: effectiveDeafened,
-          serverMuted,
-          serverDeafened,
-          canSpeak,
-          canStream,
-          canUseSoundboard,
-          isPttActive: false,
-          voiceRegion: formatVoiceRegion(room, livekitUrl),
-        });
-        syncParticipants();
-        wsClient.send({
-          type: "voice_join",
-          channel_id: channel.id,
-          muted: finalMuted,
-          deafened: effectiveDeafened,
-        });
-        if (settings.voiceSoundsEnabled) {
-          playVoiceCue("join");
-        }
-        if (isTauriRuntime() && canStream && !serverMuted) {
-          void get().prewarmScreenToken(token, channel.id);
-        }
-
-        // Open hardware microphone asynchronously in background so incoming audio plays immediately
-        if (shouldEnableMic) {
-          void (async () => {
-            try {
-              await room.localParticipant.setMicrophoneEnabled(true);
-              if (activeRoom !== room || joinSeq !== activeJoinSeq) return;
-              await attachMicProcessorIfPresent(
-                room,
-                shouldSuspendMicProcessor(get()),
-              );
-              syncParticipants();
-            } catch (micErr) {
-              console.warn("Could not initialize microphone:", micErr);
-              if (activeRoom === room && joinSeq === activeJoinSeq) {
-                activeMicProcessor?.setSuspended(true);
-                set({ isMuted: true });
-                syncParticipants();
-                notifyWsVoiceStateChange(true, get().isDeafened);
-              }
-            }
-          })();
-        } else {
-          activeMicProcessor?.setSuspended(true);
-        }
-
-        stopPingPolling();
-        const refreshMetrics = () => {
-          if (activeRoom !== room) return;
-          void readRoomWebRtcMetrics(room).then(({ pingMs, transportType }) => {
-            if (activeRoom !== room) return;
-            const current = get();
-            const nextRegion =
-              formatVoiceRegion(room, livekitUrl) ?? current.voiceRegion;
-            const pingChanged =
-              pingMs !== null &&
-              (current.voicePingMs === null ||
-                Math.abs(pingMs - current.voicePingMs) >= 2);
-            const transportChanged =
-              transportType !== null &&
-              transportType !== current.voiceTransportType;
-            const regionChanged = nextRegion !== current.voiceRegion;
-
-            if (pingChanged || transportChanged || regionChanged) {
-              set({
-                ...(pingChanged ? { voicePingMs: pingMs } : {}),
-                ...(transportChanged
-                  ? { voiceTransportType: transportType }
-                  : {}),
-                ...(regionChanged ? { voiceRegion: nextRegion } : {}),
-              });
-            }
-          });
-        };
-
-        const getPingPollDelayMs = (): number => {
-          if (isAppBackgroundPaused()) return 12_000;
-          if (useSettingsStore.getState().gamingMode) return 10_000;
-          return 3_500;
-        };
-
-        const scheduleNextPingPoll = () => {
-          if (activeRoom !== room) return;
-          if (pingPollTimer !== null) {
-            window.clearTimeout(pingPollTimer);
-          }
-          pingPollTimer = window.setTimeout(() => {
-            pingPollTimer = null;
-            if (activeRoom !== room) return;
-            refreshMetrics();
-            scheduleNextPingPoll();
-          }, getPingPollDelayMs());
-        };
-
-        refreshMetrics();
-        pingWarmTimer = window.setTimeout(refreshMetrics, 1200);
-        scheduleNextPingPoll();
-        pingPowerUnsubscribe = subscribeAppPower((paused) => {
-          if (activeRoom !== room) return;
-          if (!paused) {
-            refreshMetrics();
-          }
-          scheduleNextPingPoll();
+        await connectLiveKitRoom({
+          mode: "server",
+          token,
+          serverId,
+          channelId: channel.id,
+          channelName: channel.name,
+          lkToken,
+          livekitUrl,
+          joinSeq,
+          options,
         });
       } catch (err) {
         console.error("[Voice] LiveKit connection failed:", {
@@ -1391,8 +1552,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         }
         set({
           connectionState: "disconnected",
+          activeCallMode: "none",
           activeServerId: null,
           activeChannelId: null,
+          activeDmChannelId: null,
           activeChannelName: null,
           participants: [],
           videoTracks: [],
@@ -1417,11 +1580,126 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
     },
 
+    joinDmCallRoom: async (token, dmChannelId, peerDisplayName) => {
+      if (
+        get().activeCallMode === "dm" &&
+        get().activeDmChannelId === dmChannelId &&
+        get().connectionState !== "disconnected"
+      ) {
+        return;
+      }
+
+      const joinSeq = ++activeJoinSeq;
+      const wasServerConnected =
+        get().connectionState === "connected" &&
+        get().activeCallMode === "server";
+      if (wasServerConnected) {
+        wsClient.send({ type: "voice_leave" });
+      }
+
+      set({
+        connectionState: "connecting",
+        activeCallMode: "dm",
+        activeServerId: null,
+        activeChannelId: dmChannelId,
+        activeDmChannelId: dmChannelId,
+        activeChannelName: peerDisplayName,
+        participants: [],
+        videoTracks: [],
+        watchedStreamKeys: {},
+        isScreenSharing: false,
+        isNativeScreenSharing: false,
+        nativeScreenStats: null,
+        isCameraOn: false,
+        spotlightTrackKey: null,
+        showVoiceStage: false,
+        isPttActive: false,
+        voicePingMs: null,
+        voiceRegion: null,
+        voiceTransportType: null,
+        error: null,
+      });
+
+      let livekitUrl = "";
+      try {
+        const [, tokenResponse] = await Promise.all([
+          detachCurrentRoom(),
+          api.createDmCallToken(token, dmChannelId, false),
+        ]);
+
+        if (joinSeq !== activeJoinSeq) {
+          return;
+        }
+
+        const { token: lkToken, url } = tokenResponse;
+        livekitUrl = url.trim();
+
+        await connectLiveKitRoom({
+          mode: "dm",
+          token,
+          serverId: null,
+          channelId: dmChannelId,
+          channelName: peerDisplayName,
+          lkToken,
+          livekitUrl,
+          joinSeq,
+        });
+      } catch (err) {
+        console.error("[DM Call] LiveKit connection failed:", {
+          dmChannelId,
+          url: livekitUrl,
+          error: err,
+        });
+
+        await detachCurrentRoom();
+        set({
+          connectionState: "disconnected",
+          activeCallMode: "none",
+          activeServerId: null,
+          activeChannelId: null,
+          activeDmChannelId: null,
+          activeChannelName: null,
+          participants: [],
+          videoTracks: [],
+          watchedStreamKeys: {},
+          isScreenSharing: false,
+          isNativeScreenSharing: false,
+          nativeScreenStats: null,
+          isCameraOn: false,
+          spotlightTrackKey: null,
+          showVoiceStage: false,
+          serverMuted: false,
+          serverDeafened: false,
+          canSpeak: true,
+          canStream: true,
+          canUseSoundboard: true,
+          isPttActive: false,
+          voicePingMs: null,
+          voiceRegion: null,
+          voiceTransportType: null,
+          error: formatVietnameseError(
+            err,
+            "Không thể kết nối âm thanh cuộc gọi 1-1.",
+          ),
+        });
+      }
+    },
+
+    sendDmSoundboardPacket: async (payload) => {
+      if (!activeRoom || get().activeCallMode !== "dm") return;
+      const bytes = new TextEncoder().encode(
+        JSON.stringify({ type: "dm_soundboard", ...payload }),
+      );
+      await activeRoom.localParticipant.publishData(bytes, { reliable: true });
+    },
+
     disconnect: async () => {
       activeJoinSeq += 1;
-      const wasConnected = get().connectionState !== "disconnected";
+      const wasServerVoice =
+        get().connectionState !== "disconnected" &&
+        get().activeCallMode === "server";
       await detachCurrentRoom();
-      if (wasConnected) {
+      if (wasServerVoice) {
         wsClient.send({ type: "voice_leave" });
         if (useSettingsStore.getState().voiceSoundsEnabled) {
           playVoiceCue("leave");
@@ -1429,8 +1707,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
       set({
         connectionState: "disconnected",
+        activeCallMode: "none",
         activeServerId: null,
         activeChannelId: null,
+        activeDmChannelId: null,
         activeChannelName: null,
         participants: [],
         videoTracks: [],
@@ -1739,10 +2019,32 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     setParticipantVolume: (identity, volume) => {
       const clamped = Math.max(0, Math.min(200, Math.round(volume)));
-      useSettingsStore.getState().setUserVolume(identity, clamped);
+      const settings = useSettingsStore.getState();
+      if (clamped > 0 && settings.localMutedUsers[identity]) {
+        settings.setUserLocalMuted(identity, false);
+      }
+      settings.setUserVolume(identity, clamped);
+      const effectiveVolume =
+        useSettingsStore.getState().localMutedUsers[identity] ? 0 : clamped;
       remoteAudioController.setVolume(
         `${identity}:mic`,
-        clamped,
+        effectiveVolume,
+        get().isDeafened,
+      );
+      syncParticipants();
+    },
+
+    setParticipantLocalMuted: (identity, muted) => {
+      const settings = useSettingsStore.getState();
+      settings.setUserLocalMuted(identity, muted);
+      let restoredVolume = settings.userVolumes[identity] ?? 100;
+      if (!muted && restoredVolume === 0) {
+        restoredVolume = 100;
+        settings.setUserVolume(identity, 100);
+      }
+      remoteAudioController.setVolume(
+        `${identity}:mic`,
+        muted ? 0 : restoredVolume,
         get().isDeafened,
       );
       syncParticipants();
@@ -2018,9 +2320,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
 
       const now = Date.now();
+      const cacheKey = `${state.activeCallMode}:${targetChannelId}`;
       if (
         cachedScreenToken &&
-        cachedScreenToken.channelId === targetChannelId &&
+        cachedScreenToken.channelId === cacheKey &&
         now - cachedScreenToken.fetchedAt < SCREEN_TOKEN_TTL_MS
       ) {
         return {
@@ -2031,7 +2334,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
       if (
         pendingScreenTokenFetch &&
-        pendingScreenTokenFetch.channelId === targetChannelId
+        pendingScreenTokenFetch.channelId === cacheKey
       ) {
         try {
           return await pendingScreenTokenFetch.promise;
@@ -2040,12 +2343,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         }
       }
 
-      const promise = api
-        .createScreenToken(token, targetChannelId)
+      const promise = fetchScreenTokenForActiveMode(token, targetChannelId)
         .then((res) => {
           cachedScreenToken = {
-            channelId: targetChannelId,
-            url: res.url.trim(),
+            channelId: cacheKey,
+            url: res.url,
             token: res.token,
             fetchedAt: Date.now(),
           };
@@ -2061,7 +2363,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         });
 
       pendingScreenTokenFetch = {
-        channelId: targetChannelId,
+        channelId: cacheKey,
         promise,
       };
 
@@ -2089,6 +2391,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
 
       const targetChannelId = state.activeChannelId;
+      const cacheKey = `${state.activeCallMode}:${targetChannelId}`;
       const quality = options.quality ?? state.screenShareQuality;
       const shareAudio = options.audio ?? state.screenShareAudio;
       const preset = SCREEN_SHARE_PRESETS[quality];
@@ -2110,7 +2413,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         const now = Date.now();
         if (
           cachedScreenToken &&
-          cachedScreenToken.channelId === targetChannelId &&
+          cachedScreenToken.channelId === cacheKey &&
           now - cachedScreenToken.fetchedAt < SCREEN_TOKEN_TTL_MS
         ) {
           tokenResponse = {
@@ -2119,14 +2422,17 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           };
         } else if (
           pendingScreenTokenFetch &&
-          pendingScreenTokenFetch.channelId === targetChannelId
+          pendingScreenTokenFetch.channelId === cacheKey
         ) {
           tokenResponse = await pendingScreenTokenFetch.promise;
         } else {
-          const fresh = await api.createScreenToken(token, targetChannelId);
+          const fresh = await fetchScreenTokenForActiveMode(
+            token,
+            targetChannelId,
+          );
           cachedScreenToken = {
-            channelId: targetChannelId,
-            url: fresh.url.trim(),
+            channelId: cacheKey,
+            url: fresh.url,
             token: fresh.token,
             fetchedAt: Date.now(),
           };
@@ -2464,7 +2770,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     syncVoicePresenceToWs: () => {
       const state = get();
-      if (state.connectionState === "connected" && state.activeChannelId) {
+      if (
+        state.connectionState === "connected" &&
+        state.activeCallMode === "server" &&
+        state.activeChannelId
+      ) {
         wsClient.send({
           type: "voice_join",
           channel_id: state.activeChannelId,

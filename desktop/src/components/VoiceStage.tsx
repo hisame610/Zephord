@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { isAppBackgroundPaused, subscribeAppPower } from "../lib/appPower";
 import { useStreamHudVisibility } from "../hooks/useStreamHudVisibility";
+import { useChatStore, type VoiceContextMenuState } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import {
   useVoiceStore,
@@ -29,7 +30,7 @@ import { GoLiveModal } from "./GoLiveModal";
 import { PersistentStreamVideo } from "./PersistentStreamVideo";
 import { ZephordSlider } from "./ui/ZephordSlider";
 
-interface VideoTileProps {
+export interface VideoTileProps {
   item: VoiceVideoTrackItem;
   isWatching: boolean;
   isSpotlight: boolean;
@@ -46,6 +47,7 @@ interface VideoTileProps {
   onSetStreamVolume: (participantId: string, volume: number) => void;
   onToggleLayout: () => void;
   onStopScreenShare: () => void;
+  onOpenVoiceContextMenu: (menu: VoiceContextMenuState) => void;
 }
 
 function formatVideoCodecLabel(mimeType?: string): string | null {
@@ -73,7 +75,7 @@ const TOP_HUD_GRADIENT =
 const BOTTOM_HUD_GRADIENT =
   "linear-gradient(0deg, rgba(13, 9, 24, 0.92) 0%, rgba(13, 9, 24, 0.55) 65%, rgba(13, 9, 24, 0) 100%)";
 
-const VideoTile = memo(function VideoTile({
+export const VideoTile = memo(function VideoTile({
   item,
   isWatching,
   isSpotlight,
@@ -90,6 +92,7 @@ const VideoTile = memo(function VideoTile({
   onSetStreamVolume,
   onToggleLayout,
   onStopScreenShare,
+  onOpenVoiceContextMenu,
 }: VideoTileProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
@@ -332,10 +335,25 @@ const VideoTile = memo(function VideoTile({
   return (
     <div
       ref={containerRef}
+      data-zephord-context={!minimized ? "voice-participant" : undefined}
       onMouseEnter={containerHandlers.onMouseEnter}
       onMouseMove={containerHandlers.onMouseMove}
       onMouseLeave={containerHandlers.onMouseLeave}
       onPointerDown={containerHandlers.onPointerDown}
+      onContextMenu={(e) => {
+        if (minimized) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (isFullscreen) return;
+        onOpenVoiceContextMenu({
+          userId: item.participantId,
+          displayName: item.participantName,
+          avatarUrl: null,
+          isLocal: item.isLocal,
+          x: e.clientX,
+          y: e.clientY,
+        });
+      }}
       onClick={() => {
         if (isRecentTouch()) return;
         if (!minimized && isWatching && item.track) {
@@ -606,6 +624,7 @@ export function VoiceStage({
   const stopWatchingStream = useVoiceStore((s) => s.stopWatchingStream);
   const resubscribeStream = useVoiceStore((s) => s.resubscribeStream);
   const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const openVoiceContextMenu = useChatStore((s) => s.openVoiceContextMenu);
   const [showSwitchSourceModal, setShowSwitchSourceModal] = useState(false);
 
   const isTrackWatched = (item: VoiceVideoTrackItem) =>
@@ -951,6 +970,7 @@ export function VoiceStage({
                     onSetStreamVolume={setStreamVolume}
                     onToggleLayout={onToggleLayout}
                     onStopScreenShare={handleStopScreenShare}
+                    onOpenVoiceContextMenu={openVoiceContextMenu}
                   />
                 </div>
               );

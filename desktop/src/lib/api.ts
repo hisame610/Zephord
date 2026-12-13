@@ -1,13 +1,20 @@
 import { formatVietnameseError } from "./errorMessages";
 import type {
+  ActiveDmCall,
   Attachment,
   AuthResponse,
   Channel,
   ChannelKind,
   ChannelPermissionOverwrite,
   ChannelReadStateResponse,
+  DmCallTokenResponse,
+  DmChannel,
+  DmMessage,
+  FriendsOverviewResponse,
+  FriendshipItem,
   Invite,
   Message,
+  MessageReactionSummary,
   OtpActionResponse,
   PublicUserProfile,
   QrInitResponse,
@@ -713,6 +720,238 @@ export const api = {
     return request<{ deleted: boolean; id: string }>(
       `/api/v1/servers/${serverId}/sounds/${soundId}`,
       { method: "DELETE" },
+      token,
+    );
+  },
+
+  // --- Friends & Blocks ---
+  getFriends(token: string): Promise<FriendsOverviewResponse> {
+    return request<FriendsOverviewResponse>("/api/v1/friends", {}, token);
+  },
+
+  sendFriendRequest(
+    token: string,
+    payload: { username?: string; target_user_id?: string },
+  ): Promise<FriendshipItem> {
+    return request<FriendshipItem>(
+      "/api/v1/friends/request",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  acceptFriendRequest(
+    token: string,
+    friendshipId: string,
+  ): Promise<FriendshipItem> {
+    return request<FriendshipItem>(
+      `/api/v1/friends/${friendshipId}/accept`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  removeFriend(token: string, targetUserId: string): Promise<void> {
+    return request<void>(
+      `/api/v1/friends/${targetUserId}`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
+  blockUser(
+    token: string,
+    targetUserId: string,
+  ): Promise<{ blocked: boolean; blocked_id: string }> {
+    return request<{ blocked: boolean; blocked_id: string }>(
+      `/api/v1/users/${targetUserId}/block`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  unblockUser(token: string, targetUserId: string): Promise<void> {
+    return request<void>(
+      `/api/v1/users/${targetUserId}/block`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
+  // --- Direct Messages & 1-1 Calls ---
+  listDmChannels(token: string): Promise<DmChannel[]> {
+    return request<DmChannel[]>("/api/v1/dms", {}, token);
+  },
+
+  getOrCreateDmChannel(
+    token: string,
+    targetUserId: string,
+  ): Promise<DmChannel> {
+    return request<DmChannel>(
+      "/api/v1/dms",
+      {
+        method: "POST",
+        body: JSON.stringify({ target_user_id: targetUserId }),
+      },
+      token,
+    );
+  },
+
+  getDmMessages(
+    token: string,
+    dmChannelId: string,
+    params?: { limit?: number; before?: string },
+  ): Promise<DmMessage[]> {
+    const query = new URLSearchParams();
+    if (params?.limit) query.set("limit", String(params.limit));
+    if (params?.before) query.set("before", params.before);
+    const qs = query.toString();
+    return request<DmMessage[]>(
+      `/api/v1/dms/${dmChannelId}/messages${qs ? `?${qs}` : ""}`,
+      {},
+      token,
+    );
+  },
+
+  sendDmMessage(
+    token: string,
+    dmChannelId: string,
+    payload: {
+      content: string;
+      reply_to_id?: string | null;
+      attachment_ids?: string[];
+      attachment_url?: string | null;
+      attachment_name?: string | null;
+      attachment_type?: string | null;
+    },
+  ): Promise<DmMessage> {
+    return request<DmMessage>(
+      `/api/v1/dms/${dmChannelId}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  editDmMessage(
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+    content: string,
+  ): Promise<DmMessage> {
+    return request<DmMessage>(
+      `/api/v1/dms/${dmChannelId}/messages/${messageId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ content }),
+      },
+      token,
+    );
+  },
+
+  deleteDmMessage(
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+  ): Promise<void> {
+    return request<void>(
+      `/api/v1/dms/${dmChannelId}/messages/${messageId}`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
+  toggleDmReaction(
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+    emoji: string,
+  ): Promise<MessageReactionSummary[]> {
+    return request<MessageReactionSummary[]>(
+      `/api/v1/dms/${dmChannelId}/messages/${messageId}/reactions`,
+      {
+        method: "POST",
+        body: JSON.stringify({ emoji }),
+      },
+      token,
+    );
+  },
+
+  markDmRead(token: string, dmChannelId: string): Promise<void> {
+    return request<void>(
+      `/api/v1/dms/${dmChannelId}/read`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  sendDmTyping(token: string, dmChannelId: string): Promise<void> {
+    return request<void>(
+      `/api/v1/dms/${dmChannelId}/typing`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  startDmCall(token: string, dmChannelId: string): Promise<ActiveDmCall> {
+    return request<ActiveDmCall>(
+      `/api/v1/dms/${dmChannelId}/call/start`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  acceptDmCall(token: string, dmChannelId: string): Promise<ActiveDmCall> {
+    return request<ActiveDmCall>(
+      `/api/v1/dms/${dmChannelId}/call/accept`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  declineDmCall(token: string, dmChannelId: string): Promise<void> {
+    return request<void>(
+      `/api/v1/dms/${dmChannelId}/call/decline`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  endDmCall(token: string, dmChannelId: string): Promise<void> {
+    return request<void>(
+      `/api/v1/dms/${dmChannelId}/call/end`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  getDmCallState(
+    token: string,
+    dmChannelId: string,
+  ): Promise<{ active_call: ActiveDmCall | null }> {
+    return request<{ active_call: ActiveDmCall | null }>(
+      `/api/v1/dms/${dmChannelId}/call/state`,
+      {},
+      token,
+    );
+  },
+
+  createDmCallToken(
+    token: string,
+    dmChannelId: string,
+    isScreenShare = false,
+  ): Promise<DmCallTokenResponse> {
+    return request<DmCallTokenResponse>(
+      `/api/v1/dms/${dmChannelId}/call/token`,
+      {
+        method: "POST",
+        body: JSON.stringify({ is_screen_share: isScreenShare }),
+      },
       token,
     );
   },

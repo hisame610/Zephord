@@ -457,10 +457,171 @@ export type ServerWsEvent =
       triggered_by_name: string;
     }
   | {
+      type: "user_presence_updated";
+      user_id: string;
+      status: string;
+    }
+  | {
+      type: "friend_request_received";
+      friendship: FriendshipItem;
+    }
+  | {
+      type: "friend_request_accepted";
+      friendship: FriendshipItem;
+    }
+  | {
+      type: "friend_removed";
+      user_id: string;
+      peer_id: string;
+    }
+  | {
+      type: "user_block_updated";
+      blocker_id: string;
+      blocked_id: string;
+      blocked: boolean;
+    }
+  | {
+      type: "dm_message_created";
+      dm_channel_id: string;
+      message: DmMessage;
+    }
+  | {
+      type: "dm_message_updated";
+      dm_channel_id: string;
+      message: DmMessage;
+    }
+  | {
+      type: "dm_message_deleted";
+      dm_channel_id: string;
+      message_id: string;
+    }
+  | {
+      type: "dm_reaction_updated";
+      dm_channel_id: string;
+      message_id: string;
+      reactions: MessageReactionSummary[];
+    }
+  | {
+      type: "dm_typing";
+      dm_channel_id: string;
+      user_id: string;
+      username: string;
+      display_name: string | null;
+    }
+  | {
+      type: "dm_call_incoming";
+      dm_channel_id: string;
+      call_id: string;
+      caller: DmCallParticipantSummary;
+      started_at: string;
+    }
+  | {
+      type: "dm_call_accepted";
+      dm_channel_id: string;
+      call_id: string;
+      accepted_by: string;
+      accepted_at: string;
+    }
+  | {
+      type: "dm_call_declined";
+      dm_channel_id: string;
+      call_id: string;
+      declined_by: string;
+    }
+  | {
+      type: "dm_call_ended";
+      dm_channel_id: string;
+      call_id: string;
+      ended_by: string;
+    }
+  | {
+      type: "dm_call_missed";
+      dm_channel_id: string;
+      call_id: string;
+      caller_id: string;
+    }
+  | {
       type: "error";
       message: string;
       client_temp_id?: string;
     };
+
+export interface FriendshipItem {
+  id: string;
+  peer: PublicUserProfile;
+  requester_id: string;
+  status: "pending" | "accepted" | string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BlockedUserItem {
+  user: PublicUserProfile;
+  created_at: string;
+}
+
+export interface FriendsOverviewResponse {
+  friends: FriendshipItem[];
+  incoming_requests: FriendshipItem[];
+  outgoing_requests: FriendshipItem[];
+  blocked_users: BlockedUserItem[];
+}
+
+export interface DmCallParticipantSummary {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+}
+
+export interface ActiveDmCall {
+  call_id: string;
+  dm_channel_id: string;
+  caller_id: string;
+  callee_id: string;
+  status: "ringing" | "active" | string;
+  started_at: string;
+  accepted_at: string | null;
+}
+
+export interface DmChannel {
+  id: string;
+  peer: PublicUserProfile;
+  last_message_at: string;
+  last_message_preview: string | null;
+  unread_count: number;
+  is_blocked_by_me: boolean;
+  is_blocked_by_peer: boolean;
+  active_call: ActiveDmCall | null;
+  created_at: string;
+}
+
+export interface DmMessageReplyPreview {
+  id: string;
+  sender_display_name: string;
+  content: string;
+}
+
+export interface DmMessage {
+  id: string;
+  dm_channel_id: string;
+  sender_id: string;
+  content: string;
+  attachment_url: string | null;
+  attachment_name: string | null;
+  attachment_type: string | null;
+  edited_at: string | null;
+  created_at: string;
+  reply_to: DmMessageReplyPreview | null;
+  reactions: MessageReactionSummary[];
+  attachments: Attachment[];
+}
+
+export interface DmCallTokenResponse {
+  token: string;
+  url: string;
+  room: string;
+}
 
 export type MicMode = "voice_activity" | "push_to_talk";
 

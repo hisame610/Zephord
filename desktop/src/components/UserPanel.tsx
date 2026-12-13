@@ -1,9 +1,10 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   MessageSquare,
   Monitor,
   MonitorOff,
   Music,
+  Phone,
   PhoneOff,
   Radio,
   Tv,
@@ -11,6 +12,7 @@ import {
   VideoOff,
 } from "lucide-react";
 import { formatKeyCode } from "../hooks/usePushToTalk";
+import { formatCallDuration } from "../lib/callSound";
 import {
   hasPermission,
   PERM,
@@ -19,6 +21,8 @@ import {
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
+import { useDmCallStore } from "../stores/useDmCallStore";
+import { useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
   ChannelPermissionOverwrite,
@@ -64,6 +68,7 @@ export function UserPanel() {
   const user = useAuthStore((s) => s.user);
 
   const connectionState = useVoiceStore((s) => s.connectionState);
+  const activeCallMode = useVoiceStore((s) => s.activeCallMode);
   const voiceServerId = useVoiceStore((s) => s.activeServerId);
   const voiceChannelId = useVoiceStore((s) => s.activeChannelId);
   const activeChannelName = useVoiceStore((s) => s.activeChannelName);
@@ -72,6 +77,18 @@ export function UserPanel() {
   const isCameraOn = useVoiceStore((s) => s.isCameraOn);
   const showVoiceStage = useVoiceStore((s) => s.showVoiceStage);
   const voiceError = useVoiceStore((s) => s.error);
+
+  const dmCallStatus = useDmCallStore((s) => s.status);
+  const dmCallChannelId = useDmCallStore((s) => s.dmChannelId);
+  const dmCallPeerUser = useDmCallStore((s) => s.peerUser);
+  const dmCallStartedAt = useDmCallStore((s) => s.startedAt);
+  const dmCallAcceptedAt = useDmCallStore((s) => s.acceptedAt);
+  const endDmCall = useDmCallStore((s) => s.endCall);
+
+  const isHomeActive = useSocialStore((s) => s.isHomeActive);
+  const activeHomeMode = useSocialStore((s) => s.activeHomeMode);
+  const activeDmChannelId = useSocialStore((s) => s.activeDmChannelId);
+  const selectDmChannel = useSocialStore((s) => s.selectDmChannel);
 
   const disconnect = useVoiceStore((s) => s.disconnect);
   const stopScreenShare = useVoiceStore((s) => s.stopScreenShare);
@@ -91,9 +108,36 @@ export function UserPanel() {
 
   const [showGoLiveModal, setShowGoLiveModal] = useState(false);
   const [showSoundboard, setShowSoundboard] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const isDmCallRunning =
+    dmCallStatus === "outgoing_ringing" || dmCallStatus === "active";
+
+  useEffect(() => {
+    if (dmCallStatus !== "active") return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [dmCallStatus]);
 
   if (!user) return null;
-  if (!voiceError && connectionState === "disconnected") return null;
+  if (!voiceError && connectionState === "disconnected" && !isDmCallRunning) {
+    return null;
+  }
+
+  const dmPeerName =
+    (dmCallPeerUser?.display_name || "").trim() ||
+    dmCallPeerUser?.username ||
+    activeChannelName ||
+    "Bạn bè";
+  const isViewingThisDm =
+    isHomeActive &&
+    activeHomeMode === "dm" &&
+    activeDmChannelId === dmCallChannelId;
+  const dmDurationText = formatCallDuration(
+    dmCallAcceptedAt ?? dmCallStartedAt,
+    nowMs,
+  );
 
   const voiceServer = voiceServerId
     ? (servers.find((s) => s.id === voiceServerId) ?? null)
@@ -142,7 +186,113 @@ export function UserPanel() {
         </div>
       )}
 
-      {connectionState !== "disconnected" && (
+      {isDmCallRunning && dmCallChannelId ? (
+        <div className="border-t border-purple-500/25 bg-[#19122b] px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (token && dmCallChannelId) {
+                  void selectDmChannel(token, dmCallChannelId);
+                }
+              }}
+              className="min-w-0 flex-1 text-left transition hover:opacity-90"
+              title="Quay lại khung chat cuộc gọi 1-1"
+            >
+              <div className="flex items-center justify-between gap-1.5 text-xs font-semibold">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Phone
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      dmCallStatus === "active"
+                        ? "text-[#23a55a]"
+                        : "text-[#e879f9]"
+                    }`}
+                  />
+                  <span
+                    className={`truncate ${
+                      dmCallStatus === "active"
+                        ? "text-[#23a55a]"
+                        : "text-[#e879f9]"
+                    }`}
+                  >
+                    {dmCallStatus === "active"
+                      ? `Đang gọi với ${dmPeerName} · ${dmDurationText}`
+                      : `Đang đổ chuông tới ${dmPeerName}...`}
+                  </span>
+                </span>
+                <VoicePingBadge />
+              </div>
+              <div className="truncate text-[11px] text-[#b4a7d6]">
+                {isViewingThisDm
+                  ? "Đang trong cuộc gọi 1-1"
+                  : "Bấm để quay lại cuộc gọi"}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              title="Kết thúc cuộc gọi"
+              onClick={() => void endDmCall(token)}
+              className="shrink-0 rounded-lg bg-rose-600/90 p-1.5 text-white transition hover:bg-rose-500"
+            >
+              <PhoneOff className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {connectionState === "connected" && activeCallMode === "dm" && (
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => void toggleCamera()}
+                title={isCameraOn ? "Tắt Camera" : "Bật Camera"}
+                className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+                  isCameraOn
+                    ? "bg-[#23a55a] text-white"
+                    : "bg-[#251c38] text-[#ede9fe] hover:bg-[#342750]"
+                }`}
+              >
+                {isCameraOn ? (
+                  <Video className="h-3.5 w-3.5" />
+                ) : (
+                  <VideoOff className="h-3.5 w-3.5" />
+                )}
+                <span>Camera</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (isScreenSharing) {
+                    setShowGoLiveModal(false);
+                    void stopScreenShare();
+                  } else {
+                    setShowSoundboard(false);
+                    setShowGoLiveModal(true);
+                  }
+                }}
+                title={
+                  isScreenSharing
+                    ? "Dừng chia sẻ màn hình"
+                    : "Phát trực tiếp Zephord"
+                }
+                className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+                  isScreenSharing
+                    ? "bg-rose-600 text-white hover:bg-rose-500"
+                    : "bg-[#251c38] text-[#ede9fe] hover:bg-[#342750]"
+                }`}
+              >
+                {isScreenSharing ? (
+                  <MonitorOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Monitor className="h-3.5 w-3.5" />
+                )}
+                <span>{isScreenSharing ? "Dừng phát" : "Chia sẻ"}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        connectionState !== "disconnected" && (
         <div className="px-3 py-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0 flex-1">
@@ -173,6 +323,7 @@ export function UserPanel() {
                   type="button"
                   title="Mở chat phòng thoại"
                   onClick={() => {
+                    useSocialStore.getState().exitHome();
                     void selectChannel(token, voiceChannelId);
                   }}
                   className={`rounded p-1.5 transition hover:bg-[#35373c] ${
@@ -188,7 +339,13 @@ export function UserPanel() {
               <button
                 type="button"
                 title="Ngắt kết nối phòng thoại"
-                onClick={() => void disconnect()}
+                onClick={() => {
+                  if (activeCallMode === "dm") {
+                    void endDmCall(token);
+                  } else {
+                    void disconnect();
+                  }
+                }}
                 className="shrink-0 rounded p-1.5 text-[#b5bac1] transition hover:bg-[#35373c] hover:text-rose-400"
               >
                 <PhoneOff className="h-4 w-4" />
@@ -308,6 +465,7 @@ export function UserPanel() {
             </div>
           )}
         </div>
+        )
       )}
 
       {showSoundboard &&
