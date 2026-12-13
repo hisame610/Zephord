@@ -1,0 +1,66 @@
+/* Zephord Custom SVG Cursors - 0% CPU Native CSS Cursors */
+
+html.zp-custom-cursor,
+html.zp-custom-cursor body {
+  cursor: url("/cursors/zp-default.svg") 2 2, default;
+}
+
+/* Interactive controls -> glowing purple-pink pointer hand */
+html.zp-custom-cursor a,
+html.zp-custom-cursor button,
+html.zp-custom-cursor [role="button"],
+html.zp-custom-cursor [role="menuitem"],
+html.zp-custom-cursor [role="option"],
+html.zp-custom-cursor [role="tab"],
+html.zp-custom-cursor [role="switch"],
+html.zp-custom-cursor [role="checkbox"],
+html.zp-custom-cursor [role="radio"],
+html.zp-custom-cursor summary,
+html.zp-custom-cursor label[for],
+html.zp-custom-cursor input[type="checkbox"],
+html.zp-custom-cursor input[type="radio"],
+html.zp-custom-cursor input[type="range"],
+html.zp-custom-cursor .cursor-pointer {
+  cursor: url("/cursors/zp-pointer.svg") 10 2, pointer;
+}
+
+/* Text inputs & editable surfaces */
+html.zp-custom-cursor input[type="text"],
+html.zp-custom-cursor input[type="email"],
+html.zp-custom-cursor input[type="password"],
+html.zp-custom-cursor input[type="search"],
+html.zp-custom-cursor input[type="url"],
+html.zp-custom-cursor input[type="number"],
+html.zp-custom-cursor textarea,
+html.zp-custom-cursor [contenteditable="true"],
+html.zp-custom-cursor .cursor-text {
+  cursor: url("/cursors/zp-text.svg") 16 16, text;
+}
+
+/* Drag & Grab surfaces */
+html.zp-custom-cursor .cursor-grab {
+  cursor: url("/cursors/zp-grab.svg") 16 16, grab;
+}
+
+html.zp-custom-cursor .cursor-grabbing,
+html.zp-custom-cursor .cursor-grab:active,
+html.zp-custom-cursor .active\:cursor-grabbing:active,
+html.zp-custom-cursor input[type="range"]:active,
+html.zp-custom-cursor .zp-slider:active {
+  cursor: url("/cursors/zp-grabbing.svg") 16 16, grabbing;
+}
+
+/* Disabled / locked controls (higher priority than pointer & grab) */
+html.zp-custom-cursor button:disabled,
+html.zp-custom-cursor input:disabled,
+html.zp-custom-cursor textarea:disabled,
+html.zp-custom-cursor [aria-disabled="true"],
+html.zp-custom-cursor .cursor-not-allowed {
+  cursor: url("/cursors/zp-not-allowed.svg") 16 16, not-allowed;
+}
+
+/* Preserve hidden cursor in fullscreen stream idle mode */
+html.zp-custom-cursor .cursor-none,
+html.zp-custom-cursor .cursor-none * {
+  cursor: none !important;
+}

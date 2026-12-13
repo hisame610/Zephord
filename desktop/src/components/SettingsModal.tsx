@@ -121,11 +121,15 @@ export function SettingsModal({
   const wallpaperVersion = useSettingsStore((s) => s.wallpaperVersion);
   const backgroundDimming = useSettingsStore((s) => s.backgroundDimming);
   const backgroundBlur = useSettingsStore((s) => s.backgroundBlur);
+  const customCursorEnabled = useSettingsStore((s) => s.customCursorEnabled);
 
   const updateSettings = useSettingsStore((s) => s.updateSettings);
   const setSoundboardVolume = useSettingsStore((s) => s.setSoundboardVolume);
   const bumpWallpaperVersion = useSettingsStore((s) => s.bumpWallpaperVersion);
   const setGamingMode = useSettingsStore((s) => s.setGamingMode);
+  const setCustomCursorEnabled = useSettingsStore(
+    (s) => s.setCustomCursorEnabled,
+  );
   const setMinimizeToTraySetting = useSettingsStore(
     (s) => s.setMinimizeToTraySetting,
   );
@@ -1295,6 +1299,81 @@ export function SettingsModal({
                           }
                           ariaLabel="Chọn màu nhấn tùy ý"
                         />
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Custom Cursor Toggle */}
+                  <section className="space-y-3 rounded-xl border border-[#1e1f22] bg-[#2b2d31] p-5">
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
+                          Con trỏ chuột Zephord
+                        </h3>
+                        <p className="mt-1 text-[11px] leading-relaxed text-[#949ba4]">
+                          Dùng con trỏ mũi tên ZP và bàn tay phát sáng tông tím hồng (0% CPU). Tắt để quay về con trỏ mặc định của hệ thống.
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={customCursorEnabled}
+                        aria-label="Bật tắt Con trỏ chuột Zephord"
+                        onClick={() =>
+                          setCustomCursorEnabled(!customCursorEnabled)
+                        }
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition ${
+                          customCursorEnabled
+                            ? "border-[#d946ef] bg-gradient-to-r from-[#8b3dff] to-[#d946ef]"
+                            : "border-purple-500/25 bg-[#120d1d]"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                            customCursorEnabled
+                              ? "translate-x-5"
+                              : "translate-x-1"
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <div className="flex items-center gap-3 rounded-xl border border-purple-500/20 bg-[#160f26] px-3 py-2.5">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-purple-500/20 bg-[#120d1d]">
+                          <img
+                            src="/cursors/zp-default.svg"
+                            alt="Con trỏ vùng thường"
+                            className="h-7 w-7"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white">
+                            Vùng thường
+                          </div>
+                          <div className="text-[10px] text-[#9a8ec2]">
+                            Mũi tên tím &amp; nhãn ZP
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 rounded-xl border border-purple-500/20 bg-[#160f26] px-3 py-2.5">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-purple-500/20 bg-[#120d1d]">
+                          <img
+                            src="/cursors/zp-pointer.svg"
+                            alt="Con trỏ tương tác"
+                            className="h-7 w-7"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white">
+                            Tương tác
+                          </div>
+                          <div className="text-[10px] text-[#9a8ec2]">
+                            Bàn tay phát sáng
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </section>

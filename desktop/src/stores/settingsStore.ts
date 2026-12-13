@@ -11,6 +11,12 @@ const SETTINGS_STORAGE_KEY = "zephord_settings_v1";
 const LEGACY_MIC_MODE_KEY = "zephord_mic_mode";
 const LEGACY_PTT_KEY = "zephord_ptt_key";
 const LEGACY_VOLUMES_KEY = "zephord_participant_volumes";
+const CUSTOM_CURSOR_KEY = "zephord_custom_cursor";
+
+export function applyCustomCursorClass(enabled: boolean): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.classList.toggle("zp-custom-cursor", enabled);
+}
 
 export interface AppSettingsData {
   audioInputId: string;
@@ -44,6 +50,7 @@ export interface AppSettingsData {
   hasLocalWallpaper: boolean;
   backgroundDimming: number;
   backgroundBlur: number;
+  customCursorEnabled: boolean;
   gamingMode: boolean;
   minimizeToTray: boolean;
 }
@@ -79,6 +86,7 @@ const DEFAULT_SETTINGS: AppSettingsData = {
   hasLocalWallpaper: false,
   backgroundDimming: 72,
   backgroundBlur: 0,
+  customCursorEnabled: true,
   gamingMode: false,
   minimizeToTray: true,
 };
@@ -174,6 +182,13 @@ function loadInitialSettings(): AppSettingsData {
       }
     }
 
+    const rawCursorPref = localStorage.getItem(CUSTOM_CURSOR_KEY);
+    if (rawCursorPref === "false") {
+      base.customCursorEnabled = false;
+    } else if (rawCursorPref === "true") {
+      base.customCursorEnabled = true;
+    }
+
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AppSettingsData>;
@@ -256,6 +271,12 @@ function loadInitialSettings(): AppSettingsData {
           backgroundBlur: clampBlur(
             parsed.backgroundBlur ?? base.backgroundBlur,
           ),
+          customCursorEnabled:
+            rawCursorPref === "false"
+              ? false
+              : rawCursorPref === "true"
+                ? true
+                : (parsed.customCursorEnabled ?? base.customCursorEnabled),
         };
       }
     }
@@ -304,10 +325,12 @@ function persistSettings(state: AppSettingsData): void {
       hasLocalWallpaper: state.hasLocalWallpaper,
       backgroundDimming: state.backgroundDimming,
       backgroundBlur: state.backgroundBlur,
+      customCursorEnabled: state.customCursorEnabled,
       gamingMode: state.gamingMode,
       minimizeToTray: state.minimizeToTray,
     };
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(serializable));
+    localStorage.setItem(CUSTOM_CURSOR_KEY, String(serializable.customCursorEnabled));
     localStorage.setItem(LEGACY_MIC_MODE_KEY, serializable.inputMode);
     localStorage.setItem(LEGACY_PTT_KEY, serializable.pttKey);
     localStorage.setItem(
@@ -329,6 +352,7 @@ interface SettingsState extends AppSettingsData {
   toggleSoundboardMuted: () => void;
   setGamingMode: (enabled: boolean) => void;
   toggleGamingMode: () => void;
+  setCustomCursorEnabled: (enabled: boolean) => void;
   setMinimizeToTraySetting: (enabled: boolean) => void;
 }
 
@@ -390,10 +414,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         partial.backgroundDimming ?? prev.backgroundDimming,
       ),
       backgroundBlur: clampBlur(partial.backgroundBlur ?? prev.backgroundBlur),
+      customCursorEnabled:
+        partial.customCursorEnabled ?? prev.customCursorEnabled,
       gamingMode: partial.gamingMode ?? prev.gamingMode,
       minimizeToTray: partial.minimizeToTray ?? prev.minimizeToTray,
     };
     persistSettings(next);
+    applyCustomCursorClass(next.customCursorEnabled);
     set(next);
   },
 
@@ -461,6 +488,17 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   toggleGamingMode: () => {
     const next = !get().gamingMode;
     get().setGamingMode(next);
+  },
+
+  setCustomCursorEnabled: (enabled) => {
+    const prev = get();
+    const nextData: AppSettingsData = {
+      ...prev,
+      customCursorEnabled: enabled,
+    };
+    persistSettings(nextData);
+    applyCustomCursorClass(enabled);
+    set({ customCursorEnabled: enabled });
   },
 
   setMinimizeToTraySetting: (enabled) => {
