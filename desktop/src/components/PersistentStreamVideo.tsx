@@ -191,7 +191,7 @@ export const PersistentStreamVideo = memo(function PersistentStreamVideo({
   }, [track, streamKey]);
 
   return (
-    <div className="relative h-full w-full">
+    <div className="relative h-full w-full bg-black">
       <video
         ref={setElRef}
         autoPlay
@@ -200,7 +200,7 @@ export const PersistentStreamVideo = memo(function PersistentStreamVideo({
         className={className}
       />
       {!hasRenderedFrame && track && (
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0E0A16]/85 px-3 text-center">
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0E0A16]/90 px-3 text-center">
           <Loader2 className="h-6 w-6 animate-spin text-[#D946EF]" />
           <span className="text-xs font-medium text-[#C4B5FD]">
             Đang kết nối luồng hình...
