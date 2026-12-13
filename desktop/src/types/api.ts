@@ -481,6 +481,10 @@ export type ServerWsEvent =
       blocked: boolean;
     }
   | {
+      type: "dm_channel_created";
+      channel: DmChannel;
+    }
+  | {
       type: "dm_message_created";
       dm_channel_id: string;
       message: DmMessage;
@@ -512,7 +516,7 @@ export type ServerWsEvent =
       type: "dm_call_incoming";
       dm_channel_id: string;
       call_id: string;
-      caller: DmCallParticipantSummary;
+      caller: PublicUserProfile;
       started_at: string;
     }
   | {
@@ -566,6 +570,13 @@ export interface FriendsOverviewResponse {
   outgoing_requests: FriendshipItem[];
   blocked_users: BlockedUserItem[];
 }
+
+export type DmPeerLike = Partial<PublicUserProfile> & {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+};
 
 export interface DmCallParticipantSummary {
   id: string;

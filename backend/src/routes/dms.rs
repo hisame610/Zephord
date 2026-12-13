@@ -17,7 +17,7 @@ use crate::{
     models::{
         attachment::Attachment,
         dm::{
-            ActiveDmCallView, DmCallParticipantSummary, DmChannelResponse, DmMessageReplyPreview,
+            ActiveDmCallView, DmChannelResponse, DmMessageReplyPreview,
             DmMessageResponse,
         },
         message::MessageReactionSummary,
@@ -595,10 +595,59 @@ pub async fn get_or_create_dm_channel(
     .fetch_one(&state.pool)
     .await?;
 
+    let peer_unread_count = sqlx::query_scalar::<_, i64>(
+        r#"
+        SELECT COUNT(*)::bigint
+        FROM dm_messages m
+        LEFT JOIN dm_read_states rs ON rs.dm_channel_id = m.dm_channel_id AND rs.user_id = $2
+        WHERE m.dm_channel_id = $1
+          AND m.sender_id <> $2
+          AND m.created_at > COALESCE(rs.last_read_at, TO_TIMESTAMP(0))
+        "#,
+    )
+    .bind(channel.id)
+    .bind(target_id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let me_user = sqlx::query_as::<_, User>(
+        r#"
+        SELECT id, username, email, password_hash, display_name, avatar_url,
+            banner_url, banner_color, bio, pronouns, status, custom_status_text,
+            custom_status_emoji, custom_status_expires_at, profile_accent_color,
+            created_at, updated_at
+        FROM users
+        WHERE id = $1
+        "#,
+    )
+    .bind(me)
+    .fetch_optional(&state.pool)
+    .await?;
+
     let active_call = state
         .active_dm_calls
         .get(&channel.id)
         .map(|c| call_to_view(c.value()));
+
+    if let Some(me_user) = me_user {
+        let peer_dm_response = DmChannelResponse {
+            id: channel.id,
+            peer: to_public_profile(&state.ws_hub, me_user),
+            last_message_at: channel.last_message_at,
+            last_message_preview: last_message_preview.clone(),
+            unread_count: peer_unread_count,
+            is_blocked_by_me: false,
+            is_blocked_by_peer: false,
+            active_call: active_call.clone(),
+            created_at: channel.created_at,
+        };
+        state.ws_hub.send_to_user(
+            target_id,
+            &ServerWsEvent::DmChannelCreated {
+                channel: peer_dm_response,
+            },
+        );
+    }
 
     Ok(Json(DmChannelResponse {
         id: channel.id,
@@ -1093,8 +1142,15 @@ pub async fn start_dm_call(
         }
     }
 
-    let caller = sqlx::query_as::<_, DmCallUserRow>(
-        "SELECT id, username, display_name, avatar_url FROM users WHERE id = $1",
+    let caller = sqlx::query_as::<_, User>(
+        r#"
+        SELECT id, username, email, password_hash, display_name, avatar_url,
+            banner_url, banner_color, bio, pronouns, status, custom_status_text,
+            custom_status_emoji, custom_status_expires_at, profile_accent_color,
+            created_at, updated_at
+        FROM users
+        WHERE id = $1
+        "#,
     )
     .bind(me)
     .fetch_optional(&state.pool)
@@ -1117,17 +1173,13 @@ pub async fn start_dm_call(
         .active_dm_calls
         .insert(dm_channel_id, new_call.clone());
 
+    let caller_profile = to_public_profile(&state.ws_hub, caller);
     state.ws_hub.send_to_user(
         peer_id,
         &ServerWsEvent::DmCallIncoming {
             dm_channel_id,
             call_id,
-            caller: DmCallParticipantSummary {
-                id: caller.id,
-                username: caller.username,
-                display_name: caller.display_name,
-                avatar_url: caller.avatar_url,
-            },
+            caller: caller_profile,
             started_at,
         },
     );

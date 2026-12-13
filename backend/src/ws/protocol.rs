@@ -4,9 +4,10 @@ use uuid::Uuid;
 
 use crate::models::{
     channel::Channel,
-    dm::{DmCallParticipantSummary, DmMessageResponse, FriendshipItemResponse},
+    dm::{DmChannelResponse, DmMessageResponse, FriendshipItemResponse},
     message::{MessageReactionSummary, MessageResponse},
     server::ServerMemberResponse,
+    user::PublicUserProfile,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,6 +224,9 @@ pub enum ServerWsEvent {
         blocked_id: Uuid,
         blocked: bool,
     },
+    DmChannelCreated {
+        channel: DmChannelResponse,
+    },
     DmMessageCreated {
         dm_channel_id: Uuid,
         message: DmMessageResponse,
@@ -249,7 +253,7 @@ pub enum ServerWsEvent {
     DmCallIncoming {
         dm_channel_id: Uuid,
         call_id: Uuid,
-        caller: DmCallParticipantSummary,
+        caller: PublicUserProfile,
         started_at: DateTime<Utc>,
     },
     DmCallAccepted {

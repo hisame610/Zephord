@@ -126,6 +126,7 @@ export function App() {
 
   const dmCallStatus = useDmCallStore((s) => s.status);
   const dmCallChannelId = useDmCallStore((s) => s.dmChannelId);
+  const dmCallPeerUser = useDmCallStore((s) => s.peerUser);
   const dmCallToast = useDmCallStore((s) => s.callToast);
   const clearDmCallToast = useDmCallStore((s) => s.clearCallToast);
 
@@ -649,6 +650,12 @@ export function App() {
           ) ??
           voiceVideoTracks.find(
             (t) =>
+              !t.isLocal &&
+              Boolean(voiceWatchedStreamKeys[t.key]) &&
+              t.track !== null,
+          ) ??
+          voiceVideoTracks.find(
+            (t) =>
               t.source === "screen_share" &&
               Boolean(voiceWatchedStreamKeys[t.key]) &&
               t.track !== null,
@@ -678,7 +685,17 @@ export function App() {
                   type="button"
                   onClick={() => {
                     if (token && dmCallChannelId) {
-                      void selectDmChannel(token, dmCallChannelId);
+                      useChatStore.setState({ activeServerId: null });
+                      useSocialStore
+                        .getState()
+                        .ensureDmChannel(dmCallChannelId, dmCallPeerUser, {
+                          token,
+                        });
+                      void selectDmChannel(
+                        token,
+                        dmCallChannelId,
+                        dmCallPeerUser,
+                      );
                     }
                   }}
                   className="rounded-md bg-[#b545f0] px-2 py-1 text-[11px] font-semibold text-white hover:brightness-110"

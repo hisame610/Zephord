@@ -193,7 +193,11 @@ export function UserPanel() {
               type="button"
               onClick={() => {
                 if (token && dmCallChannelId) {
-                  void selectDmChannel(token, dmCallChannelId);
+                  useChatStore.setState({ activeServerId: null });
+                  useSocialStore
+                    .getState()
+                    .ensureDmChannel(dmCallChannelId, dmCallPeerUser, { token });
+                  void selectDmChannel(token, dmCallChannelId, dmCallPeerUser);
                 }
               }}
               className="min-w-0 flex-1 text-left transition hover:opacity-90"

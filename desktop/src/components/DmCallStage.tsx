@@ -12,7 +12,7 @@ import {
   PhoneOff,
   VolumeX,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCallDuration } from "../lib/callSound";
 import { playSoundboardAudio } from "../lib/sound";
 import { useAuthStore } from "../stores/authStore";
@@ -88,6 +88,8 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
   const soundboardMuted = useSettingsStore((s) => s.soundboardMuted);
   const audioOutputId = useSettingsStore((s) => s.audioOutputId);
 
+  const dismissedStreamKeysRef = useRef<Set<string>>(new Set());
+
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showGoLiveModal, setShowGoLiveModal] = useState(false);
   const [showSoundboard, setShowSoundboard] = useState(false);
@@ -154,6 +156,26 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
     if (!primaryVideoItem || videoTracks.length <= 1) return [];
     return videoTracks.filter((t) => t.key !== primaryVideoItem.key);
   }, [videoTracks, primaryVideoItem]);
+
+  useEffect(() => {
+    if (!primaryVideoItem) return;
+    if (watchedStreamKeys[primaryVideoItem.key]) return;
+    if (dismissedStreamKeysRef.current.has(primaryVideoItem.key)) return;
+    if (!primaryVideoItem.isLocal || !gamingMode) {
+      startWatchingStream(primaryVideoItem.key);
+    }
+  }, [
+    primaryVideoItem,
+    watchedStreamKeys,
+    gamingMode,
+    startWatchingStream,
+  ]);
+
+  useEffect(() => {
+    if (!isThisDmCall) {
+      dismissedStreamKeysRef.current.clear();
+    }
+  }, [isThisDmCall]);
 
   if (!isThisDmCall || !currentUser) return null;
 
@@ -408,8 +430,14 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
                   nativeStats={
                     primaryVideoItem.isLocal ? nativeScreenStats : null
                   }
-                  onStartWatching={startWatchingStream}
-                  onStopWatching={stopWatchingStream}
+                  onStartWatching={(key) => {
+                    dismissedStreamKeysRef.current.delete(key);
+                    startWatchingStream(key);
+                  }}
+                  onStopWatching={(key) => {
+                    dismissedStreamKeysRef.current.add(key);
+                    stopWatchingStream(key);
+                  }}
                   onWatchdogRecover={resubscribeStream}
                   onToggleSpotlight={(key) =>
                     setSpotlightTrackKey(

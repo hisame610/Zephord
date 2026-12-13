@@ -9,10 +9,12 @@ import {
 } from "../lib/callSound";
 import { formatVietnameseError } from "../lib/errorMessages";
 import type {
-  DmCallParticipantSummary,
+  DmPeerLike,
+  PublicUserProfile,
   ServerWsEvent,
 } from "../types/api";
-import { useSocialStore } from "./useSocialStore";
+import { useChatStore } from "./chatStore";
+import { toFullPublicProfile, useSocialStore } from "./useSocialStore";
 import { useVoiceStore } from "./voiceStore";
 
 export type DmCallStatus =
@@ -38,7 +40,7 @@ interface DmCallState {
   status: DmCallStatus;
   dmChannelId: string | null;
   callId: string | null;
-  peerUser: DmCallParticipantSummary | null;
+  peerUser: PublicUserProfile | null;
   startedAt: string | null;
   acceptedAt: string | null;
   stageCollapsed: boolean;
@@ -92,7 +94,7 @@ function clearDmSoundToastTimer(): void {
 }
 
 function formatPeerDisplayName(
-  peer: DmCallParticipantSummary | null | undefined,
+  peer: DmPeerLike | null | undefined,
 ): string {
   return (peer?.display_name || "").trim() || peer?.username || "Đối phương";
 }
@@ -178,12 +180,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
       .getState()
       .openDmWithUser(token, targetUserId);
 
-    const peerSummary: DmCallParticipantSummary = {
-      id: channel.peer.id,
-      username: channel.peer.username,
-      display_name: channel.peer.display_name,
-      avatar_url: channel.peer.avatar_url,
-    };
+    const peerSummary = toFullPublicProfile(channel.peer);
 
     try {
       const call = await api.startDmCall(token, channel.id);
@@ -264,7 +261,14 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
       });
 
       playCallConnectedCue();
-      void useSocialStore.getState().selectDmChannel(token, targetDmId);
+      useChatStore.setState({ activeServerId: null });
+      useSocialStore.getState().ensureDmChannel(targetDmId, peerSummary, {
+        token,
+        activeCall: call,
+      });
+      void useSocialStore
+        .getState()
+        .selectDmChannel(token, targetDmId, peerSummary);
       await useVoiceStore
         .getState()
         .joinDmCallRoom(token, targetDmId, peerName);
@@ -365,11 +369,12 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
           );
           return;
         }
+        const normalizedCaller = toFullPublicProfile(event.caller);
         set({
           status: "incoming_ringing",
           dmChannelId: event.dm_channel_id,
           callId: event.call_id,
-          peerUser: event.caller,
+          peerUser: normalizedCaller,
           startedAt: event.started_at,
           acceptedAt: null,
           stageCollapsed: false,

@@ -1,9 +1,11 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
 import type {
+  ActiveDmCall,
   BlockedUserItem,
   DmChannel,
   DmMessage,
+  DmPeerLike,
   FriendshipItem,
   PublicUserProfile,
   ServerWsEvent,
@@ -66,7 +68,20 @@ interface SocialState {
   unblockUser: (token: string, targetUserId: string) => Promise<void>;
 
   openDmWithUser: (token: string, targetUserId: string) => Promise<DmChannel>;
-  selectDmChannel: (token: string, dmChannelId: string) => Promise<void>;
+  ensureDmChannel: (
+    channelId: string,
+    peerUser?: DmPeerLike | null,
+    options?: {
+      token?: string | null;
+      channelData?: DmChannel | null;
+      activeCall?: ActiveDmCall | null;
+    },
+  ) => void;
+  selectDmChannel: (
+    token: string,
+    dmChannelId: string,
+    fallbackPeer?: DmPeerLike | null,
+  ) => Promise<void>;
   loadDmMessages: (token: string, dmChannelId: string) => Promise<void>;
   loadOlderDmMessages: (token: string, dmChannelId: string) => Promise<void>;
   sendDmMessage: (
@@ -155,6 +170,25 @@ function patchProfile(
   };
 }
 
+export function toFullPublicProfile(peer: DmPeerLike): PublicUserProfile {
+  return {
+    id: peer.id,
+    username: peer.username,
+    display_name: peer.display_name ?? null,
+    avatar_url: peer.avatar_url ?? null,
+    banner_url: peer.banner_url ?? null,
+    banner_color: peer.banner_color ?? "#2b1848",
+    bio: peer.bio ?? "",
+    pronouns: peer.pronouns ?? "",
+    status: (peer.status as UserStatus) || "online",
+    custom_status_text: peer.custom_status_text ?? "",
+    custom_status_emoji: peer.custom_status_emoji ?? "",
+    custom_status_expires_at: peer.custom_status_expires_at ?? null,
+    profile_accent_color: peer.profile_accent_color ?? "#c026d3",
+    created_at: peer.created_at ?? new Date().toISOString(),
+  };
+}
+
 function upsertDmMessageList(
   existing: DmMessage[],
   incoming: DmMessage,
@@ -233,7 +267,17 @@ export const useSocialStore = create<SocialState>((set, get) => ({
 
   refreshDmChannels: async (token) => {
     const dmsRes = await api.listDmChannels(token);
-    set({ dmChannels: dmsRes });
+    set((state) => {
+      const localById = new Map(state.dmChannels.map((c) => [c.id, c]));
+      const merged = dmsRes.map((serverCh) => {
+        const localCh = localById.get(serverCh.id);
+        return {
+          ...serverCh,
+          active_call: serverCh.active_call ?? localCh?.active_call ?? null,
+        };
+      });
+      return { dmChannels: merged };
+    });
   },
 
   sendFriendRequest: async (token, payload) => {
@@ -329,7 +373,85 @@ export const useSocialStore = create<SocialState>((set, get) => ({
     return channel;
   },
 
-  selectDmChannel: async (token, dmChannelId) => {
+  ensureDmChannel: (channelId, peerUser, options) => {
+    const existing = get().dmChannels.find((c) => c.id === channelId);
+    const channelData = options?.channelData ?? null;
+    const nowIso = new Date().toISOString();
+
+    if (channelData) {
+      set((state) => {
+        const current = state.dmChannels.find((c) => c.id === channelId);
+        const merged: DmChannel = {
+          ...channelData,
+          active_call:
+            channelData.active_call ??
+            options?.activeCall ??
+            current?.active_call ??
+            null,
+        };
+        return {
+          dmChannels: [
+            merged,
+            ...state.dmChannels.filter((c) => c.id !== channelId),
+          ],
+        };
+      });
+      return;
+    }
+
+    if (existing) {
+      if (peerUser || options?.activeCall) {
+        set((state) => ({
+          dmChannels: state.dmChannels.map((c) =>
+            c.id === channelId
+              ? {
+                  ...c,
+                  ...(peerUser
+                    ? { peer: toFullPublicProfile({ ...c.peer, ...peerUser }) }
+                    : {}),
+                  ...(options?.activeCall
+                    ? { active_call: options.activeCall }
+                    : {}),
+                }
+              : c,
+          ),
+        }));
+      }
+      return;
+    }
+
+    const resolvedPeer = peerUser ?? null;
+    if (resolvedPeer) {
+      const placeholder: DmChannel = {
+        id: channelId,
+        peer: toFullPublicProfile(resolvedPeer),
+        last_message_at: nowIso,
+        last_message_preview: null,
+        unread_count: 0,
+        is_blocked_by_me: false,
+        is_blocked_by_peer: false,
+        active_call: options?.activeCall ?? null,
+        created_at: nowIso,
+      };
+      set((state) => {
+        if (state.dmChannels.some((c) => c.id === channelId)) {
+          return state;
+        }
+        return {
+          dmChannels: [placeholder, ...state.dmChannels],
+        };
+      });
+    }
+
+    if (options?.token) {
+      void get()
+        .refreshDmChannels(options.token)
+        .catch(() => {});
+    }
+  },
+
+  selectDmChannel: async (token, dmChannelId, fallbackPeer) => {
+    get().ensureDmChannel(dmChannelId, fallbackPeer ?? null, { token });
     const channel = get().dmChannels.find((c) => c.id === dmChannelId);
     set((state) => ({
       isHomeActive: true,
@@ -638,6 +760,13 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         break;
       }
 
+      case "dm_channel_created": {
+        get().ensureDmChannel(event.channel.id, event.channel.peer, {
+          channelData: event.channel,
+        });
+        break;
+      }
+
       case "dm_message_created": {
         const { dm_channel_id, message } = event;
         const state = get();
@@ -655,8 +784,11 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         const existingChannel = state.dmChannels.find(
           (c) => c.id === dm_channel_id,
         );
-        if (!existingChannel && token) {
-          void get().refreshDmChannels(token).catch(() => {});
+        if (!existingChannel) {
+          const friendPeer =
+            state.friends.find((f) => f.peer.id === message.sender_id)?.peer ??
+            null;
+          get().ensureDmChannel(dm_channel_id, friendPeer, { token });
         }
 
         const prevTimer = typingTimers.get(dm_channel_id);
@@ -775,24 +907,18 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       }
 
       case "dm_call_incoming": {
-        set((state) => ({
-          dmChannels: state.dmChannels.map((dc) =>
-            dc.id === event.dm_channel_id
-              ? {
-                  ...dc,
-                  active_call: {
-                    call_id: event.call_id,
-                    dm_channel_id: event.dm_channel_id,
-                    caller_id: event.caller.id,
-                    callee_id: currentUserId ?? "",
-                    status: "ringing",
-                    started_at: event.started_at,
-                    accepted_at: null,
-                  },
-                }
-              : dc,
-          ),
-        }));
+        get().ensureDmChannel(event.dm_channel_id, event.caller, {
+          token,
+          activeCall: {
+            call_id: event.call_id,
+            dm_channel_id: event.dm_channel_id,
+            caller_id: event.caller.id,
+            callee_id: currentUserId ?? "",
+            status: "ringing",
+            started_at: event.started_at,
+            accepted_at: null,
+          },
+        });
         break;
       }
 

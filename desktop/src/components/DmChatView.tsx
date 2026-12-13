@@ -41,7 +41,7 @@ import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useDmCallStore } from "../stores/useDmCallStore";
-import { useSocialStore } from "../stores/useSocialStore";
+import { toFullPublicProfile, useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { Attachment, DmChannel, DmMessage } from "../types/api";
 import { Avatar } from "./Avatar";
@@ -574,14 +574,58 @@ export function DmChatView() {
 
   const dmCallStatus = useDmCallStore((s) => s.status);
   const dmCallChannelId = useDmCallStore((s) => s.dmChannelId);
+  const dmCallId = useDmCallStore((s) => s.callId);
+  const dmCallPeerUser = useDmCallStore((s) => s.peerUser);
+  const dmCallStartedAt = useDmCallStore((s) => s.startedAt);
+  const dmCallAcceptedAt = useDmCallStore((s) => s.acceptedAt);
   const dmCallStageCollapsed = useDmCallStore((s) => s.stageCollapsed);
   const dmCallStageSplit = useDmCallStore((s) => s.stageSplit);
   const hasVoiceVideoTracks = useVoiceStore((s) => s.videoTracks.length > 0);
 
-  const activeChannel: DmChannel | null = useMemo(
-    () => dmChannels.find((c) => c.id === activeDmChannelId) ?? null,
-    [dmChannels, activeDmChannelId],
-  );
+  const activeChannel: DmChannel | null = useMemo(() => {
+    const existing = dmChannels.find((c) => c.id === activeDmChannelId);
+    if (existing) return existing;
+    if (
+      activeDmChannelId &&
+      dmCallChannelId === activeDmChannelId &&
+      dmCallPeerUser
+    ) {
+      const nowIso = dmCallStartedAt ?? new Date().toISOString();
+      return {
+        id: activeDmChannelId,
+        peer: toFullPublicProfile(dmCallPeerUser),
+        last_message_at: nowIso,
+        last_message_preview: null,
+        unread_count: 0,
+        is_blocked_by_me: false,
+        is_blocked_by_peer: false,
+        active_call:
+          dmCallId && currentUser
+            ? {
+                call_id: dmCallId,
+                dm_channel_id: activeDmChannelId,
+                caller_id: dmCallPeerUser.id,
+                callee_id: currentUser.id,
+                status: dmCallStatus === "active" ? "active" : "ringing",
+                started_at: nowIso,
+                accepted_at: dmCallAcceptedAt,
+              }
+            : null,
+        created_at: nowIso,
+      };
+    }
+    return null;
+  }, [
+    dmChannels,
+    activeDmChannelId,
+    dmCallChannelId,
+    dmCallPeerUser,
+    dmCallId,
+    dmCallStatus,
+    dmCallStartedAt,
+    dmCallAcceptedAt,
+    currentUser,
+  ]);
 
   const messages = activeDmChannelId
     ? (dmMessagesByChannel[activeDmChannelId] ?? EMPTY_DM_MESSAGES)
