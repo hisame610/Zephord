@@ -245,9 +245,7 @@ body.has-custom-bg {
 }
 
 .zp-msg-row {
-  content-visibility: auto;
-  contain-intrinsic-size: 0 56px;
-  contain: layout style;
+  overflow: visible;
 }
 
 .app-background-paused *,

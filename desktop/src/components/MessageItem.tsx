@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import {
   Check,
   CornerUpLeft,
@@ -74,7 +74,51 @@ export const MessageItem = memo(function MessageItem({
 
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState("");
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [pinToolbarInside, setPinToolbarInside] = useState(false);
+  const [emojiPickerAnchor, setEmojiPickerAnchor] = useState<{
+    rect: DOMRect;
+    element: HTMLElement;
+  } | null>(null);
+
+  const rowRef = useRef<HTMLDivElement | null>(null);
+
+  const setRowRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      rowRef.current = el;
+      registerRef(msg.id, el);
+    },
+    [msg.id, registerRef],
+  );
+
+  const handleRowMouseEnter = useCallback(() => {
+    const rowEl = rowRef.current;
+    if (!rowEl) return;
+    const scrollEl = rowEl.closest(
+      "[data-chat-scroll-container='true']",
+    ) as HTMLElement | null;
+    if (!scrollEl) {
+      setPinToolbarInside((prev) => (prev ? false : prev));
+      return;
+    }
+    const rowRect = rowEl.getBoundingClientRect();
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const shouldPinInside = rowRect.top - scrollRect.top < 40;
+    setPinToolbarInside((prev) =>
+      prev === shouldPinInside ? prev : shouldPinInside,
+    );
+  }, []);
+
+  const toggleEmojiPickerFromButton = useCallback(
+    (buttonEl: HTMLButtonElement) => {
+      const rect = buttonEl.getBoundingClientRect();
+      setEmojiPickerAnchor((prev) =>
+        prev && prev.element === buttonEl
+          ? null
+          : { rect, element: buttonEl },
+      );
+    },
+    [],
+  );
 
   const isSelf = currentUserId === msg.author_id;
   const authorName =
@@ -123,8 +167,11 @@ export const MessageItem = memo(function MessageItem({
 
   return (
     <div
-      ref={(el) => registerRef(msg.id, el)}
-      className={`zp-msg-row group relative flex flex-col px-2 transition-colors ${
+      ref={setRowRef}
+      onMouseEnter={handleRowMouseEnter}
+      className={`zp-msg-row group relative flex flex-col overflow-visible px-2 transition-colors hover:z-20 focus-within:z-20 ${
+        emojiPickerAnchor ? "z-30" : ""
+      } ${
         isGroupedWithPrev ? "pt-0.5" : "pt-2.5"
       } ${isGroupedWithNext ? "pb-0.5" : "pb-1"} ${
         msg.optimistic && !msg.sendFailed ? "opacity-[0.92]" : ""
@@ -162,94 +209,104 @@ export const MessageItem = memo(function MessageItem({
 
         {/* Message Stack */}
         <div
-          className={`relative flex max-w-[74%] flex-col ${
+          className={`relative flex max-w-[74%] flex-col overflow-visible ${
             isSelf ? "items-end" : "items-start"
           }`}
         >
           {/* Floating Hover Action Bar */}
           {!isEditing && !msg.optimistic && !msg.sendFailed && (
             <div
-              className={`absolute -top-7 z-20 hidden items-center gap-0.5 rounded-lg border border-[#3f4147] bg-[#161122] p-0.5 shadow-xl group-hover:flex ${
-                isSelf ? "right-0" : "left-0"
-              }`}
+              className={`absolute z-30 w-max ${
+                emojiPickerAnchor
+                  ? "flex"
+                  : "hidden group-hover:flex group-focus-within:flex"
+              } ${
+                pinToolbarInside ? "top-1" : "-top-4 pb-1.5"
+              } ${isSelf ? "right-0" : "left-0"}`}
             >
-              {canAddReactions &&
-                QUICK_EMOJIS.slice(0, 3).map((emoji) => (
+              <div className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-xl border border-purple-500/30 bg-[#161122] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.68)]">
+                {canAddReactions &&
+                  QUICK_EMOJIS.slice(0, 3).map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      title={`Thả cảm xúc ${emoji}`}
+                      onClick={() => toggleReaction(channelId, msg.id, emoji)}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm transition hover:bg-[#251c38]"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+
+                {canAddReactions && (
                   <button
-                    key={emoji}
                     type="button"
-                    title={`Thả ${emoji}`}
-                    onClick={() => toggleReaction(channelId, msg.id, emoji)}
-                    className="rounded px-1.5 py-0.5 text-xs hover:bg-[#251c38]"
+                    title="Chọn biểu cảm khác"
+                    onClick={(e) => toggleEmojiPickerFromButton(e.currentTarget)}
+                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] ${
+                      emojiPickerAnchor
+                        ? "bg-[#2b1a44] text-[#e879f9]"
+                        : "text-[#c4b5fd] hover:text-white"
+                    }`}
                   >
-                    {emoji}
+                    <SmilePlus className="h-3.5 w-3.5" />
                   </button>
-                ))}
+                )}
 
-              {canAddReactions && (
                 <button
                   type="button"
-                  title="Chọn biểu cảm khác"
-                  onClick={() => setShowEmojiPicker((prev) => !prev)}
-                  className="rounded p-1 text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
+                  title="Trả lời tin nhắn"
+                  onClick={() => onReply(msg)}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
                 >
-                  <SmilePlus className="h-3.5 w-3.5" />
+                  <Reply className="h-3.5 w-3.5" />
                 </button>
-              )}
 
-              <button
-                type="button"
-                title="Trả lời"
-                onClick={() => onReply(msg)}
-                className="rounded p-1 text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
-              >
-                <Reply className="h-3.5 w-3.5" />
-              </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    title="Sửa tin nhắn"
+                    onClick={startEdit}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                )}
 
-              {canPin && (
-                <button
-                  type="button"
-                  title={msg.is_pinned ? "Bỏ ghim" : "Ghim tin nhắn"}
-                  onClick={() => {
-                    if (token) {
-                      void togglePinMessage(token, channelId, msg);
-                    }
-                  }}
-                  className={`rounded p-1 hover:bg-[#251c38] ${
-                    msg.is_pinned
-                      ? "text-[#f0b232]"
-                      : "text-[#c4b5fd] hover:text-white"
-                  }`}
-                >
-                  {msg.is_pinned ? (
-                    <PinOff className="h-3.5 w-3.5" />
-                  ) : (
-                    <Pin className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              )}
+                {canPin && (
+                  <button
+                    type="button"
+                    title={msg.is_pinned ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn"}
+                    onClick={() => {
+                      if (token) {
+                        void togglePinMessage(token, channelId, msg);
+                      }
+                    }}
+                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] ${
+                      msg.is_pinned
+                        ? "text-[#f0b232]"
+                        : "text-[#c4b5fd] hover:text-white"
+                    }`}
+                  >
+                    {msg.is_pinned ? (
+                      <PinOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Pin className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
 
-              {canEdit && (
-                <button
-                  type="button"
-                  title="Sửa tin nhắn"
-                  onClick={startEdit}
-                  className="rounded p-1 text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-              )}
-
-              {canDelete && (
-                <button
-                  type="button"
-                  title="Xóa tin nhắn"
-                  onClick={() => deleteMessage(msg.id)}
-                  className="rounded p-1 text-[#c4b5fd] hover:bg-[#251c38] hover:text-rose-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    title="Xóa tin nhắn"
+                    onClick={() => deleteMessage(msg.id)}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -424,7 +481,7 @@ export const MessageItem = memo(function MessageItem({
                 <button
                   type="button"
                   title="Thêm cảm xúc"
-                  onClick={() => setShowEmojiPicker((prev) => !prev)}
+                  onClick={(e) => toggleEmojiPickerFromButton(e.currentTarget)}
                   className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[#1e1f22] bg-[#251c38] text-[#949ba4] hover:border-[#5865f2]/60 hover:text-white"
                 >
                   <SmilePlus className="h-3.5 w-3.5" />
@@ -471,15 +528,15 @@ export const MessageItem = memo(function MessageItem({
             )
           )}
 
-          {showEmojiPicker && (
-            <div className="relative w-full">
-              <EmojiPicker
-                align={isSelf ? "right" : "left"}
-                position="bottom"
-                onSelect={(emoji) => toggleReaction(channelId, msg.id, emoji)}
-                onClose={() => setShowEmojiPicker(false)}
-              />
-            </div>
+          {emojiPickerAnchor && (
+            <EmojiPicker
+              anchorRect={emojiPickerAnchor.rect}
+              anchorElement={emojiPickerAnchor.element}
+              align={isSelf ? "right" : "left"}
+              position="bottom"
+              onSelect={(emoji) => toggleReaction(channelId, msg.id, emoji)}
+              onClose={() => setEmojiPickerAnchor(null)}
+            />
           )}
         </div>
 

@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { Search, X } from "lucide-react";
 
 interface EmojiEntry {
@@ -374,6 +382,8 @@ interface EmojiPickerProps {
   onClose: () => void;
   align?: "left" | "right";
   position?: "top" | "bottom";
+  anchorRect?: DOMRect | null;
+  anchorElement?: HTMLElement | null;
 }
 
 export function EmojiPicker({
@@ -381,34 +391,92 @@ export function EmojiPicker({
   onClose,
   align = "right",
   position = "top",
+  anchorRect = null,
+  anchorElement = null,
 }: EmojiPickerProps) {
   const [activeTab, setActiveTab] = useState<string>("faces");
   const [searchQuery, setSearchQuery] = useState("");
   const [recentList, setRecentList] = useState<string[]>(readRecentEmojis);
+  const [portalCoords, setPortalCoords] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  const isPortal = Boolean(anchorRect);
+
+  const updatePortalPosition = useCallback(() => {
+    if (!anchorRect) return;
+    const margin = 8;
+    const gap = 8;
+    const pickerWidth = 332;
+    const measuredHeight = containerRef.current?.offsetHeight || 360;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    const spaceBelow = vh - anchorRect.bottom - margin - gap;
+    const spaceAbove = anchorRect.top - margin - gap;
+
+    const preferTop = position === "top";
+    const openAbove = preferTop
+      ? spaceAbove >= measuredHeight || spaceAbove > spaceBelow
+      : spaceBelow < measuredHeight && spaceAbove > spaceBelow;
+
+    let top = openAbove
+      ? anchorRect.top - gap - measuredHeight
+      : anchorRect.bottom + gap;
+    top = Math.max(margin, Math.min(vh - margin - measuredHeight, top));
+
+    let left =
+      align === "right" ? anchorRect.right - pickerWidth : anchorRect.left;
+    left = Math.max(margin, Math.min(vw - margin - pickerWidth, left));
+
+    setPortalCoords({ top, left });
+  }, [align, anchorRect, position]);
+
+  useLayoutEffect(() => {
+    if (!isPortal) return;
+    updatePortalPosition();
+  }, [isPortal, updatePortalPosition, activeTab, searchQuery]);
+
   useEffect(() => {
-    const handleMouseDown = (e: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
-      ) {
-        onClose();
-      }
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (containerRef.current?.contains(target)) return;
+      if (anchorElement?.contains(target)) return;
+      onClose();
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
+    const handleKeyDownCapture = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
-    document.addEventListener("mousedown", handleMouseDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleMouseDown);
-      document.removeEventListener("keydown", handleKeyDown);
+    const handleResize = () => {
+      if (isPortal) onClose();
     };
-  }, [onClose]);
+    const handleScroll = (e: Event) => {
+      if (!isPortal) return;
+      const target = e.target as Node | null;
+      if (target && containerRef.current?.contains(target)) {
+        return;
+      }
+      onClose();
+    };
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("keydown", handleKeyDownCapture, true);
+    window.addEventListener("resize", handleResize);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("keydown", handleKeyDownCapture, true);
+      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [anchorElement, isPortal, onClose]);
 
   const filteredEmojis = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -434,10 +502,22 @@ export function EmojiPicker({
   const posClass = position === "top" ? "bottom-full mb-2" : "top-full mt-2";
   const alignClass = align === "right" ? "right-0" : "left-0";
 
-  return (
+  const pickerNode = (
     <div
       ref={containerRef}
-      className={`absolute ${posClass} ${alignClass} z-40 w-[332px] overflow-hidden rounded-xl border border-[#3f4147] bg-[#161122] shadow-2xl`}
+      style={
+        isPortal
+          ? {
+              position: "fixed",
+              top: portalCoords ? portalCoords.top : -9999,
+              left: portalCoords ? portalCoords.left : -9999,
+              visibility: portalCoords ? "visible" : "hidden",
+            }
+          : undefined
+      }
+      className={`${
+        isPortal ? "z-[9999]" : `absolute ${posClass} ${alignClass} z-40`
+      } w-[332px] overflow-hidden rounded-xl border border-purple-500/30 bg-[#161122] shadow-[0_14px_38px_rgba(0,0,0,0.72)]`}
     >
       {/* Search Bar */}
       <div className="border-b border-[#1e1f22] p-2.5">
@@ -521,4 +601,10 @@ export function EmojiPicker({
       </div>
     </div>
   );
+
+  if (isPortal) {
+    return createPortal(pickerNode, document.body);
+  }
+
+  return pickerNode;
 }
