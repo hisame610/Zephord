@@ -1308,10 +1308,10 @@ export function SettingsModal({
                     <div className="flex items-start justify-between gap-4">
                       <div>
                         <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
-                          Con trỏ chuột Zephord
+                          CON TRỎ CHUỘT ZEPHORD
                         </h3>
                         <p className="mt-1 text-[11px] leading-relaxed text-[#949ba4]">
-                          Dùng con trỏ mũi tên ZP và bàn tay phát sáng tông tím hồng (0% CPU). Tắt để quay về con trỏ mặc định của hệ thống.
+                          Sử dụng con trỏ chuột riêng của Zephord. Tắt để quay về con trỏ mặc định trên máy của bạn.
                         </p>
                       </div>
 
@@ -1339,31 +1339,35 @@ export function SettingsModal({
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <div
+                      className={`grid grid-cols-2 gap-2.5 pt-1 transition-opacity ${
+                        customCursorEnabled ? "opacity-100" : "opacity-50"
+                      }`}
+                    >
                       <div className="flex items-center gap-3 rounded-xl border border-purple-500/20 bg-[#160f26] px-3 py-2.5">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-purple-500/20 bg-[#120d1d]">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-purple-500/20 bg-[#120d1d] p-1">
                           <img
-                            src="/cursors/zp-default.svg"
-                            alt="Con trỏ vùng thường"
-                            className="h-7 w-7"
+                            src="/cursors/zp-mascot-default-preview.png"
+                            alt="Con trỏ mặc định Zephord"
+                            className="h-9 w-9 object-contain"
                           />
                         </div>
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-white">
-                            Vùng thường
+                            Mặc định
                           </div>
                           <div className="text-[10px] text-[#9a8ec2]">
-                            Mũi tên tím &amp; nhãn ZP
+                            Di chuyển thông thường
                           </div>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-3 rounded-xl border border-purple-500/20 bg-[#160f26] px-3 py-2.5">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-purple-500/20 bg-[#120d1d]">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-purple-500/20 bg-[#120d1d] p-1">
                           <img
-                            src="/cursors/zp-pointer.svg"
-                            alt="Con trỏ tương tác"
-                            className="h-7 w-7"
+                            src="/cursors/zp-mascot-pointer-preview.png"
+                            alt="Con trỏ tương tác Zephord"
+                            className="h-9 w-9 object-contain"
                           />
                         </div>
                         <div className="min-w-0">
@@ -1371,7 +1375,7 @@ export function SettingsModal({
                             Tương tác
                           </div>
                           <div className="text-[10px] text-[#9a8ec2]">
-                            Bàn tay phát sáng
+                            Rê vào nút bấm, liên kết
                           </div>
                         </div>
                       </div>

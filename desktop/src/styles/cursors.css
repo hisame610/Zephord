@@ -1,11 +1,11 @@
-/* Zephord Custom SVG Cursors - 0% CPU Native CSS Cursors */
+/* Zephord Custom Hardware Cursors */
 
 html.zp-custom-cursor,
 html.zp-custom-cursor body {
-  cursor: url("/cursors/zp-default.svg") 2 2, default;
+  cursor: url("/cursors/zp-mascot-default.png") 2 1, default;
 }
 
-/* Interactive controls -> glowing purple-pink pointer hand */
+/* Interactive controls -> Zephord mascot pointer */
 html.zp-custom-cursor a,
 html.zp-custom-cursor button,
 html.zp-custom-cursor [role="button"],
@@ -21,7 +21,7 @@ html.zp-custom-cursor input[type="checkbox"],
 html.zp-custom-cursor input[type="radio"],
 html.zp-custom-cursor input[type="range"],
 html.zp-custom-cursor .cursor-pointer {
-  cursor: url("/cursors/zp-pointer.svg") 10 2, pointer;
+  cursor: url("/cursors/zp-mascot-pointer.png") 2 1, pointer;
 }
 
 /* Text inputs & editable surfaces */

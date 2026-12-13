@@ -12,10 +12,13 @@ const LEGACY_MIC_MODE_KEY = "zephord_mic_mode";
 const LEGACY_PTT_KEY = "zephord_ptt_key";
 const LEGACY_VOLUMES_KEY = "zephord_participant_volumes";
 const CUSTOM_CURSOR_KEY = "zephord_custom_cursor";
+const LEGACY_CURSOR_STYLE_KEY = "zephord_cursor_style";
 
 export function applyCustomCursorClass(enabled: boolean): void {
   if (typeof document === "undefined") return;
-  document.documentElement.classList.toggle("zp-custom-cursor", enabled);
+  const root = document.documentElement;
+  root.classList.remove("zp-cursor-mascot", "zp-cursor-minimal");
+  root.classList.toggle("zp-custom-cursor", enabled);
 }
 
 export interface AppSettingsData {
@@ -182,11 +185,20 @@ function loadInitialSettings(): AppSettingsData {
       }
     }
 
-    const rawCursorPref = localStorage.getItem(CUSTOM_CURSOR_KEY);
-    if (rawCursorPref === "false") {
-      base.customCursorEnabled = false;
-    } else if (rawCursorPref === "true") {
-      base.customCursorEnabled = true;
+    const legacyCursorStyle = localStorage.getItem(LEGACY_CURSOR_STYLE_KEY);
+    if (legacyCursorStyle !== null) {
+      const migratedEnabled = legacyCursorStyle !== "system";
+      base.customCursorEnabled = migratedEnabled;
+      localStorage.setItem(CUSTOM_CURSOR_KEY, String(migratedEnabled));
+      localStorage.removeItem(LEGACY_CURSOR_STYLE_KEY);
+      needsRewrite = true;
+    } else {
+      const rawCursorPref = localStorage.getItem(CUSTOM_CURSOR_KEY);
+      if (rawCursorPref === "false") {
+        base.customCursorEnabled = false;
+      } else if (rawCursorPref === "true") {
+        base.customCursorEnabled = true;
+      }
     }
 
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
@@ -272,11 +284,14 @@ function loadInitialSettings(): AppSettingsData {
             parsed.backgroundBlur ?? base.backgroundBlur,
           ),
           customCursorEnabled:
-            rawCursorPref === "false"
-              ? false
-              : rawCursorPref === "true"
-                ? true
-                : (parsed.customCursorEnabled ?? base.customCursorEnabled),
+            legacyCursorStyle !== null
+              ? base.customCursorEnabled
+              : localStorage.getItem(CUSTOM_CURSOR_KEY) === "false"
+                ? false
+                : localStorage.getItem(CUSTOM_CURSOR_KEY) === "true"
+                  ? true
+                  : ((parsed as { customCursorEnabled?: boolean })
+                      .customCursorEnabled ?? base.customCursorEnabled),
         };
       }
     }
