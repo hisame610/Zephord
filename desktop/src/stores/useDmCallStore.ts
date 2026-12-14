@@ -44,7 +44,7 @@ interface DmCallState {
   startedAt: string | null;
   acceptedAt: string | null;
   stageCollapsed: boolean;
-  stageSplit: boolean;
+  stageTheater: boolean;
   pendingScreenShare: boolean;
   callToast: DmCallToast | null;
   dmSoundToast: DmSoundToast | null;
@@ -58,7 +58,7 @@ interface DmCallState {
   declineIncomingCall: (token: string) => Promise<void>;
   endCall: (token: string | null, opts?: { silent?: boolean }) => Promise<void>;
   toggleStageCollapsed: () => void;
-  setStageSplit: (split: boolean) => void;
+  setStageTheater: (theater: boolean) => void;
   consumePendingScreenShare: () => void;
   showToast: (message: string, dmChannelId?: string | null) => void;
   clearCallToast: () => void;
@@ -107,7 +107,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
   startedAt: null,
   acceptedAt: null,
   stageCollapsed: false,
-  stageSplit: false,
+  stageTheater: false,
   pendingScreenShare: false,
   callToast: null,
   dmSoundToast: null,
@@ -149,9 +149,10 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
   },
 
   toggleStageCollapsed: () =>
-    set((state) => ({ stageCollapsed: !state.stageCollapsed })),
+    set((state) => ({ \n      stageCollapsed: !state.stageCollapsed, \n      stageTheater: false, \n })),
 
-  setStageSplit: (split) => set({ stageSplit: split }),
+  setStageTheater: (theater) =>
+    set(theater ? { stageTheater: true, stageCollapsed: false } : { stageTheater: false }),
 
   consumePendingScreenShare: () => set({ pendingScreenShare: false }),
 
@@ -194,7 +195,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
         startedAt: call.started_at,
         acceptedAt: call.accepted_at,
         stageCollapsed: false,
-        stageSplit: false,
+        stageTheater: false,
         pendingScreenShare: Boolean(options?.withScreenShare),
       });
 
@@ -256,7 +257,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
         startedAt: call.started_at,
         acceptedAt,
         stageCollapsed: false,
-        stageSplit: false,
+        stageTheater: false,
         pendingScreenShare: false,
       });
 
@@ -282,7 +283,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
         startedAt: null,
         acceptedAt: null,
         stageCollapsed: false,
-        stageSplit: false,
+        stageTheater: false,
         pendingScreenShare: false,
       });
       get().showToast(
@@ -303,11 +304,11 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
       startedAt: null,
       acceptedAt: null,
       stageCollapsed: false,
-      stageSplit: false,
+      stageTheater: false,
       pendingScreenShare: false,
     });
     if (targetDmId) {
-      await api.declineDmCall(token, targetDmId).catch(() => {});
+      await api.declineDmCall(token, targetDmId).catch(() => { });
     }
   },
 
@@ -324,7 +325,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
       startedAt: null,
       acceptedAt: null,
       stageCollapsed: false,
-      stageSplit: false,
+      stageTheater: false,
       pendingScreenShare: false,
       dmSoundToast: null,
     });
@@ -339,9 +340,9 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
 
     if (targetDmId && token) {
       if (prevStatus === "incoming_ringing") {
-        await api.declineDmCall(token, targetDmId).catch(() => {});
+        await api.declineDmCall(token, targetDmId).catch(() => { });
       } else {
-        await api.endDmCall(token, targetDmId).catch(() => {});
+        await api.endDmCall(token, targetDmId).catch(() => { });
       }
     }
   },
@@ -378,7 +379,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
           startedAt: event.started_at,
           acceptedAt: null,
           stageCollapsed: false,
-          stageSplit: false,
+          stageTheater: false,
           pendingScreenShare: false,
         });
         startIncomingRingtone();
@@ -449,7 +450,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
           startedAt: null,
           acceptedAt: null,
           stageCollapsed: false,
-          stageSplit: false,
+          stageTheater: false,
           pendingScreenShare: false,
         });
 
@@ -492,7 +493,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
           startedAt: null,
           acceptedAt: null,
           stageCollapsed: false,
-          stageSplit: false,
+          stageTheater: false,
           pendingScreenShare: false,
         });
 
@@ -532,7 +533,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
           startedAt: null,
           acceptedAt: null,
           stageCollapsed: false,
-          stageSplit: false,
+          stageTheater: false,
           pendingScreenShare: false,
           dmSoundToast: null,
         });
@@ -560,7 +561,7 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
       startedAt: null,
       acceptedAt: null,
       stageCollapsed: false,
-      stageSplit: false,
+      stageTheater: false,
       pendingScreenShare: false,
       callToast: null,
       dmSoundToast: null,
