@@ -149,7 +149,10 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
   },
 
   toggleStageCollapsed: () =>
-    set((state) => ({ \n      stageCollapsed: !state.stageCollapsed, \n      stageTheater: false, \n })),
+    set((state) => ({
+      stageCollapsed: !state.stageCollapsed,
+      stageTheater: false,
+    })),
 
   setStageTheater: (theater) =>
     set(theater ? { stageTheater: true, stageCollapsed: false } : { stageTheater: false }),

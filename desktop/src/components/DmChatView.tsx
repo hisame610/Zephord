@@ -579,7 +579,7 @@ export function DmChatView() {
   const dmCallStartedAt = useDmCallStore((s) => s.startedAt);
   const dmCallAcceptedAt = useDmCallStore((s) => s.acceptedAt);
   const dmCallStageCollapsed = useDmCallStore((s) => s.stageCollapsed);
-  const dmCallStageSplit = useDmCallStore((s) => s.stageSplit);
+  const dmCallStageSplit = useDmCallStore((s) => s.stageTheater);
   const hasVoiceVideoTracks = useVoiceStore((s) => s.videoTracks.length > 0);
 
   const activeChannel: DmChannel | null = useMemo(() => {

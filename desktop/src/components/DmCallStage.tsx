@@ -41,12 +41,12 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
   const startedAt = useDmCallStore((s) => s.startedAt);
   const acceptedAt = useDmCallStore((s) => s.acceptedAt);
   const stageCollapsed = useDmCallStore((s) => s.stageCollapsed);
-  const stageSplit = useDmCallStore((s) => s.stageSplit);
+  const stageTheater = useDmCallStore((s) => s.stageTheater);
   const pendingScreenShare = useDmCallStore((s) => s.pendingScreenShare);
   const dmSoundToast = useDmCallStore((s) => s.dmSoundToast);
   const endCall = useDmCallStore((s) => s.endCall);
   const toggleStageCollapsed = useDmCallStore((s) => s.toggleStageCollapsed);
-  const setStageSplit = useDmCallStore((s) => s.setStageSplit);
+  const setStageTheater = useDmCallStore((s) => s.setStageTheater);
   const consumePendingScreenShare = useDmCallStore(
     (s) => s.consumePendingScreenShare,
   );
@@ -425,7 +425,7 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
                   isWatching={Boolean(watchedStreamKeys[primaryVideoItem.key])}
                   isSpotlight
                   gamingMode={gamingMode}
-                  layoutMode={stageSplit ? "side" : "full"}
+                  layoutMode={stageTheater ? "side" : "full"}
                   streamVolume={streamVolumes[primaryVideoItem.participantId] ?? 100}
                   nativeStats={
                     primaryVideoItem.isLocal ? nativeScreenStats : null
@@ -445,7 +445,7 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
                     )
                   }
                   onSetStreamVolume={setStreamVolume}
-                  onToggleLayout={() => setStageSplit(!stageSplit)}
+                  onToggleLayout={() => setStageTheater(!stageTheater)}
                   onStopScreenShare={() => void stopScreenShare()}
                   onOpenVoiceContextMenu={(menu) =>
                     openVoiceContextMenu({
