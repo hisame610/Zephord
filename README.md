@@ -27,3 +27,11 @@ Zephord/
 ├── backend/    # Rust API server, auth, RBAC, and LiveKit/Supabase integration
 ├── desktop/    # Tauri + TypeScript desktop & web client
 └── docs/       # Architecture notes and setup documentation
+
+## 📸 Screenshots
+
+### Main Interface (Friends & Direct Messages)
+![Zephord Main UI](docs/screenshots/home.png)
+
+### Profile Settings & Live Preview
+![Zephord Profile Settings](docs/screenshots/profile.png)
