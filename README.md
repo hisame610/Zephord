@@ -20,14 +20,6 @@ A lightweight, cross-platform communication application (Web & Desktop) inspired
 - **Email Service:** Google Apps Script Webhook (OTP Mailer)
 - **Deployment:** Render
 
-## 📁 Project Structure
-
-```text
-Zephord/
-├── backend/    # Rust API server, auth, RBAC, and LiveKit/Supabase integration
-├── desktop/    # Tauri + TypeScript desktop & web client
-└── docs/       # Architecture notes and setup documentation
-
 ## 📸 Screenshots
 
 ### Main Interface (Friends & Direct Messages)
@@ -35,3 +27,12 @@ Zephord/
 
 ### Profile Settings & Live Preview
 ![Zephord Profile Settings](docs/screenshots/profile.png)
+
+
+## 📁 Project Structure
+
+```text
+Zephord/
+├── backend/    # Rust API server, auth, RBAC, and LiveKit/Supabase integration
+├── desktop/    # Tauri + TypeScript desktop & web client
+└── docs/       # Architecture notes and setup documentation
