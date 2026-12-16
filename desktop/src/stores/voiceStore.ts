@@ -78,7 +78,7 @@ const SCREEN_SHARE_PRESETS: Record<
     width: 1280,
     height: 720,
     frameRate: 60,
-    maxBitrate: 4_500_000,
+    maxBitrate: 3_200_000,
     contentHint: "motion",
     degradationPreference: "maintain-framerate",
   },
@@ -86,7 +86,7 @@ const SCREEN_SHARE_PRESETS: Record<
     width: 1920,
     height: 1080,
     frameRate: 30,
-    maxBitrate: 4_500_000,
+    maxBitrate: 3_500_000,
     contentHint: "detail",
     degradationPreference: "maintain-resolution",
   },
@@ -94,7 +94,7 @@ const SCREEN_SHARE_PRESETS: Record<
     width: 1920,
     height: 1080,
     frameRate: 60,
-    maxBitrate: 8_500_000,
+    maxBitrate: 5_500_000,
     contentHint: "motion",
     degradationPreference: "maintain-framerate",
   },
@@ -102,7 +102,7 @@ const SCREEN_SHARE_PRESETS: Record<
     width: 1920,
     height: 1080,
     frameRate: 120,
-    maxBitrate: 15_000_000,
+    maxBitrate: 8_500_000,
     contentHint: "motion",
     degradationPreference: "maintain-framerate",
   },
@@ -110,7 +110,7 @@ const SCREEN_SHARE_PRESETS: Record<
     width: 2560,
     height: 1440,
     frameRate: 60,
-    maxBitrate: 12_000_000,
+    maxBitrate: 10_000_000,
     contentHint: "motion",
     degradationPreference: "maintain-framerate",
   },
@@ -707,21 +707,26 @@ const SPEECH_PUBLISH_DEFAULTS: TrackPublishDefaults = {
   red: true,
 };
 
-function getMicCaptureOptions(audioInputId?: string): AudioCaptureOptions {
+function getMicCaptureOptions(
+  audioInputId?: string,
+  aiNoiseSuppression = true,
+): AudioCaptureOptions {
   if (isMobileBrowser()) {
     return {
       echoCancellation: true,
       noiseSuppression: true,
-      autoGainControl: true,
+      autoGainControl: false,
       channelCount: 1,
+      sampleRate: 48_000,
     };
   }
   return {
     ...(audioInputId ? { deviceId: audioInputId } : {}),
     echoCancellation: true,
-    autoGainControl: true,
-    noiseSuppression: false,
+    autoGainControl: false,
+    noiseSuppression: !aiNoiseSuppression,
     channelCount: 1,
+    sampleRate: 48_000,
   };
 }
 
@@ -729,6 +734,7 @@ function ensureMicProcessorConfig(): ZephordMicProcessor {
   const settings = useSettingsStore.getState();
   remoteAudioController.setMasterVolume(settings.masterOutputVolume);
   const cfg = {
+    aiNoiseSuppression: settings.aiNoiseSuppression,
     highPassFilter: true,
     noiseGateEnabled: settings.inputMode === "voice_activity",
     voiceThresholdDb: settings.voiceThresholdDb,
@@ -986,7 +992,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       await roomToClose.disconnect();
     }
     if (activeMicProcessor) {
-      await activeMicProcessor.destroy().catch(() => {});
+      const processorToDestroy = activeMicProcessor;
+      activeMicProcessor = null;
+      await processorToDestroy.destroy().catch(() => {});
     }
     remoteAudioController.cleanupAll();
   };
@@ -1052,7 +1060,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const room = new Room({
       adaptiveStream: false,
       dynacast: true,
-      audioCaptureDefaults: getMicCaptureOptions(settings.audioInputId),
+      audioCaptureDefaults: getMicCaptureOptions(
+        settings.audioInputId,
+        settings.aiNoiseSuppression,
+      ),
       publishDefaults: SPEECH_PUBLISH_DEFAULTS,
       videoCaptureDefaults: {
         ...(settings.videoInputId ? { deviceId: settings.videoInputId } : {}),
@@ -1321,6 +1332,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       clearScreenEndedListener();
       clearScreenTokenCache();
       activeRoom = null;
+      if (activeMicProcessor) {
+        const procToClose = activeMicProcessor;
+        activeMicProcessor = null;
+        void procToClose.destroy().catch(() => {});
+      }
       remoteAudioController.cleanupAll();
       if (wasServer) {
         wsClient.send({ type: "voice_leave" });
@@ -2552,6 +2568,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           max_bitrate_kbps: Math.round(preset.maxBitrate / 1000),
           include_audio: shareAudio,
           source_pid: options.source.pid,
+          device_name: options.source.device_name ?? null,
+          hmonitor: options.source.hmonitor ?? null,
+          source_x: options.source.x ?? null,
+          source_y: options.source.y ?? null,
+          source_width: options.source.width,
+          source_height: options.source.height,
+          stream_mode:
+            options.mode ?? (quality === "1080p30" ? "detail" : "fps"),
         });
         syncParticipants();
       } catch (err) {
@@ -2798,6 +2822,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
 
       try {
+        if (activeMicProcessor) {
+          const oldProc = activeMicProcessor;
+          activeMicProcessor = null;
+          await oldProc.destroy().catch(() => {});
+        }
         await attachMicProcessorIfPresent(
           activeRoom,
           shouldSuspendMicProcessor(get()),
@@ -2848,7 +2877,20 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const track = pub?.track;
       if (track instanceof LocalAudioTrack) {
         try {
-          await track.restartTrack(getMicCaptureOptions(settings.audioInputId));
+          if (typeof track.stopProcessor === "function") {
+            await track.stopProcessor().catch(() => {});
+          }
+          if (activeMicProcessor) {
+            const oldProc = activeMicProcessor;
+            activeMicProcessor = null;
+            await oldProc.destroy().catch(() => {});
+          }
+          await track.restartTrack(
+            getMicCaptureOptions(
+              settings.audioInputId,
+              settings.aiNoiseSuppression,
+            ),
+          );
           if (!mobile) {
             await attachMicProcessorIfPresent(
               activeRoom,

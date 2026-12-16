@@ -44,33 +44,33 @@ const QUALITY_PILLS: {
   {
     value: "720p60",
     title: "720p · 60fps",
-    bitrate: "4.5 Mbps",
+    bitrate: "3.2 Mbps",
     note: "Mượt tối đa cho máy tầm trung",
   },
   {
     value: "1080p30",
     title: "1080p · 30fps",
-    bitrate: "4.5 Mbps",
+    bitrate: "3.5 Mbps",
     note: "Sắc nét cho làm việc / đọc chữ",
   },
   {
     value: "1080p60",
     title: "1080p · 60fps",
-    bitrate: "8.5 Mbps",
-    note: "Chuẩn mượt cho Game FPS",
+    bitrate: "5.5 Mbps",
+    note: "Cân bằng mượt & ổn định cho Game FPS",
     badge: "Khuyên dùng",
   },
   {
     value: "1080p120",
     title: "1080p · 120fps",
-    bitrate: "15 Mbps",
-    note: "Cần GPU dư tải & mạng khỏe",
+    bitrate: "8.5 Mbps",
+    note: "Tốc độ khung hình cao (cần mạng khỏe)",
     badge: "Máy mạnh",
   },
   {
     value: "1440p60",
     title: "1440p · 60fps",
-    bitrate: "12 Mbps",
+    bitrate: "10 Mbps",
     note: "Siêu nét 2K",
   },
 ];
@@ -484,10 +484,9 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
                             {src.title}
                           </div>
                           <div className="mt-0.5 truncate text-[10px] text-[#9A8EC2]">
-                            {src.app_name ??
-                              (src.kind === "screen"
-                                ? "Toàn màn hình"
-                                : "Ứng dụng")}
+                            {src.kind === "screen"
+                              ? src.device_name || "Toàn màn hình"
+                              : src.app_name || "Ứng dụng"}
                           </div>
                         </div>
                       </button>
@@ -527,7 +526,7 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
                     Chơi game mượt FPS
                   </div>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-[#B4A7D6]">
-                    Ưu tiên tốc độ khung hình 60/120 FPS, H.264 GPU, mượt chuyển động nhanh.
+                    Ưu tiên tốc độ khung hình 60/120 FPS, mã hóa đa luồng VP8 giảm giật khung hình.
                   </p>
                 </div>
               </button>

@@ -25,7 +25,11 @@ import {
   formatKeyCode,
   keyboardEventToShortcut,
 } from "../hooks/usePushToTalk";
-import { createMicDspChain, type MicDspChain } from "../lib/audioPipeline";
+import {
+  create48kAudioContext,
+  createMicDspChain,
+  type MicDspChain,
+} from "../lib/audioPipeline";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { isTauriRuntime, updateGlobalShortcuts } from "../lib/tauriBridge";
 import { ACCENT_PRESETS, type AccentColorKey } from "../lib/theme";
@@ -39,6 +43,7 @@ import {
 import { useAuthStore } from "../stores/authStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useUpdaterStore } from "../stores/updaterStore";
+import { useDmCallStore } from "../stores/useDmCallStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { CameraQuality } from "../types/api";
 import { MyAccountTab } from "./settings/MyAccountTab";
@@ -98,6 +103,7 @@ export function SettingsModal({
   const audioOutputId = useSettingsStore((s) => s.audioOutputId);
   const videoInputId = useSettingsStore((s) => s.videoInputId);
   const cameraQuality = useSettingsStore((s) => s.cameraQuality);
+  const aiNoiseSuppression = useSettingsStore((s) => s.aiNoiseSuppression);
   const micGain = useSettingsStore((s) => s.micGain);
   const masterOutputVolume = useSettingsStore((s) => s.masterOutputVolume);
   const soundboardVolume = useSettingsStore((s) => s.soundboardVolume);
@@ -135,6 +141,8 @@ export function SettingsModal({
   );
 
   const setMicMode = useVoiceStore((s) => s.setMicMode);
+  const voiceConnectionState = useVoiceStore((s) => s.connectionState);
+  const dmCallStatus = useDmCallStore((s) => s.status);
   const applyAudioDeviceChanges = useVoiceStore(
     (s) => s.applyAudioDeviceChanges,
   );
@@ -289,6 +297,12 @@ export function SettingsModal({
   }, [stopMicTest]);
 
   useEffect(() => {
+    if (voiceConnectionState !== "disconnected" || dmCallStatus !== "idle") {
+      stopMicTest();
+    }
+  }, [voiceConnectionState, dmCallStatus, stopMicTest]);
+
+  useEffect(() => {
     micTestChainRef.current?.updateConfig({
       micGainPercent: micGain,
       limiterEnabled: micLimiterEnabled,
@@ -360,126 +374,146 @@ export function SettingsModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, capturingTarget, onClose]);
 
-  const toggleMicTest = async () => {
+  const startMicTest = useCallback(
+    async (overrideAiNs?: boolean) => {
+      const useAiNs = overrideAiNs ?? aiNoiseSuppression;
+      const sessionSeq = ++micTestSeqRef.current;
+      setMicTestError(null);
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setMicTestError(
+          "Trình duyệt hiện tại không hỗ trợ truy cập Micro.",
+        );
+        return;
+      }
+
+      let stream: MediaStream | null = null;
+      let ctx: AudioContext | null = null;
+
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            ...(audioInputId ? { deviceId: { exact: audioInputId } } : {}),
+            noiseSuppression: !useAiNs,
+            echoCancellation: true,
+            autoGainControl: false,
+            channelCount: 1,
+            sampleRate: 48_000,
+          },
+        });
+        if (micTestSeqRef.current !== sessionSeq) {
+          for (const track of stream.getTracks()) track.stop();
+          return;
+        }
+        void refreshDevices();
+
+        const rawTrack = stream.getAudioTracks()[0];
+        if (!rawTrack) {
+          throw new Error("Không tìm thấy luồng âm thanh Micro.");
+        }
+
+        ctx = create48kAudioContext();
+
+        const sinkCtx = ctx as AudioContext & {
+          setSinkId?: (id: string) => Promise<void>;
+        };
+        if (audioOutputId && typeof sinkCtx.setSinkId === "function") {
+          void sinkCtx.setSinkId(audioOutputId).catch(() => {});
+        }
+
+        const chain = await createMicDspChain(
+          ctx,
+          rawTrack,
+          {
+            aiNoiseSuppression: useAiNs,
+            highPassFilter: true,
+            noiseGateEnabled: inputMode === "voice_activity",
+            voiceThresholdDb,
+            micGainPercent: micGain,
+            limiterEnabled: micLimiterEnabled,
+            onLevelDb: (db, gateOpen) => {
+              if (micTestSeqRef.current !== sessionSeq) return;
+              const meterPercent = Math.max(
+                0,
+                Math.min(100, ((db + 90) / 90) * 100),
+              );
+              if (micMeterBarRef.current) {
+                micMeterBarRef.current.style.transform = `scaleX(${meterPercent / 100})`;
+                micMeterBarRef.current.style.backgroundColor = gateOpen
+                  ? "#23a55a"
+                  : "rgba(245, 158, 11, 0.75)";
+              }
+              if (micMeterDbTextRef.current) {
+                micMeterDbTextRef.current.textContent = `${Math.round(db)} dB`;
+              }
+            },
+          },
+          ctx.destination,
+        );
+
+        if (micTestSeqRef.current !== sessionSeq) {
+          await chain.destroy();
+          for (const track of stream.getTracks()) track.stop();
+          if (ctx.state !== "closed") {
+            void ctx.close().catch(() => {});
+          }
+          return;
+        }
+
+        micTestChainRef.current = chain;
+        setMicTestRnnoiseActive(chain.rnnoiseActive);
+
+        const capturedStream = stream;
+        const capturedCtx = ctx;
+        micTestCleanupRef.current = () => {
+          void chain.destroy();
+          for (const track of capturedStream.getTracks()) {
+            track.stop();
+          }
+          if (capturedCtx.state !== "closed") {
+            void capturedCtx.close().catch(() => {});
+          }
+        };
+
+        setIsMicTesting(true);
+      } catch (err) {
+        if (stream) {
+          for (const track of stream.getTracks()) track.stop();
+        }
+        if (ctx && ctx.state !== "closed") {
+          void ctx.close().catch(() => {});
+        }
+        setMicTestError(
+          formatVietnameseError(err, "Không thể mở Micro để kiểm tra."),
+        );
+      }
+    },
+    [
+      aiNoiseSuppression,
+      audioInputId,
+      audioOutputId,
+      inputMode,
+      micGain,
+      micLimiterEnabled,
+      refreshDevices,
+      voiceThresholdDb,
+    ],
+  );
+
+  const toggleMicTest = () => {
     if (isMicTesting) {
       stopMicTest();
       return;
     }
+    void startMicTest();
+  };
 
-    const sessionSeq = ++micTestSeqRef.current;
-    setMicTestError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setMicTestError(
-        "Trình duyệt hiện tại không hỗ trợ truy cập Micro.",
-      );
-      return;
-    }
-
-    let stream: MediaStream | null = null;
-    let ctx: AudioContext | null = null;
-
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          ...(audioInputId ? { deviceId: { exact: audioInputId } } : {}),
-          noiseSuppression: false,
-          echoCancellation: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
-      if (micTestSeqRef.current !== sessionSeq) {
-        for (const track of stream.getTracks()) track.stop();
-        return;
-      }
-      void refreshDevices();
-
-      const rawTrack = stream.getAudioTracks()[0];
-      if (!rawTrack) {
-        throw new Error("Không tìm thấy luồng âm thanh Micro.");
-      }
-
-      const Ctor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext;
-      try {
-        ctx = new Ctor({ sampleRate: 48000 });
-      } catch {
-        ctx = new Ctor();
-      }
-
-      const sinkCtx = ctx as AudioContext & {
-        setSinkId?: (id: string) => Promise<void>;
-      };
-      if (audioOutputId && typeof sinkCtx.setSinkId === "function") {
-        void sinkCtx.setSinkId(audioOutputId).catch(() => {});
-      }
-
-      const chain = await createMicDspChain(
-        ctx,
-        rawTrack,
-        {
-          highPassFilter: true,
-          noiseGateEnabled: inputMode === "voice_activity",
-          voiceThresholdDb,
-          micGainPercent: micGain,
-          limiterEnabled: micLimiterEnabled,
-          onLevelDb: (db, gateOpen) => {
-            if (micTestSeqRef.current !== sessionSeq) return;
-            const meterPercent = Math.max(
-              0,
-              Math.min(100, ((db + 90) / 90) * 100),
-            );
-            if (micMeterBarRef.current) {
-              micMeterBarRef.current.style.transform = `scaleX(${meterPercent / 100})`;
-              micMeterBarRef.current.style.backgroundColor = gateOpen
-                ? "#23a55a"
-                : "rgba(245, 158, 11, 0.75)";
-            }
-            if (micMeterDbTextRef.current) {
-              micMeterDbTextRef.current.textContent = `${Math.round(db)} dB`;
-            }
-          },
-        },
-        ctx.destination,
-      );
-
-      if (micTestSeqRef.current !== sessionSeq) {
-        await chain.destroy();
-        for (const track of stream.getTracks()) track.stop();
-        if (ctx.state !== "closed") {
-          void ctx.close().catch(() => {});
-        }
-        return;
-      }
-
-      micTestChainRef.current = chain;
-      setMicTestRnnoiseActive(chain.rnnoiseActive);
-
-      const capturedStream = stream;
-      const capturedCtx = ctx;
-      micTestCleanupRef.current = () => {
-        void chain.destroy();
-        for (const track of capturedStream.getTracks()) {
-          track.stop();
-        }
-        if (capturedCtx.state !== "closed") {
-          void capturedCtx.close().catch(() => {});
-        }
-      };
-
-      setIsMicTesting(true);
-    } catch (err) {
-      if (stream) {
-        for (const track of stream.getTracks()) track.stop();
-      }
-      if (ctx && ctx.state !== "closed") {
-        void ctx.close().catch(() => {});
-      }
-      setMicTestError(
-        formatVietnameseError(err, "Không thể mở Micro để kiểm tra."),
-      );
+  const handleToggleAiNoiseSuppression = () => {
+    const next = !aiNoiseSuppression;
+    updateSettings({ aiNoiseSuppression: next });
+    void applyMicProcessingSettings();
+    if (isMicTesting) {
+      stopMicTest();
+      void startMicTest(next);
     }
   };
 
@@ -822,13 +856,13 @@ export function SettingsModal({
                           )}
                         </div>
                         <p className="mt-0.5 text-[11px] text-[#949ba4]">
-                          Tự động chạy AI RNNoise khử phím cơ, khử nhiễu điện 50Hz/100Hz, lọc quạt 100Hz, Smart Noise Gate và chống vỡ tiếng.
+                          Phát trực tiếp âm thanh Micro sau lọc (RNNoise + Noise Gate + Limiter) ra thiết bị loa đang chọn.
                         </p>
                       </div>
 
                       <button
                         type="button"
-                        onClick={() => void toggleMicTest()}
+                        onClick={toggleMicTest}
                         className={`shrink-0 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                           isMicTesting
                             ? "bg-rose-600 text-white hover:bg-rose-700"
@@ -853,9 +887,9 @@ export function SettingsModal({
                           style={{ transform: "scaleX(0)" }}
                         />
                         <div
-                          className="absolute top-0 bottom-0 w-0.5 bg-white"
+                          className="absolute top-0 bottom-0 w-1 -translate-x-1/2 rounded-full bg-[#e879f9] shadow-[0_0_6px_rgba(232,121,249,0.9)]"
                           style={{ left: `${thresholdPercent}%` }}
-                          title={`Ngưỡng nhận giọng: ${voiceThresholdDb} dB`}
+                          title={`Vạch ngưỡng cắt Noise Gate: ${voiceThresholdDb} dB`}
                         />
                       </div>
 
@@ -867,8 +901,8 @@ export function SettingsModal({
                           </strong>
                         </span>
                         <span>
-                          Ngưỡng nhận giọng:{" "}
-                          <strong className="text-white">
+                          Vạch ngưỡng cắt Noise Gate:{" "}
+                          <strong className="text-[#e879f9]">
                             {voiceThresholdDb} dB
                           </strong>
                         </span>
@@ -895,6 +929,38 @@ export function SettingsModal({
                     <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
                       Trợ cụ âm thanh cho game thủ
                     </h3>
+
+                    <div className="flex items-center justify-between gap-4 rounded-xl border border-[#b545f0]/25 bg-[#251c38] px-4 py-3.5">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs font-bold text-white">
+                          <span>Lọc tạp âm thông minh (AI)</span>
+                          <span className="rounded-full bg-[#b545f0]/20 px-2 py-0.5 text-[10px] font-semibold text-[#e879f9]">
+                            RNNoise 48kHz
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[#c4b5fd]">
+                          Loại bỏ tiếng quạt, gõ phím và tạp âm xung quanh ngay cả khi bạn đang nói.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={aiNoiseSuppression}
+                        aria-label="Lọc tạp âm thông minh (AI)"
+                        onClick={handleToggleAiNoiseSuppression}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition ${
+                          aiNoiseSuppression
+                            ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF]"
+                            : "bg-[#383a40]"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                            aiNoiseSuppression ? "translate-x-5" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
 
                     <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#1e1f22] bg-[#2b2d31] px-4 py-3 hover:bg-[#35373c]">
                       <div className="min-w-0">

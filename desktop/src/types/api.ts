@@ -667,6 +667,10 @@ export interface CaptureSource {
   height: number;
   is_primary: boolean;
   pid: number | null;
+  device_name?: string | null;
+  hmonitor?: number | null;
+  x?: number | null;
+  y?: number | null;
   thumbnail: string;
 }
 
@@ -687,10 +691,19 @@ export interface NativeShareConfig {
   max_bitrate_kbps: number;
   include_audio: boolean;
   source_pid: number | null;
+  device_name?: string | null;
+  hmonitor?: number | null;
+  source_x?: number | null;
+  source_y?: number | null;
+  source_width?: number | null;
+  source_height?: number | null;
+  stream_mode?: "fps" | "detail";
 }
 
 export interface NativeScreenStats {
   fps: number;
+  capture_fps?: number;
+  sent_fps?: number;
   width: number;
   height: number;
   codec: string;

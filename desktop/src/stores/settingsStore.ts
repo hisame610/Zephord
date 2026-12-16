@@ -26,7 +26,8 @@ export interface AppSettingsData {
   audioOutputId: string;
   videoInputId: string;
   cameraQuality: CameraQuality;
-  // Kept permanently enabled in audio engine
+  // Browser-level AGC is disabled so silent background hum isn't amplified
+  aiNoiseSuppression: boolean;
   noiseSuppression: boolean;
   echoCancellation: boolean;
   autoGainControl: boolean;
@@ -64,9 +65,10 @@ const DEFAULT_SETTINGS: AppSettingsData = {
   audioOutputId: "",
   videoInputId: "",
   cameraQuality: "720p30",
-  noiseSuppression: true,
+  aiNoiseSuppression: true,
+  noiseSuppression: false,
   echoCancellation: true,
-  autoGainControl: true,
+  autoGainControl: false,
   highPassFilter: true,
   micGain: 100,
   masterOutputVolume: 100,
@@ -218,15 +220,16 @@ function loadInitialSettings(): AppSettingsData {
         if (rawAccent !== undefined && migratedAccent !== rawAccent) {
           needsRewrite = true;
         }
+        const resolvedAiNs = parsed.aiNoiseSuppression ?? base.aiNoiseSuppression;
         base = {
           ...base,
           ...parsed,
           cameraQuality:
             parsed.cameraQuality === "1080p30" ? "1080p30" : "720p30",
-          // Always force 4 input DSP filters enabled
-          noiseSuppression: true,
+          aiNoiseSuppression: resolvedAiNs,
+          noiseSuppression: !resolvedAiNs,
           echoCancellation: true,
-          autoGainControl: true,
+          autoGainControl: false,
           highPassFilter: true,
           micGain: clampMicGain(parsed.micGain ?? base.micGain),
           masterOutputVolume: clampVolume(
@@ -324,9 +327,10 @@ function persistSettings(state: AppSettingsData): void {
       audioOutputId: state.audioOutputId,
       videoInputId: state.videoInputId,
       cameraQuality: state.cameraQuality,
-      noiseSuppression: true,
+      aiNoiseSuppression: state.aiNoiseSuppression,
+      noiseSuppression: !state.aiNoiseSuppression,
       echoCancellation: true,
-      autoGainControl: true,
+      autoGainControl: false,
       highPassFilter: true,
       micGain: state.micGain,
       masterOutputVolume: state.masterOutputVolume,
@@ -400,9 +404,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       audioOutputId: partial.audioOutputId ?? prev.audioOutputId,
       videoInputId: partial.videoInputId ?? prev.videoInputId,
       cameraQuality: partial.cameraQuality ?? prev.cameraQuality,
-      noiseSuppression: true,
+      aiNoiseSuppression:
+        partial.aiNoiseSuppression ?? prev.aiNoiseSuppression,
+      noiseSuppression: !(
+        partial.aiNoiseSuppression ?? prev.aiNoiseSuppression
+      ),
       echoCancellation: true,
-      autoGainControl: true,
+      autoGainControl: false,
       highPassFilter: true,
       micGain: clampMicGain(partial.micGain ?? prev.micGain),
       masterOutputVolume: clampVolume(

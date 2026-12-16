@@ -29,6 +29,10 @@ pub struct CaptureSource {
     pub height: u32,
     pub is_primary: bool,
     pub pid: Option<u32>,
+    pub device_name: Option<String>,
+    pub hmonitor: Option<isize>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
     pub thumbnail: String,
 }
 
@@ -36,6 +40,107 @@ pub struct CaptureSource {
 pub struct CaptureSourcesResponse {
     pub screens: Vec<CaptureSource>,
     pub windows: Vec<CaptureSource>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone)]
+pub struct Win32MonitorInfo {
+    pub monitor: windows_capture::monitor::Monitor,
+    pub device_name: String,
+    pub hmonitor: isize,
+    pub is_primary: bool,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[cfg(target_os = "windows")]
+pub fn enumerate_win32_monitors() -> Result<Vec<Win32MonitorInfo>, String> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    };
+
+    const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+
+    let raw_monitors = windows_capture::monitor::Monitor::enumerate()
+        .map_err(|err| format!("Không thể liệt kê màn hình Windows: {err}"))?;
+
+    let mut result = Vec::with_capacity(raw_monitors.len());
+    for monitor in raw_monitors {
+        let raw_ptr = monitor.as_raw_hmonitor();
+        let hmonitor_val = raw_ptr as isize;
+
+        let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+
+        let ok = unsafe {
+            GetMonitorInfoW(
+                raw_ptr as HMONITOR,
+                (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>(),
+            )
+        } != 0;
+
+        let (device_name, is_primary, x, y, width, height) = if ok {
+            let nul_pos = info
+                .szDevice
+                .iter()
+                .position(|&ch| ch == 0)
+                .unwrap_or(info.szDevice.len());
+            let decoded = String::from_utf16_lossy(&info.szDevice[..nul_pos])
+                .trim()
+                .to_string();
+            let device_name = if decoded.is_empty() {
+                monitor
+                    .device_name()
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("HMON_{hmonitor_val}"))
+            } else {
+                decoded
+            };
+
+            let rc = info.monitorInfo.rcMonitor;
+            let mut w = (rc.right - rc.left).max(0) as u32;
+            let mut h = (rc.bottom - rc.top).max(0) as u32;
+            if w == 0 || h == 0 {
+                w = monitor.width().unwrap_or(0);
+                h = monitor.height().unwrap_or(0);
+            }
+            let primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0;
+            (device_name, primary, rc.left, rc.top, w, h)
+        } else {
+            let device_name = monitor
+                .device_name()
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("HMON_{hmonitor_val}"));
+            let w = monitor.width().unwrap_or(0);
+            let h = monitor.height().unwrap_or(0);
+            (device_name, false, 0, 0, w, h)
+        };
+
+        result.push(Win32MonitorInfo {
+            monitor,
+            device_name,
+            hmonitor: hmonitor_val,
+            is_primary,
+            x,
+            y,
+            width,
+            height,
+        });
+    }
+
+    result.sort_by(|a, b| {
+        b.is_primary
+            .cmp(&a.is_primary)
+            .then_with(|| a.device_name.cmp(&b.device_name))
+    });
+
+    Ok(result)
 }
 
 fn encode_rgba_thumbnail(width: u32, height: u32, raw_rgba: Vec<u8>) -> String {
@@ -81,33 +186,73 @@ fn should_ignore_window_title(title: &str) -> bool {
 
 fn collect_capture_sources_fast_blocking() -> Result<CaptureSourcesResponse, String> {
     let mut screens = Vec::new();
-    if let Ok(monitors) = xcap::Monitor::all() {
-        for (idx, monitor) in monitors.into_iter().enumerate() {
-            let mon_id = monitor.id().unwrap_or(idx as u32);
-            let width = monitor.width().unwrap_or(0);
-            let height = monitor.height().unwrap_or(0);
-            let is_primary = monitor.is_primary().unwrap_or(false);
-            let title = if width > 0 && height > 0 {
-                format!("Màn hình {} ({}×{})", idx + 1, width, height)
+
+    #[cfg(target_os = "windows")]
+    {
+        let monitors = enumerate_win32_monitors()?;
+        for (idx, info) in monitors.into_iter().enumerate() {
+            let title = if info.width > 0 && info.height > 0 {
+                format!("Màn hình {} ({}×{})", idx + 1, info.width, info.height)
             } else {
                 format!("Màn hình {}", idx + 1)
             };
 
             screens.push(CaptureSource {
-                id: format!("screen:{mon_id}"),
+                id: format!("screen:{}", info.device_name),
                 kind: "screen".to_string(),
                 title,
-                app_name: None,
-                width,
-                height,
-                is_primary,
+                app_name: Some(info.device_name.clone()),
+                width: info.width,
+                height: info.height,
+                is_primary: info.is_primary,
                 pid: None,
+                device_name: Some(info.device_name),
+                hmonitor: Some(info.hmonitor),
+                x: Some(info.x),
+                y: Some(info.y),
                 thumbnail: String::new(),
             });
         }
     }
 
-    screens.sort_by_key(|s| !s.is_primary);
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(monitors) = xcap::Monitor::all() {
+            for (idx, monitor) in monitors.into_iter().enumerate() {
+                let mon_id = monitor.id().unwrap_or(idx as u32);
+                let width = monitor.width().unwrap_or(0);
+                let height = monitor.height().unwrap_or(0);
+                let is_primary = monitor.is_primary().unwrap_or(false);
+                let device_name = monitor
+                    .name()
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let title = if width > 0 && height > 0 {
+                    format!("Màn hình {} ({}×{})", idx + 1, width, height)
+                } else {
+                    format!("Màn hình {}", idx + 1)
+                };
+
+                screens.push(CaptureSource {
+                    id: format!("screen:{mon_id}"),
+                    kind: "screen".to_string(),
+                    title,
+                    app_name: device_name.clone(),
+                    width,
+                    height,
+                    is_primary,
+                    pid: None,
+                    device_name,
+                    hmonitor: None,
+                    x: monitor.x().ok(),
+                    y: monitor.y().ok(),
+                    thumbnail: String::new(),
+                });
+            }
+        }
+        screens.sort_by_key(|s| !s.is_primary);
+    }
 
     let mut windows = Vec::new();
     if let Ok(raw_windows) = xcap::Window::all() {
@@ -143,12 +288,27 @@ fn collect_capture_sources_fast_blocking() -> Result<CaptureSourcesResponse, Str
                 height,
                 is_primary: false,
                 pid,
+                device_name: None,
+                hmonitor: None,
+                x: None,
+                y: None,
                 thumbnail: String::new(),
             });
         }
     }
 
     Ok(CaptureSourcesResponse { screens, windows })
+}
+
+#[derive(Clone)]
+struct MonitorThumbTarget {
+    source_id: String,
+    device_name: String,
+    fallback_mon_id: Option<u32>,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
 }
 
 fn capture_source_thumbnails_blocking(
@@ -163,13 +323,45 @@ fn capture_source_thumbnails_blocking(
     });
     let wants = |id: &str| filter.as_ref().is_none_or(|set| set.contains(id));
 
-    let mut monitor_targets: Vec<(String, u32)> = Vec::new();
-    if let Ok(monitors) = xcap::Monitor::all() {
-        for (idx, monitor) in monitors.into_iter().enumerate() {
-            let mon_id = monitor.id().unwrap_or(idx as u32);
-            let source_id = format!("screen:{mon_id}");
-            if wants(&source_id) {
-                monitor_targets.push((source_id, mon_id));
+    let mut monitor_targets: Vec<MonitorThumbTarget> = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(monitors) = enumerate_win32_monitors() {
+            for info in monitors {
+                let source_id = format!("screen:{}", info.device_name);
+                if wants(&source_id) {
+                    monitor_targets.push(MonitorThumbTarget {
+                        source_id,
+                        device_name: info.device_name,
+                        fallback_mon_id: None,
+                        x: info.x,
+                        y: info.y,
+                        width: info.width,
+                        height: info.height,
+                    });
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(monitors) = xcap::Monitor::all() {
+            for (idx, monitor) in monitors.into_iter().enumerate() {
+                let mon_id = monitor.id().unwrap_or(idx as u32);
+                let source_id = format!("screen:{mon_id}");
+                if wants(&source_id) {
+                    monitor_targets.push(MonitorThumbTarget {
+                        source_id,
+                        device_name: monitor.name().unwrap_or_default(),
+                        fallback_mon_id: Some(mon_id),
+                        x: monitor.x().unwrap_or(0),
+                        y: monitor.y().unwrap_or(0),
+                        width: monitor.width().unwrap_or(0),
+                        height: monitor.height().unwrap_or(0),
+                    });
+                }
             }
         }
     }
@@ -207,25 +399,44 @@ fn capture_source_thumbnails_blocking(
     };
 
     std::thread::scope(|scope| {
-        for (source_id, mon_id) in &monitor_targets {
+        for target in &monitor_targets {
             let results_ref = &results;
             scope.spawn(move || {
                 let Ok(monitors) = xcap::Monitor::all() else {
                     return;
                 };
-                let Some(monitor) = monitors
-                    .into_iter()
-                    .enumerate()
-                    .find(|(idx, m)| m.id().unwrap_or(*idx as u32) == *mon_id)
-                    .map(|(_, m)| m)
-                else {
+                // Match by immutable Win32 device_name first, then by exact virtual desktop rect
+                // (never by array index, which flips when a secondary monitor is primary).
+                let matched = monitors
+                    .iter()
+                    .find(|m| {
+                        !target.device_name.is_empty()
+                            && m.name()
+                                .ok()
+                                .is_some_and(|n| n.trim().eq_ignore_ascii_case(&target.device_name))
+                    })
+                    .or_else(|| {
+                        monitors.iter().find(|m| {
+                            m.x().ok() == Some(target.x)
+                                && m.y().ok() == Some(target.y)
+                                && m.width().ok() == Some(target.width)
+                                && m.height().ok() == Some(target.height)
+                        })
+                    })
+                    .or_else(|| {
+                        target.fallback_mon_id.and_then(|id| {
+                            monitors.iter().find(|m| m.id().ok() == Some(id))
+                        })
+                    });
+
+                let Some(monitor) = matched else {
                     return;
                 };
                 if let Ok(img) = monitor.capture_image() {
                     let thumb = encode_rgba_thumbnail(img.width(), img.height(), img.into_raw());
                     if !thumb.is_empty() {
                         if let Ok(mut guard) = results_ref.lock() {
-                            guard.insert(source_id.clone(), thumb);
+                            guard.insert(target.source_id.clone(), thumb);
                         }
                     }
                 }

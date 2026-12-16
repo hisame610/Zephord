@@ -324,12 +324,16 @@ export const VideoTile = memo(function VideoTile({
       ? "hidden 2xl:inline"
       : "hidden lg:inline";
 
+  const sentFps = nativeStats ? (nativeStats.sent_fps ?? nativeStats.fps) : 0;
+  const captureFps = nativeStats?.capture_fps;
   const displayStatsText =
     item.isLocal &&
     item.source === "screen_share" &&
     nativeStats &&
     nativeStats.height > 0
-      ? `${nativeStats.height}p · ${nativeStats.fps} FPS · ${nativeStats.codec}`
+      ? captureFps !== undefined && captureFps !== sentFps
+        ? `${nativeStats.height}p · ${sentFps} FPS (cap ${captureFps}) · ${nativeStats.codec}`
+        : `${nativeStats.height}p · ${sentFps} FPS · ${nativeStats.codec}`
       : statsText;
 
   return (

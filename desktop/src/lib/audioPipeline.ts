@@ -10,6 +10,7 @@ import {
 } from "livekit-client";
 
 export interface MicProcessorConfig {
+  aiNoiseSuppression: boolean;
   highPassFilter: boolean;
   noiseGateEnabled: boolean;
   voiceThresholdDb: number;
@@ -28,10 +29,26 @@ export interface MicDspChain {
 }
 
 const GATE_POLL_MS = 20;
-const GATE_ATTACK_SEC = 0.008;
-const GATE_HOLD_MS = 240;
-const GATE_RELEASE_SEC = 0.15;
+const GATE_ATTACK_TIME_CONSTANT = 0.0033; // ~10ms smooth attack
+const GATE_HOLD_MS = 180;
+const GATE_RELEASE_TIME_CONSTANT = 0.04; // ~120ms smooth release
 const HIGH_PASS_HZ = 85;
+const TARGET_SAMPLE_RATE = 48_000;
+
+export function create48kAudioContext(): AudioContext {
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  try {
+    return new Ctor({
+      sampleRate: TARGET_SAMPLE_RATE,
+      latencyHint: "interactive",
+    });
+  } catch {
+    return new Ctor();
+  }
+}
 
 export function isMobileBrowser(): boolean {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
@@ -109,13 +126,11 @@ function rampGainSmoothly(
   param: AudioParam,
   ctx: AudioContext,
   target: number,
-  durationSec: number,
+  timeConstantSec: number,
 ): void {
   const now = ctx.currentTime;
-  const current = param.value;
   param.cancelScheduledValues(now);
-  param.setValueAtTime(current, now);
-  param.linearRampToValueAtTime(target, now + Math.max(0.005, durationSec));
+  param.setTargetAtTime(target, now, Math.max(0.002, timeConstantSec));
 }
 
 export async function createMicDspChain(
@@ -134,7 +149,7 @@ export async function createMicDspChain(
   let timerId: number | null = null;
   let lastLevelEmitAt = 0;
   let sourceConnected = false;
-  let notchConnected = false;
+  let preAnalyserConnected = false;
 
   const stream = new MediaStream([rawTrack]);
   const sourceNode = ctx.createMediaStreamSource(stream);
@@ -142,17 +157,7 @@ export async function createMicDspChain(
   const highPassNode = ctx.createBiquadFilter();
   highPassNode.type = "highpass";
   highPassNode.frequency.value = config.highPassFilter ? HIGH_PASS_HZ : 10;
-  highPassNode.Q.value = 0.707;
-
-  const notch50Node = ctx.createBiquadFilter();
-  notch50Node.type = "notch";
-  notch50Node.frequency.value = 50;
-  notch50Node.Q.value = 15;
-
-  const notch100Node = ctx.createBiquadFilter();
-  notch100Node.type = "notch";
-  notch100Node.frequency.value = 100;
-  notch100Node.Q.value = 15;
+  highPassNode.Q.value = 0.7;
 
   const analyserNode = ctx.createAnalyser();
   analyserNode.fftSize = 512;
@@ -167,11 +172,11 @@ export async function createMicDspChain(
     const gainVal = Math.max(50, Math.min(200, config.micGainPercent)) / 100;
     micGainNode.gain.setTargetAtTime(gainVal, ctx.currentTime, 0.015);
     if (config.limiterEnabled) {
-      limiterNode.threshold.setValueAtTime(-8, ctx.currentTime);
-      limiterNode.knee.setValueAtTime(12, ctx.currentTime);
-      limiterNode.ratio.setValueAtTime(6, ctx.currentTime);
+      limiterNode.threshold.setValueAtTime(-3, ctx.currentTime);
+      limiterNode.knee.setValueAtTime(6, ctx.currentTime);
+      limiterNode.ratio.setValueAtTime(12, ctx.currentTime);
       limiterNode.attack.setValueAtTime(0.003, ctx.currentTime);
-      limiterNode.release.setValueAtTime(0.15, ctx.currentTime);
+      limiterNode.release.setValueAtTime(0.08, ctx.currentTime);
     } else {
       limiterNode.threshold.setValueAtTime(0, ctx.currentTime);
       limiterNode.ratio.setValueAtTime(1, ctx.currentTime);
@@ -181,39 +186,45 @@ export async function createMicDspChain(
 
   sourceNode.connect(highPassNode);
   sourceConnected = true;
-  highPassNode.connect(notch50Node);
-  notch50Node.connect(notch100Node);
 
   let rnnoiseNode: RnnoiseWorkletNode | null = null;
   let rnnoiseActive = false;
 
-  try {
-    const [, wasmBinary] = await Promise.all([
-      ensureRnnoiseWorkletLoaded(ctx),
-      getRnnoiseWasmBinary(),
-    ]);
-    if (!destroyed) {
-      rnnoiseNode = new RnnoiseWorkletNode(ctx, {
-        maxChannels: 1,
-        wasmBinary: wasmBinary.slice(0),
-      });
-      notch100Node.connect(rnnoiseNode);
-      rnnoiseNode.connect(analyserNode);
-      notchConnected = true;
-      rnnoiseActive = true;
+  if (config.aiNoiseSuppression) {
+    try {
+      const [, wasmBinary] = await Promise.all([
+        ensureRnnoiseWorkletLoaded(ctx),
+        getRnnoiseWasmBinary(),
+      ]);
+      if (!destroyed) {
+        rnnoiseNode = new RnnoiseWorkletNode(ctx, {
+          maxChannels: 1,
+          wasmBinary: wasmBinary.slice(0),
+        });
+        highPassNode.connect(rnnoiseNode);
+        rnnoiseNode.connect(analyserNode);
+        preAnalyserConnected = true;
+        rnnoiseActive = true;
+      }
+    } catch (err) {
+      console.warn(
+        "[Zephord Audio] RNNoise không khả dụng, tự động chuyển về bộ lọc chuẩn:",
+        err,
+      );
+      if (!destroyed) {
+        void rawTrack
+          .applyConstraints({ noiseSuppression: true })
+          .catch(() => {});
+        highPassNode.connect(analyserNode);
+        preAnalyserConnected = true;
+      }
     }
-  } catch (err) {
-    console.warn(
-      "[Zephord Audio] RNNoise không khả dụng, tự động chuyển về bộ lọc chuẩn:",
-      err,
-    );
-    if (!destroyed) {
-      void rawTrack
-        .applyConstraints({ noiseSuppression: true })
-        .catch(() => {});
-      notch100Node.connect(analyserNode);
-      notchConnected = true;
-    }
+  } else {
+    void rawTrack
+      .applyConstraints({ noiseSuppression: true })
+      .catch(() => {});
+    highPassNode.connect(analyserNode);
+    preAnalyserConnected = true;
   }
 
   analyserNode.connect(gateGainNode);
@@ -256,7 +267,12 @@ export async function createMicDspChain(
     if (!config.noiseGateEnabled) {
       if (!gateOpen) {
         gateOpen = true;
-        rampGainSmoothly(gateGainNode.gain, ctx, 1, GATE_ATTACK_SEC);
+        rampGainSmoothly(
+          gateGainNode.gain,
+          ctx,
+          1,
+          GATE_ATTACK_TIME_CONSTANT,
+        );
       }
       emitLevelDb(now, db, true);
       const speakingHold =
@@ -273,7 +289,12 @@ export async function createMicDspChain(
         lastAboveThresholdAt = now;
       } else if (now - lastAboveThresholdAt > GATE_HOLD_MS) {
         gateOpen = false;
-        rampGainSmoothly(gateGainNode.gain, ctx, 0, GATE_RELEASE_SEC);
+        rampGainSmoothly(
+          gateGainNode.gain,
+          ctx,
+          0,
+          GATE_RELEASE_TIME_CONSTANT,
+        );
       }
     } else if (
       isAboveOpen &&
@@ -281,7 +302,12 @@ export async function createMicDspChain(
     ) {
       gateOpen = true;
       lastAboveThresholdAt = now;
-      rampGainSmoothly(gateGainNode.gain, ctx, 1, GATE_ATTACK_SEC);
+      rampGainSmoothly(
+        gateGainNode.gain,
+        ctx,
+        1,
+        GATE_ATTACK_TIME_CONSTANT,
+      );
     }
 
     emitLevelDb(now, db, gateOpen);
@@ -312,7 +338,7 @@ export async function createMicDspChain(
   const applySuspended = (nextSuspended: boolean) => {
     if (destroyed || suspended === nextSuspended) return;
     suspended = nextSuspended;
-    const targetAfterNotch: AudioNode = rnnoiseNode ?? analyserNode;
+    const targetAfterHighPass: AudioNode = rnnoiseNode ?? analyserNode;
 
     if (suspended) {
       rawTrack.enabled = false;
@@ -325,13 +351,13 @@ export async function createMicDspChain(
         }
         sourceConnected = false;
       }
-      if (notchConnected) {
+      if (preAnalyserConnected) {
         try {
-          notch100Node.disconnect(targetAfterNotch);
+          highPassNode.disconnect(targetAfterHighPass);
         } catch {
           // Ignore already disconnected
         }
-        notchConnected = false;
+        preAnalyserConnected = false;
       }
       try {
         gateGainNode.gain.cancelScheduledValues(ctx.currentTime);
@@ -358,10 +384,10 @@ export async function createMicDspChain(
         // Ignore reconnect errors
       }
     }
-    if (!notchConnected) {
+    if (!preAnalyserConnected) {
       try {
-        notch100Node.connect(targetAfterNotch);
-        notchConnected = true;
+        highPassNode.connect(targetAfterHighPass);
+        preAnalyserConnected = true;
       } catch {
         // Ignore reconnect errors
       }
@@ -395,7 +421,12 @@ export async function createMicDspChain(
       applyGainAndLimiter();
       if (!suspended && !config.noiseGateEnabled && !gateOpen) {
         gateOpen = true;
-        rampGainSmoothly(gateGainNode.gain, ctx, 1, GATE_ATTACK_SEC);
+        rampGainSmoothly(
+          gateGainNode.gain,
+          ctx,
+          1,
+          GATE_ATTACK_TIME_CONSTANT,
+        );
       }
       syncGateLoop();
     },
@@ -423,8 +454,6 @@ export async function createMicDspChain(
       try {
         sourceNode.disconnect();
         highPassNode.disconnect();
-        notch50Node.disconnect();
-        notch100Node.disconnect();
         rnnoiseNode?.disconnect();
         analyserNode.disconnect();
         gateGainNode.disconnect();
@@ -444,6 +473,7 @@ export class ZephordMicProcessor
   processedTrack?: MediaStreamTrack;
 
   private chain: MicDspChain | null = null;
+  private ownedAudioCtx: AudioContext | null = null;
   private destinationNode: MediaStreamAudioDestinationNode | null = null;
   private config: MicProcessorConfig;
   private suspended = false;
@@ -468,7 +498,14 @@ export class ZephordMicProcessor
 
   async init(opts: AudioProcessorOptions): Promise<void> {
     await this.destroy();
-    const ctx = opts.audioContext;
+    // Always lock mic DSP pipeline to 48kHz matching Opus/LiveKit to avoid Windows resampling crackle
+    const ctx =
+      opts.audioContext.sampleRate === TARGET_SAMPLE_RATE
+        ? opts.audioContext
+        : create48kAudioContext();
+    if (ctx !== opts.audioContext) {
+      this.ownedAudioCtx = ctx;
+    }
     const destination = ctx.createMediaStreamDestination();
     this.destinationNode = destination;
     this.processedTrack = destination.stream.getAudioTracks()[0];
@@ -499,6 +536,11 @@ export class ZephordMicProcessor
     }
     this.destinationNode = null;
     this.processedTrack = undefined;
+    if (this.ownedAudioCtx) {
+      const ctxToClose = this.ownedAudioCtx;
+      this.ownedAudioCtx = null;
+      await ctxToClose.close().catch(() => {});
+    }
   }
 }
 
@@ -519,11 +561,7 @@ let sharedAudioCtx: AudioContext | null = null;
 
 export function getSharedAudioContext(): AudioContext {
   if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
-    const Ctor =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    sharedAudioCtx = new Ctor();
+    sharedAudioCtx = create48kAudioContext();
   }
   if (sharedAudioCtx.state === "suspended") {
     void sharedAudioCtx.resume().catch(() => {});

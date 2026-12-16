@@ -37,7 +37,7 @@ import { useDmCallStore } from "./stores/useDmCallStore";
 import { useSocialStore } from "./stores/useSocialStore";
 import { useUpdaterStore } from "./stores/updaterStore";
 import { useVoiceStore } from "./stores/voiceStore";
-import type { Channel, ChannelKind } from "./types/api";
+import type { Channel, ChannelKind, NativeScreenStats } from "./types/api";
 
 const PENDING_QR_STORAGE_KEY = "zephord_pending_qr";
 
@@ -191,14 +191,12 @@ export function App() {
     ).then((fn) => {
       unlistenStopped = fn;
     });
-    void listenTauri<{
-      fps: number;
-      width: number;
-      height: number;
-      codec: string;
-    }>(TAURI_EVENTS.NATIVE_SCREEN_STATS, (payload) => {
-      useVoiceStore.getState().setNativeScreenStats(payload);
-    }).then((fn) => {
+    void listenTauri<NativeScreenStats>(
+      TAURI_EVENTS.NATIVE_SCREEN_STATS,
+      (payload) => {
+        useVoiceStore.getState().setNativeScreenStats(payload);
+      },
+    ).then((fn) => {
       unlistenStats = fn;
     });
 

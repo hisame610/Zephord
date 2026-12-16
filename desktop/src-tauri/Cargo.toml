@@ -27,7 +27,7 @@ base64 = "0.22"
 tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 webview2-com = "0.39"
 windows-core = "0.62"
 livekit = { version = "0.13", features = ["native-tls"] }
