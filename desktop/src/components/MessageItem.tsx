@@ -177,7 +177,7 @@ export const MessageItem = memo(function MessageItem({
         msg.optimistic && !msg.sendFailed ? "opacity-[0.92]" : ""
       } ${
         isHighlighted
-          ? "rounded-xl bg-[#5865f2]/20"
+          ? "rounded-xl bg-[#d946ef]/15 ring-1 ring-[#e879f9]/70 transition-all duration-300"
           : isMentioned
             ? "rounded-xl bg-amber-500/10"
             : ""

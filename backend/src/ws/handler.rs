@@ -7,13 +7,18 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::time::Duration;
 use uuid::Uuid;
 
 use crate::{
     auth::jwt,
     error::{AppError, AppResult},
-    models::{message::MessageRow, sound::ServerSound},
+    models::{
+        message::{MessageResponse, MessageRow},
+        notification::NotificationActor,
+        sound::ServerSound,
+    },
     permissions::{
         has_permission, highest_role_color, load_channel_perm_context, load_member_perm_context,
         perm,
@@ -74,6 +79,207 @@ fn contains_mass_mention(content: &str) -> bool {
         }
     }
     false
+}
+
+fn extract_mentioned_usernames(content: &str) -> Vec<String> {
+    let mut usernames = Vec::new();
+    let mut seen = HashSet::new();
+    let chars: Vec<(usize, char)> = content.char_indices().collect();
+
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].1 == '@' {
+            let valid_prev = i == 0 || {
+                let prev = chars[i - 1].1;
+                !prev.is_alphanumeric() && prev != '_'
+            };
+            if valid_prev {
+                let mut j = i + 1;
+                let mut raw = String::new();
+                while j < chars.len() {
+                    let c = chars[j].1;
+                    if c.is_alphanumeric() || c == '_' || c == '-' || c == '.' {
+                        raw.push(c);
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let trimmed = raw.trim_end_matches(['.', '-']).to_ascii_lowercase();
+                if !trimmed.is_empty()
+                    && trimmed != "everyone"
+                    && trimmed != "here"
+                    && seen.insert(trimmed.clone())
+                {
+                    usernames.push(trimmed);
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    usernames
+}
+
+fn build_content_preview(content: &str, max_chars: usize) -> String {
+    let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return "[Tệp đính kèm]".to_string();
+    }
+    let char_count = normalized.chars().count();
+    if char_count <= max_chars {
+        normalized
+    } else {
+        let truncated: String = normalized.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{truncated}...")
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct InsertedNotificationRow {
+    id: Uuid,
+    user_id: Uuid,
+    kind: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+async fn dispatch_message_notifications(
+    state: &AppState,
+    server_id: Uuid,
+    channel_id: Uuid,
+    channel_name: &str,
+    sender_id: Uuid,
+    reply_to_id: Option<Uuid>,
+    content: &str,
+    member_ids: &[Uuid],
+    message: &MessageResponse,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO channel_read_states (user_id, channel_id, last_read_at)
+        VALUES ($1, $2, NOW())
+        ON CONFLICT (user_id, channel_id)
+        DO UPDATE SET last_read_at = NOW()
+        "#,
+    )
+    .bind(sender_id)
+    .bind(channel_id)
+    .execute(&state.pool)
+    .await?;
+
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    seen.insert(sender_id);
+    let mut recipients: Vec<(Uuid, &'static str)> = Vec::new();
+
+    let mentioned_usernames = extract_mentioned_usernames(content);
+    if !mentioned_usernames.is_empty() {
+        let mentioned_ids = sqlx::query_scalar::<_, Uuid>(
+            r#"
+            SELECT DISTINCT u.id
+            FROM server_members sm
+            INNER JOIN users u ON u.id = sm.user_id
+            WHERE sm.server_id = $1
+              AND u.id <> $2
+              AND LOWER(u.username) = ANY($3)
+            "#,
+        )
+        .bind(server_id)
+        .bind(sender_id)
+        .bind(&mentioned_usernames)
+        .fetch_all(&state.pool)
+        .await?;
+
+        for uid in mentioned_ids {
+            if seen.insert(uid) {
+                recipients.push((uid, "mention"));
+            }
+        }
+    }
+
+    if let Some(target_msg_id) = reply_to_id {
+        let reply_author_id = sqlx::query_scalar::<_, Uuid>(
+            "SELECT author_id FROM messages WHERE id = $1 AND channel_id = $2",
+        )
+        .bind(target_msg_id)
+        .bind(channel_id)
+        .fetch_optional(&state.pool)
+        .await?;
+
+        if let Some(author_id) = reply_author_id {
+            if member_ids.contains(&author_id) && seen.insert(author_id) {
+                recipients.push((author_id, "reply"));
+            }
+        }
+    }
+
+    if contains_mass_mention(content) {
+        for &member_id in member_ids {
+            if seen.insert(member_id) {
+                recipients.push((member_id, "everyone"));
+            }
+        }
+    }
+
+    if recipients.is_empty() {
+        return Ok(());
+    }
+
+    let server_name = sqlx::query_scalar::<_, String>("SELECT name FROM servers WHERE id = $1")
+        .bind(server_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .unwrap_or_default();
+
+    let content_preview = build_content_preview(content, 140);
+    let recipient_ids: Vec<Uuid> = recipients.iter().map(|(uid, _)| *uid).collect();
+    let recipient_kinds: Vec<String> = recipients.iter().map(|(_, k)| (*k).to_string()).collect();
+
+    let inserted = sqlx::query_as::<_, InsertedNotificationRow>(
+        r#"
+        INSERT INTO notifications (user_id, server_id, channel_id, message_id, actor_id, kind, content_preview)
+        SELECT u_id, $3, $4, $5, $6, k, $7
+        FROM UNNEST($1::uuid[], $2::text[]) AS t(u_id, k)
+        RETURNING id, user_id, kind, created_at
+        "#,
+    )
+    .bind(&recipient_ids)
+    .bind(&recipient_kinds)
+    .bind(server_id)
+    .bind(channel_id)
+    .bind(message.id)
+    .bind(sender_id)
+    .bind(&content_preview)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let actor = NotificationActor {
+        id: message.author.id,
+        username: message.author.username.clone(),
+        display_name: message.author.display_name.clone(),
+        avatar_url: message.author.avatar_url.clone(),
+    };
+
+    for row in inserted {
+        state.ws_hub.send_to_user(
+            row.user_id,
+            &ServerWsEvent::NotificationCreated {
+                id: row.id,
+                server_id,
+                server_name: server_name.clone(),
+                channel_id,
+                channel_name: channel_name.to_string(),
+                message_id: message.id,
+                kind: row.kind,
+                content_preview: content_preview.clone(),
+                created_at: row.created_at,
+                actor: actor.clone(),
+            },
+        );
+    }
+
+    Ok(())
 }
 
 fn extract_client_temp_id(event: &ClientWsEvent) -> Option<String> {
@@ -476,14 +682,31 @@ async fn handle_client_event(
                 )?
             };
 
+            let broadcast_message = message.clone();
             state.ws_hub.broadcast_to_users(
                 &member_ids,
                 &ServerWsEvent::MessageCreated {
                     server_id: channel.server_id,
-                    message,
+                    message: broadcast_message,
                     client_temp_id,
                 },
             );
+
+            if let Err(err) = dispatch_message_notifications(
+                state,
+                channel.server_id,
+                channel.id,
+                &channel.name,
+                user_id,
+                reply_to_id,
+                &content,
+                &member_ids,
+                &message,
+            )
+            .await
+            {
+                tracing::error!(error = ?err, "Không thể tạo thông báo tin nhắn mới");
+            }
         }
         ClientWsEvent::EditMessage {
             message_id,

@@ -3,6 +3,7 @@ pub mod channel;
 pub mod dm;
 pub mod invite;
 pub mod message;
+pub mod notification;
 pub mod role;
 pub mod server;
 pub mod sound;

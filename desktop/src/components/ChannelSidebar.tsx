@@ -1,7 +1,9 @@
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Bell,
   BellOff,
+  CheckCheck,
   Hash,
   HeadphoneOff,
   Lock,
@@ -22,6 +24,7 @@ import {
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore, type VoiceContextMenuState } from "../stores/chatStore";
+import { useNotificationStore } from "../stores/notificationStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
@@ -72,6 +75,11 @@ interface TextChannelRowProps {
   onSelectTextChannel: (channelId: string) => void;
   onOpenChannelPermissions: (channel: Channel) => void;
   onToggleMute: (channelId: string, nextMuted: boolean) => void;
+  onOpenContextMenu: (
+    channel: Channel,
+    x: number,
+    y: number,
+  ) => void;
 }
 
 const TextChannelRow = memo(function TextChannelRow({
@@ -82,19 +90,38 @@ const TextChannelRow = memo(function TextChannelRow({
   onSelectTextChannel,
   onOpenChannelPermissions,
   onToggleMute,
+  onOpenContextMenu,
 }: TextChannelRowProps) {
+  const storeUnread = useNotificationStore((s) =>
+    Boolean(s.unreadByChannel[channel.id]),
+  );
+  const storeMentions = useNotificationStore(
+    (s) => s.mentionsByChannel[channel.id] ?? 0,
+  );
+  const localMuted = useNotificationStore((s) =>
+    s.mutedChannelIds.includes(channel.id),
+  );
+  const isMuted = channel.muted || localMuted;
   const unreadCount = isActive ? 0 : channel.unread_count;
-  const effectiveMentionCount = isActive ? 0 : mentionCount;
-  const hasUnread = unreadCount > 0 && !channel.muted;
+  const effectiveMentionCount = isActive
+    ? 0
+    : Math.max(mentionCount, storeMentions);
+  const hasUnread = !isActive && !isMuted && (storeUnread || unreadCount > 0);
 
   return (
     <div
+      data-zephord-contextmenu="channel-item"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenContextMenu(channel, e.clientX, e.clientY);
+      }}
       className={`group relative flex items-center justify-between rounded-md transition ${
         isActive
           ? "bg-[#404249] text-white"
           : hasUnread
             ? "text-white hover:bg-[#35373c]"
-            : channel.muted
+            : isMuted
               ? "text-[#6d6f78] hover:bg-[#35373c] hover:text-[#949ba4]"
               : "text-[#949ba4] hover:bg-[#35373c] hover:text-[#dbdee1]"
       }`}
@@ -109,7 +136,9 @@ const TextChannelRow = memo(function TextChannelRow({
         className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-sm font-medium"
       >
         <Hash className="h-4 w-4 shrink-0 text-[#80848e]" />
-        <span className={`truncate ${hasUnread ? "font-semibold" : ""}`}>
+        <span
+          className={`truncate ${hasUnread ? "font-semibold text-white" : ""}`}
+        >
           {channel.name}
         </span>
       </button>
@@ -131,33 +160,29 @@ const TextChannelRow = memo(function TextChannelRow({
 
         <button
           type="button"
-          title={channel.muted ? "Bật thông báo kênh" : "Tắt thông báo kênh"}
+          title={isMuted ? "Bật thông báo kênh" : "Tắt thông báo kênh"}
           onClick={(e) => {
             e.stopPropagation();
-            onToggleMute(channel.id, !channel.muted);
+            onToggleMute(channel.id, !isMuted);
           }}
           className={`rounded p-1 transition hover:bg-[#4e5058] hover:text-white ${
-            channel.muted
+            isMuted
               ? "text-[#6d6f78]"
               : "hidden text-[#949ba4] group-hover:block"
           }`}
         >
-          {channel.muted ? (
+          {isMuted ? (
             <BellOff className="h-3.5 w-3.5" />
           ) : (
             <Bell className="h-3.5 w-3.5" />
           )}
         </button>
 
-        {effectiveMentionCount > 0 ? (
-          <span className="min-w-[18px] rounded-full bg-rose-500 px-1.5 py-0.5 text-center text-[10px] font-bold leading-none text-white">
+        {effectiveMentionCount > 0 && (
+          <span className="min-w-[18px] rounded-full bg-rose-500 px-1.5 py-0.5 text-center text-[11px] font-bold leading-none text-white">
             {effectiveMentionCount > 99 ? "99+" : effectiveMentionCount}
           </span>
-        ) : hasUnread ? (
-          <span className="min-w-[18px] rounded-full bg-[#dbdee1] px-1.5 py-0.5 text-center text-[10px] font-bold leading-none text-[#1e1f22]">
-            {unreadCount > 99 ? "99+" : unreadCount}
-          </span>
-        ) : null}
+        )}
       </div>
     </div>
   );
@@ -520,6 +545,38 @@ export function ChannelSidebar({
   const setShowVoiceStage = useVoiceStore((s) => s.setShowVoiceStage);
   const userVolumes = useSettingsStore((s) => s.userVolumes);
   const localMutedUsers = useSettingsStore((s) => s.localMutedUsers);
+  const mutedChannelIds = useNotificationStore((s) => s.mutedChannelIds);
+  const markChannelRead = useNotificationStore((s) => s.markChannelRead);
+  const toggleMuteChannel = useNotificationStore((s) => s.toggleMuteChannel);
+
+  const [channelContextMenu, setChannelContextMenu] = useState<{
+    channel: Channel;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!channelContextMenu) return;
+    const handleClose = () => setChannelContextMenu(null);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setChannelContextMenu(null);
+    };
+    window.addEventListener("click", handleClose);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("click", handleClose);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [channelContextMenu]);
+
+  const handleOpenChannelContextMenu = useCallback(
+    (channel: Channel, clientX: number, clientY: number) => {
+      const x = Math.min(clientX, window.innerWidth - 210);
+      const y = Math.min(clientY, window.innerHeight - 110);
+      setChannelContextMenu({ channel, x, y });
+    },
+    [],
+  );
 
   const activeServer = useMemo(
     () => servers.find((s) => s.id === activeServerId) ?? null,
@@ -740,6 +797,7 @@ export function ChannelSidebar({
                     onSelectTextChannel={handleSelectTextChannel}
                     onOpenChannelPermissions={onOpenChannelPermissions}
                     onToggleMute={handleToggleChannelMute}
+                    onOpenContextMenu={handleOpenChannelContextMenu}
                   />
                 ))}
               </div>
@@ -832,6 +890,56 @@ export function ChannelSidebar({
 
       <GamingModePill onOpenGamingSettings={onOpenGamingSettings} />
       <UserPanel />
+
+      {channelContextMenu &&
+        createPortal(
+          <div
+            data-zephord-contextmenu="channel-popup"
+            style={{
+              left: channelContextMenu.x,
+              top: channelContextMenu.y,
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-48 rounded-lg border border-[#b545f0]/30 bg-[#160f26] p-1.5 shadow-xl"
+          >
+            <div className="truncate px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#9A8EC2]">
+              #{channelContextMenu.channel.name}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void markChannelRead(channelContextMenu.channel.id, token);
+                setChannelContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+            >
+              <CheckCheck className="h-3.5 w-3.5 text-[#e879f9]" />
+              <span>Đánh dấu đã đọc</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                toggleMuteChannel(channelContextMenu.channel.id);
+                setChannelContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+            >
+              {channelContextMenu.channel.muted ||
+              mutedChannelIds.includes(channelContextMenu.channel.id) ? (
+                <>
+                  <Bell className="h-3.5 w-3.5 text-[#e879f9]" />
+                  <span>Bật thông báo</span>
+                </>
+              ) : (
+                <>
+                  <BellOff className="h-3.5 w-3.5 text-[#9A8EC2]" />
+                  <span>Tắt thông báo</span>
+                </>
+              )}
+            </button>
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 }

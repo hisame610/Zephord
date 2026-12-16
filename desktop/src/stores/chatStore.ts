@@ -9,10 +9,10 @@ import {
   type RolePreviewState,
 } from "../lib/permissions";
 import {
-  playNotificationBeep,
   playSoundboardAudio,
   preloadSoundboardBuffers,
 } from "../lib/sound";
+import { playNotificationPing } from "../lib/uiSounds";
 import { wsClient, type WsConnectionStatus } from "../lib/ws";
 import type {
   Attachment,
@@ -29,6 +29,7 @@ import type {
   VoicePresenceState,
 } from "../types/api";
 import { useDmCallStore } from "./useDmCallStore";
+import { useNotificationStore } from "./notificationStore";
 import { useSettingsStore } from "./settingsStore";
 import { useSocialStore } from "./useSocialStore";
 import { useVoiceStore } from "./voiceStore";
@@ -613,6 +614,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         loadingServers: false,
       });
 
+      const notifStore = useNotificationStore.getState();
+      notifStore.syncChannelToServer(servers);
+      void notifStore.fetchReadStates(token);
+      void notifStore.fetchInbox(token);
+
       if (validServer) {
         void get().loadServerMembers(token, validServer.id);
         void get().loadServerRoles(token, validServer.id);
@@ -731,6 +737,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   syncServersAndPermissions: async (token) => {
     try {
       const servers = await api.listServers(token);
+      useNotificationStore.getState().syncChannelToServer(servers);
       const prev = get();
       const currentServerId = prev.activeServerId;
       const validServer =
@@ -1053,9 +1060,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       },
     }));
 
-    void api.markChannelRead(token, channelId).catch((err) => {
-      console.warn("Failed to mark channel as read:", err);
-    });
+    void useNotificationStore.getState().markChannelRead(channelId, token);
 
     const cached = get().messagesByChannel[channelId];
     if (cached !== undefined) {
@@ -2100,8 +2105,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (isFromOther) {
           if (isViewingChannel && currentToken) {
             void api.markChannelRead(currentToken, msg.channel_id).catch(() => {});
-          } else if (!channelMuted) {
-            playNotificationBeep(isMention);
+          } else if (!channelMuted && isMention) {
+            playNotificationPing();
           }
         }
         break;
@@ -2949,5 +2954,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     useDmCallStore
       .getState()
       .handleWsEvent(event, get().currentUser?.id ?? null, get().currentToken);
+    useNotificationStore
+      .getState()
+      .handleWsEvent(
+        event,
+        get().currentUser?.id ?? null,
+        get().currentToken,
+        get().activeChannelId,
+      );
   },
 }));

@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import {
+  Bell,
   Download,
   Gamepad2,
   Image as ImageIcon,
@@ -49,6 +50,7 @@ import { useVoiceStore } from "../stores/voiceStore";
 import type { CameraQuality } from "../types/api";
 import { GamingModeTab } from "./settings/GamingModeTab";
 import { MyAccountTab } from "./settings/MyAccountTab";
+import { NotificationsTab } from "./settings/NotificationsTab";
 import { UserProfileTab } from "./settings/UserProfileTab";
 import { ZephordColorPicker } from "./ui/ZephordColorPicker";
 import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
@@ -83,6 +85,7 @@ export type UserSettingsTab =
   | "profile"
   | "theme"
   | "voice"
+  | "notifications"
   | "gaming";
 
 interface SettingsModalProps {
@@ -561,6 +564,7 @@ export function SettingsModal({
       items: [
         { id: "theme", label: "Giao diện", icon: Palette },
         { id: "voice", label: "Giọng nói & Âm thanh", icon: Mic },
+        { id: "notifications", label: "Thông báo & Âm thanh", icon: Bell },
         { id: "gaming", label: "Chế độ Chơi game", icon: Gamepad2 },
       ],
     },
@@ -671,6 +675,8 @@ export function SettingsModal({
                 />
               ) : activeTab === "profile" ? (
                 <UserProfileTab />
+              ) : activeTab === "notifications" ? (
+                <NotificationsTab />
               ) : activeTab === "voice" ? (
                 <div className="space-y-6">
                   {/* Audio & Camera Devices */}

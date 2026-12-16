@@ -6,6 +6,7 @@ use crate::models::{
     channel::Channel,
     dm::{DmChannelResponse, DmMessageResponse, FriendshipItemResponse},
     message::{MessageReactionSummary, MessageResponse},
+    notification::NotificationActor,
     server::ServerMemberResponse,
     user::PublicUserProfile,
 };
@@ -103,6 +104,18 @@ pub enum ServerWsEvent {
         message: MessageResponse,
         #[serde(skip_serializing_if = "Option::is_none")]
         client_temp_id: Option<String>,
+    },
+    NotificationCreated {
+        id: Uuid,
+        server_id: Uuid,
+        server_name: String,
+        channel_id: Uuid,
+        channel_name: String,
+        message_id: Uuid,
+        kind: String,
+        content_preview: String,
+        created_at: DateTime<Utc>,
+        actor: NotificationActor,
     },
     MessageUpdated {
         server_id: Uuid,

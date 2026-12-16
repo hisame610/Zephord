@@ -324,6 +324,18 @@ pub async fn mark_channel_read(
     .fetch_one(&state.pool)
     .await?;
 
+    sqlx::query(
+        r#"
+        UPDATE notifications
+        SET is_read = TRUE
+        WHERE user_id = $1 AND channel_id = $2 AND is_read = FALSE
+        "#,
+    )
+    .bind(auth_user.user_id)
+    .bind(channel_id)
+    .execute(&state.pool)
+    .await?;
+
     Ok(Json(read_state))
 }
 

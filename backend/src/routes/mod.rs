@@ -3,6 +3,7 @@ pub mod channels;
 pub mod dms;
 pub mod friends;
 pub mod health;
+pub mod inbox;
 pub mod invites;
 pub mod moderation;
 pub mod permissions;
@@ -187,9 +188,20 @@ pub fn router() -> Router<AppState> {
             put(roles::upsert_overwrite),
         )
         .route(
-            "/api/v1/channels/{id}/read",
+            "/api/v1/channels/{channel_id}/read",
             post(channels::mark_channel_read),
         )
+        .route("/api/v1/read-states", get(inbox::get_read_states))
+        .route(
+            "/api/v1/servers/{server_id}/read",
+            post(inbox::mark_server_read),
+        )
+        .route("/api/v1/inbox", get(inbox::get_inbox))
+        .route(
+            "/api/v1/inbox/{notification_id}/read",
+            post(inbox::mark_notification_read),
+        )
+        .route("/api/v1/inbox/read-all", post(inbox::mark_all_inbox_read))
         .route(
             "/api/v1/channels/{id}/notification",
             patch(channels::update_channel_notification),

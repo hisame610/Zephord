@@ -1,5 +1,5 @@
-import { DragEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Hash, Loader2, Pin, Tv, Upload, Users, Volume2 } from "lucide-react";
+import { DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Hash, Inbox, Loader2, Pin, Tv, Upload, Users, Volume2 } from "lucide-react";
 import {
   hasPermission,
   PERM,
@@ -8,6 +8,7 @@ import {
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
+import { useNotificationStore } from "../stores/notificationStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
   ChannelPermissionOverwrite,
@@ -15,6 +16,7 @@ import type {
   Role,
   ServerMember,
 } from "../types/api";
+import { InboxPopover } from "./InboxPopover";
 import { MembersSidebar } from "./MembersSidebar";
 import { MessageInput, type MessageInputHandle } from "./MessageInput";
 import { MessageItem } from "./MessageItem";
@@ -97,10 +99,21 @@ export function ChatArea() {
 
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [showPins, setShowPins] = useState(false);
+  const [showInbox, setShowInbox] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<
     string | null
   >(null);
+
+  const inboxItems = useNotificationStore((s) => s.inboxItems);
+  const pendingJumpMessage = useNotificationStore((s) => s.pendingJumpMessage);
+  const setPendingJumpMessage = useNotificationStore(
+    (s) => s.setPendingJumpMessage,
+  );
+  const unreadInboxCount = useMemo(
+    () => inboxItems.filter((item) => !item.is_read).length,
+    [inboxItems],
+  );
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -149,8 +162,35 @@ export function ChatArea() {
     }
     highlightTimerRef.current = window.setTimeout(() => {
       setHighlightedMessageId(null);
-    }, 1800);
+    }, 2000);
   }, []);
+
+  useEffect(() => {
+    if (!pendingJumpMessage || activeChannelId !== pendingJumpMessage.channelId) {
+      return;
+    }
+    const existsInMessages = messages.some(
+      (m) => m.id === pendingJumpMessage.messageId,
+    );
+    if (existsInMessages) {
+      const targetId = pendingJumpMessage.messageId;
+      const frame = window.requestAnimationFrame(() => {
+        scrollToMessage(targetId);
+        setPendingJumpMessage(null);
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+    if (!isLoadingMessages && messages.length > 0) {
+      setPendingJumpMessage(null);
+    }
+  }, [
+    pendingJumpMessage,
+    activeChannelId,
+    messages,
+    isLoadingMessages,
+    scrollToMessage,
+    setPendingJumpMessage,
+  ]);
 
   const handleReply = useCallback((msg: Message) => {
     setReplyTo(msg);
@@ -337,8 +377,28 @@ export function ChatArea() {
               </button>
             </>
           )}
+
+          <button
+            type="button"
+            title="Hộp thư thông báo"
+            onClick={() => setShowInbox((prev) => !prev)}
+            className={`relative shrink-0 rounded p-1.5 transition hover:bg-[#383a40] ${
+              showInbox ? "bg-[#383a40] text-white" : "text-[#b5bac1]"
+            }`}
+          >
+            <Inbox className="h-4 w-4" />
+            {unreadInboxCount > 0 && (
+              <span className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white">
+                {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
+              </span>
+            )}
+          </button>
         </div>
       </header>
+
+      {showInbox && !suspendBackgroundUi && (
+        <InboxPopover onClose={() => setShowInbox(false)} />
+      )}
 
       {showPins && activeChannelId && !suspendBackgroundUi && (
         <PinnedMessagesPopover

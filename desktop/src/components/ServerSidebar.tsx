@@ -1,5 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
+  Bell,
+  BellOff,
+  CheckCheck,
   Gamepad2,
   HeadphoneOff,
   Headphones,
@@ -11,6 +15,7 @@ import { formatKeyCode } from "../hooks/usePushToTalk";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
+import { useNotificationStore } from "../stores/notificationStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
@@ -84,6 +89,34 @@ export function ServerSidebar({
     anchorRect: DOMRect;
   } | null>(null);
 
+  const unreadByChannel = useNotificationStore((s) => s.unreadByChannel);
+  const mentionsByChannel = useNotificationStore((s) => s.mentionsByChannel);
+  const mutedChannelIds = useNotificationStore((s) => s.mutedChannelIds);
+  const mutedServerIds = useNotificationStore((s) => s.mutedServerIds);
+  const markServerRead = useNotificationStore((s) => s.markServerRead);
+  const toggleMuteServer = useNotificationStore((s) => s.toggleMuteServer);
+
+  const [serverContextMenu, setServerContextMenu] = useState<{
+    serverId: string;
+    serverName: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!serverContextMenu) return;
+    const handleClose = () => setServerContextMenu(null);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setServerContextMenu(null);
+    };
+    window.addEventListener("click", handleClose);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("click", handleClose);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [serverContextMenu]);
+
   const micBaseTitle =
     serverMuted || serverDeafened
       ? "Bị quản trị viên tắt mic"
@@ -142,19 +175,51 @@ export function ServerSidebar({
       <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-2">
         {servers.map((server) => {
           const isActive = !isHomeActive && server.id === activeServerId;
+          const isServerMuted = mutedServerIds.includes(server.id);
+          let hasServerUnread = false;
+          let serverMentionCount = 0;
+
+          for (const ch of server.channels) {
+            if (ch.kind !== "text") continue;
+            const chMuted = ch.muted || mutedChannelIds.includes(ch.id);
+            if (!isServerMuted && !chMuted && unreadByChannel[ch.id]) {
+              hasServerUnread = true;
+            }
+            if (!isServerMuted && !chMuted) {
+              serverMentionCount += mentionsByChannel[ch.id] ?? 0;
+            }
+          }
+
           return (
             <div key={server.id} className="group relative flex items-center">
               <span
-                className={`absolute -left-3 w-1 rounded-r-full bg-[#e879f9] transition-all ${
-                  isActive ? "h-10" : "h-0 group-hover:h-5"
+                className={`absolute -left-3 w-1 rounded-r-full transition-all ${
+                  isActive
+                    ? "h-10 bg-[#e879f9]"
+                    : hasServerUnread
+                      ? "h-2.5 bg-white group-hover:h-5"
+                      : "h-0 bg-[#e879f9] group-hover:h-5"
                 }`}
               />
               <button
                 type="button"
+                data-zephord-contextmenu="server-item"
                 title={server.name}
                 onClick={() => {
                   exitHome();
                   if (token) void selectServer(token, server.id);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const x = Math.min(e.clientX, window.innerWidth - 210);
+                  const y = Math.min(e.clientY, window.innerHeight - 110);
+                  setServerContextMenu({
+                    serverId: server.id,
+                    serverName: server.name,
+                    x,
+                    y,
+                  });
                 }}
                 className={`flex h-12 w-12 items-center justify-center overflow-hidden text-sm font-semibold transition-all ${
                   isActive
@@ -174,6 +239,12 @@ export function ServerSidebar({
                   getInitials(server.name)
                 )}
               </button>
+
+              {serverMentionCount > 0 && (
+                <span className="pointer-events-none absolute -right-1 -bottom-1 flex h-5 min-w-[20px] items-center justify-center rounded-full border-2 border-[#1e1f22] bg-rose-500 px-1 text-[10px] font-bold leading-none text-white shadow">
+                  {serverMentionCount > 99 ? "99+" : serverMentionCount}
+                </span>
+              )}
             </div>
           );
         })}
@@ -320,6 +391,55 @@ export function ServerSidebar({
           }}
         />
       )}
+
+      {serverContextMenu &&
+        createPortal(
+          <div
+            data-zephord-contextmenu="server-popup"
+            style={{
+              left: serverContextMenu.x,
+              top: serverContextMenu.y,
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-48 rounded-lg border border-[#b545f0]/30 bg-[#160f26] p-1.5 shadow-xl"
+          >
+            <div className="truncate px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#9A8EC2]">
+              {serverContextMenu.serverName}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void markServerRead(serverContextMenu.serverId, token);
+                setServerContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+            >
+              <CheckCheck className="h-3.5 w-3.5 text-[#e879f9]" />
+              <span>Đánh dấu đã đọc</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                toggleMuteServer(serverContextMenu.serverId);
+                setServerContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+            >
+              {mutedServerIds.includes(serverContextMenu.serverId) ? (
+                <>
+                  <Bell className="h-3.5 w-3.5 text-[#e879f9]" />
+                  <span>Bật thông báo</span>
+                </>
+              ) : (
+                <>
+                  <BellOff className="h-3.5 w-3.5 text-[#9A8EC2]" />
+                  <span>Tắt thông báo</span>
+                </>
+              )}
+            </button>
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 }

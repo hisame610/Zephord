@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
+import { sendNativeNotification } from "../lib/nativeNotify";
+import { playNotificationPing } from "../lib/uiSounds";
 import type {
   ActiveDmCall,
   BlockedUserItem,
@@ -699,6 +701,12 @@ export const useSocialStore = create<SocialState>((set, get) => ({
             ),
           ],
         }));
+        const senderName =
+          incoming.peer.display_name || incoming.peer.username || "Người dùng";
+        void sendNativeNotification({
+          title: "Lời mời kết bạn mới",
+          body: `${senderName} muốn kết bạn với bạn trên Zephord`,
+        });
         break;
       }
 
@@ -828,6 +836,22 @@ export const useSocialStore = create<SocialState>((set, get) => ({
             },
           };
         });
+
+        if (
+          isFromOther &&
+          (!isViewingThisDm || document.hidden || !document.hasFocus())
+        ) {
+          playNotificationPing();
+          const peer =
+            existingChannel?.peer ??
+            state.friends.find((f) => f.peer.id === message.sender_id)?.peer;
+          const senderName =
+            peer?.display_name || peer?.username || "Người dùng";
+          void sendNativeNotification({
+            title: `${senderName} (Tin nhắn riêng)`,
+            body: buildMessagePreview(message),
+          });
+        }
         break;
       }
 

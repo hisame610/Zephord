@@ -28,9 +28,16 @@ import { hasPermission, PERM } from "../lib/permissions";
 import {
   playPttBeep,
   playSoundboardAudio,
-  playVoiceCue,
   setSoundboardOutputDevice,
 } from "../lib/sound";
+import {
+  playDeafenToggle,
+  playMuteToggle,
+  playPeerVoiceJoin,
+  playPeerVoiceLeave,
+  playVoiceJoin,
+  playVoiceLeave,
+} from "../lib/uiSounds";
 import {
   hideScreenShareBar,
   isTauriRuntime,
@@ -1123,11 +1130,28 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
     };
 
-    room.on(RoomEvent.ParticipantConnected, () => syncParticipants());
+    room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
+      const resolved = resolvePublisherOwner(room, participant);
+      if (
+        !resolved.isScreenPublisher &&
+        get().connectionState === "connected" &&
+        get().activeCallMode === "server"
+      ) {
+        playPeerVoiceJoin();
+      }
+      syncParticipants();
+    });
     room.on(
       RoomEvent.ParticipantDisconnected,
       (participant: RemoteParticipant) => {
         const resolved = resolvePublisherOwner(room, participant);
+        if (
+          !resolved.isScreenPublisher &&
+          get().connectionState === "connected" &&
+          get().activeCallMode === "server"
+        ) {
+          playPeerVoiceLeave();
+        }
         if (resolved.isScreenPublisher) {
           remoteAudioController.detach(`${resolved.ownerId}:screen_audio`);
           const screenKey = `${resolved.ownerId}:screen_share`;
@@ -1428,7 +1452,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         deafened: effectiveDeafened,
       });
       if (settings.voiceSoundsEnabled) {
-        playVoiceCue("join");
+        playVoiceJoin();
       }
     }
 
@@ -1816,7 +1840,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (wasServerVoice) {
         wsClient.send({ type: "voice_leave" });
         if (useSettingsStore.getState().voiceSoundsEnabled) {
-          playVoiceCue("leave");
+          playVoiceLeave();
         }
       }
       set({
@@ -2033,7 +2057,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         syncParticipants();
         notifyWsVoiceStateChange(!canOpenMic, false);
         if (useSettingsStore.getState().voiceSoundsEnabled) {
-          playVoiceCue("unmute");
+          playDeafenToggle(false);
         }
         return;
       }
@@ -2063,7 +2087,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       syncParticipants();
       notifyWsVoiceStateChange(nextMuted, state.isDeafened);
       if (useSettingsStore.getState().voiceSoundsEnabled) {
-        playVoiceCue(nextMuted ? "mute" : "unmute");
+        playMuteToggle(nextMuted);
       }
     },
 
@@ -2098,7 +2122,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         });
         notifyWsVoiceStateChange(true, true);
         if (settings.voiceSoundsEnabled) {
-          playVoiceCue("mute");
+          playDeafenToggle(true);
         }
       } else {
         const shouldOpenMic =
@@ -2125,7 +2149,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         });
         notifyWsVoiceStateChange(!shouldOpenMic, false);
         if (settings.voiceSoundsEnabled) {
-          playVoiceCue("unmute");
+          playDeafenToggle(false);
         }
       }
       syncParticipants();

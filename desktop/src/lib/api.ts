@@ -7,11 +7,13 @@ import type {
   ChannelKind,
   ChannelPermissionOverwrite,
   ChannelReadStateResponse,
+  ChannelUnreadStateItem,
   DmCallTokenResponse,
   DmChannel,
   DmMessage,
   FriendsOverviewResponse,
   FriendshipItem,
+  InboxNotification,
   Invite,
   Message,
   MessageReactionSummary,
@@ -425,6 +427,53 @@ export const api = {
   ): Promise<ChannelReadStateResponse> {
     return request<ChannelReadStateResponse>(
       `/api/v1/channels/${channelId}/read`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  getReadStates(token: string): Promise<ChannelUnreadStateItem[]> {
+    return request<ChannelUnreadStateItem[]>(
+      "/api/v1/read-states",
+      { method: "GET" },
+      token,
+    );
+  },
+
+  markServerRead(
+    token: string,
+    serverId: string,
+  ): Promise<{ server_id: string; marked_read: boolean }> {
+    return request<{ server_id: string; marked_read: boolean }>(
+      `/api/v1/servers/${serverId}/read`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  getInbox(token: string, unreadOnly = false): Promise<InboxNotification[]> {
+    const query = unreadOnly ? "?unread_only=true" : "";
+    return request<InboxNotification[]>(
+      `/api/v1/inbox${query}`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  markInboxItemRead(
+    token: string,
+    notificationId: string,
+  ): Promise<{ id: string; is_read: boolean }> {
+    return request<{ id: string; is_read: boolean }>(
+      `/api/v1/inbox/${notificationId}/read`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  markAllInboxRead(token: string): Promise<{ updated_count: number }> {
+    return request<{ updated_count: number }>(
+      "/api/v1/inbox/read-all",
       { method: "POST" },
       token,
     );

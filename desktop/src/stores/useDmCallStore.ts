@@ -8,6 +8,7 @@ import {
   stopAllCallTones,
 } from "../lib/callSound";
 import { formatVietnameseError } from "../lib/errorMessages";
+import { sendNativeNotification } from "../lib/nativeNotify";
 import type {
   DmPeerLike,
   PublicUserProfile,
@@ -386,6 +387,10 @@ export const useDmCallStore = create<DmCallState>((set, get) => ({
           pendingScreenShare: false,
         });
         startIncomingRingtone();
+        void sendNativeNotification({
+          title: "Cuộc gọi đến trên Zephord",
+          body: `${formatPeerDisplayName(event.caller)} đang gọi thoại cho bạn...`,
+        });
         break;
       }
 

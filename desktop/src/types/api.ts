@@ -109,6 +109,36 @@ export interface ChannelReadStateResponse {
   muted: boolean;
 }
 
+export interface ChannelUnreadStateItem {
+  channel_id: string;
+  server_id: string;
+  has_unread: boolean;
+  mention_count: number;
+}
+
+export interface NotificationActor {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+}
+
+export type NotificationKind = "mention" | "everyone" | "reply";
+
+export interface InboxNotification {
+  id: string;
+  server_id: string;
+  server_name: string;
+  channel_id: string;
+  channel_name: string;
+  message_id: string;
+  kind: NotificationKind;
+  content_preview: string;
+  is_read: boolean;
+  created_at: string;
+  actor: NotificationActor;
+}
+
 export interface ServerWithChannels {
   id: string;
   name: string;
@@ -338,6 +368,19 @@ export type ServerWsEvent =
       server_id: string;
       message: Message;
       client_temp_id?: string;
+    }
+  | {
+      type: "notification_created";
+      id: string;
+      server_id: string;
+      server_name: string;
+      channel_id: string;
+      channel_name: string;
+      message_id: string;
+      kind: NotificationKind;
+      content_preview: string;
+      created_at: string;
+      actor: NotificationActor;
     }
   | {
       type: "message_updated";

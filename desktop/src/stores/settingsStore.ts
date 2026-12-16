@@ -58,6 +58,12 @@ export interface AppSettingsData {
   customCursorEnabled: boolean;
   gamingMode: boolean;
   minimizeToTray: boolean;
+  desktopNotificationsEnabled: boolean;
+  soundEnabled: boolean;
+  soundVolume: number;
+  soundMessagesEnabled: boolean;
+  soundVoiceEnabled: boolean;
+  soundMuteEnabled: boolean;
 }
 
 const DEFAULT_SETTINGS: AppSettingsData = {
@@ -96,6 +102,12 @@ const DEFAULT_SETTINGS: AppSettingsData = {
   customCursorEnabled: true,
   gamingMode: false,
   minimizeToTray: true,
+  desktopNotificationsEnabled: true,
+  soundEnabled: true,
+  soundVolume: 80,
+  soundMessagesEnabled: true,
+  soundVoiceEnabled: true,
+  soundMuteEnabled: true,
 };
 
 function clampDimming(val: number): number {
@@ -305,6 +317,20 @@ function loadInitialSettings(): AppSettingsData {
                   ? true
                   : ((parsed as { customCursorEnabled?: boolean })
                       .customCursorEnabled ?? base.customCursorEnabled),
+          desktopNotificationsEnabled:
+            parsed.desktopNotificationsEnabled ??
+            base.desktopNotificationsEnabled,
+          soundEnabled: parsed.soundEnabled ?? base.soundEnabled,
+          soundVolume:
+            typeof parsed.soundVolume === "number" &&
+            Number.isFinite(parsed.soundVolume)
+              ? Math.max(0, Math.min(100, Math.round(parsed.soundVolume)))
+              : base.soundVolume,
+          soundMessagesEnabled:
+            parsed.soundMessagesEnabled ?? base.soundMessagesEnabled,
+          soundVoiceEnabled:
+            parsed.soundVoiceEnabled ?? base.soundVoiceEnabled,
+          soundMuteEnabled: parsed.soundMuteEnabled ?? base.soundMuteEnabled,
         };
       }
     }
@@ -358,6 +384,12 @@ function persistSettings(state: AppSettingsData): void {
       customCursorEnabled: state.customCursorEnabled,
       gamingMode: state.gamingMode,
       minimizeToTray: state.minimizeToTray,
+      desktopNotificationsEnabled: state.desktopNotificationsEnabled,
+      soundEnabled: state.soundEnabled,
+      soundVolume: state.soundVolume,
+      soundMessagesEnabled: state.soundMessagesEnabled,
+      soundVoiceEnabled: state.soundVoiceEnabled,
+      soundMuteEnabled: state.soundMuteEnabled,
     };
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(serializable));
     localStorage.setItem(CUSTOM_CURSOR_KEY, String(serializable.customCursorEnabled));
@@ -454,6 +486,17 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         partial.customCursorEnabled ?? prev.customCursorEnabled,
       gamingMode: partial.gamingMode ?? prev.gamingMode,
       minimizeToTray: partial.minimizeToTray ?? prev.minimizeToTray,
+      desktopNotificationsEnabled:
+        partial.desktopNotificationsEnabled ?? prev.desktopNotificationsEnabled,
+      soundEnabled: partial.soundEnabled ?? prev.soundEnabled,
+      soundVolume:
+        partial.soundVolume !== undefined
+          ? Math.max(0, Math.min(100, Math.round(partial.soundVolume)))
+          : prev.soundVolume,
+      soundMessagesEnabled:
+        partial.soundMessagesEnabled ?? prev.soundMessagesEnabled,
+      soundVoiceEnabled: partial.soundVoiceEnabled ?? prev.soundVoiceEnabled,
+      soundMuteEnabled: partial.soundMuteEnabled ?? prev.soundMuteEnabled,
     };
     persistSettings(next);
     applyCustomCursorClass(next.customCursorEnabled);
