@@ -10,6 +10,7 @@ import {
 import { formatKeyCode } from "../hooks/usePushToTalk";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
+import { useGamingModeStore } from "../stores/gamingModeStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
@@ -65,8 +66,12 @@ export function ServerSidebar({
 
   const inputMode = useSettingsStore((s) => s.inputMode);
   const pttKey = useSettingsStore((s) => s.pttKey);
-  const gamingMode = useSettingsStore((s) => s.gamingMode);
-  const toggleGamingMode = useSettingsStore((s) => s.toggleGamingMode);
+  const gamingMode = useGamingModeStore((s) => s.isActive);
+  const manualGamingEnabled = useGamingModeStore((s) => s.manualEnabled);
+  const detectedGameName = useGamingModeStore((s) => s.detectedGameName);
+  const toggleManualGamingMode = useGamingModeStore(
+    (s) => s.toggleManualGamingMode,
+  );
 
   const effectiveMuted =
     isDeafened || isMuted || serverMuted || serverDeafened || !canSpeak;
@@ -255,19 +260,36 @@ export function ServerSidebar({
 
         <button
           type="button"
+          data-zephord-context="gaming-control"
           title={
-            gamingMode
-              ? "Tắt Chế độ Gaming"
-              : "Bật Chế độ Gaming (Siêu nhẹ RAM/GPU)"
+            gamingMode && detectedGameName
+              ? `Chế độ Chơi game đang bật (${detectedGameName}) · Bấm để mở cài đặt`
+              : gamingMode
+                ? "Tắt Chế độ Chơi game thủ công · Chuột phải mở cài đặt"
+                : "Bật Chế độ Chơi game (Siêu nhẹ RAM/GPU) · Chuột phải mở cài đặt"
           }
-          onClick={toggleGamingMode}
-          className={`flex h-10 w-10 items-center justify-center rounded-xl transition ${
+          onClick={() => {
+            if (gamingMode && !manualGamingEnabled) {
+              onOpenUserSettings("gaming");
+              return;
+            }
+            toggleManualGamingMode();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenUserSettings("gaming");
+          }}
+          className={`relative flex h-10 w-10 items-center justify-center rounded-xl transition ${
             gamingMode
               ? "btn-accent-gradient text-white ring-1 ring-[#f0abfc]/60"
               : "bg-[#251c38] text-[#c4b5fd] hover:bg-[#2e2246] hover:text-white"
           }`}
         >
           <Gamepad2 className="h-[18px] w-[18px]" />
+          {gamingMode && (
+            <span className="pointer-events-none absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#1e1f22] bg-[#2dd4bf]" />
+          )}
         </button>
 
         {user && (

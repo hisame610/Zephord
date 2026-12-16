@@ -123,6 +123,7 @@ interface SocialState {
     currentUserId: string | null,
     token: string | null,
   ) => void;
+  flushInactiveDmCaches: () => number;
   reset: () => void;
 }
 
@@ -959,6 +960,47 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         break;
       }
     }
+  },
+
+  flushInactiveDmCaches: () => {
+    let flushedCount = 0;
+    set((state) => {
+      const keepId = state.activeDmChannelId;
+      for (const cid of Object.keys(state.dmMessagesByChannel)) {
+        if (cid !== keepId) {
+          flushedCount += 1;
+        }
+      }
+
+      const nextDmMessages: Record<string, DmMessage[]> = {};
+      const nextDmHasMore: Record<string, boolean> = {};
+      if (keepId) {
+        const activeList = state.dmMessagesByChannel[keepId];
+        if (activeList !== undefined) {
+          if (activeList.length > 40) {
+            nextDmMessages[keepId] = activeList.slice(-40);
+            nextDmHasMore[keepId] = true;
+          } else {
+            nextDmMessages[keepId] = activeList;
+            if (keepId in state.dmHasMoreByChannel) {
+              nextDmHasMore[keepId] = state.dmHasMoreByChannel[keepId];
+            }
+          }
+        }
+      }
+
+      const nextDmTyping =
+        keepId && state.dmTypingByChannel[keepId]
+          ? { [keepId]: state.dmTypingByChannel[keepId] }
+          : {};
+
+      return {
+        dmMessagesByChannel: nextDmMessages,
+        dmHasMoreByChannel: nextDmHasMore,
+        dmTypingByChannel: nextDmTyping,
+      };
+    });
+    return flushedCount;
   },
 
   reset: () => {

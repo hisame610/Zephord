@@ -32,6 +32,7 @@ import { applyThemeToDocument } from "./lib/theme";
 import { loadWallpaperBlob } from "./lib/wallpaperDb";
 import { useAuthStore } from "./stores/authStore";
 import { useChatStore } from "./stores/chatStore";
+import { useGamingModeStore } from "./stores/gamingModeStore";
 import { useSettingsStore } from "./stores/settingsStore";
 import { useDmCallStore } from "./stores/useDmCallStore";
 import { useSocialStore } from "./stores/useSocialStore";
@@ -87,10 +88,7 @@ export function App() {
   const consumePendingVoiceModeration = useChatStore(
     (s) => s.consumePendingVoiceModeration,
   );
-  const pruneInactiveChannelCaches = useChatStore(
-    (s) => s.pruneInactiveChannelCaches,
-  );
-  const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const gamingMode = useGamingModeStore((s) => s.isActive);
   const accentColor = useSettingsStore((s) => s.accentColor);
   const customAccentHex = useSettingsStore((s) => s.customAccentHex);
   const customBackgroundUrl = useSettingsStore((s) => s.customBackgroundUrl);
@@ -234,21 +232,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    return useGamingModeStore.getState().initGamingModeRuntime();
+  }, []);
+
+  useEffect(() => {
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
         markActiveChannelRead();
-        if (!useSettingsStore.getState().gamingMode) {
-          document.body.classList.remove("gaming-mode");
-          document.documentElement.classList.remove("gaming-mode");
-        }
       }
     };
     const handleFocus = () => {
       markActiveChannelRead();
-      if (!useSettingsStore.getState().gamingMode) {
-        document.body.classList.remove("gaming-mode");
-        document.documentElement.classList.remove("gaming-mode");
-      }
     };
     window.addEventListener("focus", handleFocus);
     document.addEventListener("visibilitychange", handleVisibility);
@@ -257,15 +251,6 @@ export function App() {
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [markActiveChannelRead]);
-
-  useEffect(() => {
-    document.body.classList.toggle("gaming-mode", gamingMode);
-    document.documentElement.classList.toggle("gaming-mode", gamingMode);
-    if (gamingMode) {
-      pruneInactiveChannelCaches();
-      useVoiceStore.getState().stopSelfStreamPreview();
-    }
-  }, [gamingMode, pruneInactiveChannelCaches]);
 
   useEffect(() => {
     let active = true;
@@ -543,7 +528,9 @@ export function App() {
 
       {isHomeActive ? (
         <>
-          <HomeSidebar />
+          <HomeSidebar
+            onOpenGamingSettings={() => openUserSettings("gaming")}
+          />
           {activeHomeMode === "dm" ? <DmChatView /> : <FriendsView />}
         </>
       ) : (
@@ -553,6 +540,7 @@ export function App() {
             onOpenInvite={() => setInviteModalOpen(true)}
             onOpenServerSettings={() => setServerSettingsOpen(true)}
             onOpenChannelPermissions={(channel) => setPermChannel(channel)}
+            onOpenGamingSettings={() => openUserSettings("gaming")}
           />
 
           <ChatArea />

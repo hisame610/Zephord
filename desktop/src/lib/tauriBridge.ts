@@ -15,7 +15,45 @@ export const TAURI_EVENTS = {
   GLOBAL_TOGGLE_DEAFEN: "global-toggle-deafen",
   NATIVE_SCREEN_STOPPED: "native-screen-stopped",
   NATIVE_SCREEN_STATS: "native-screen-stats",
+  GAMING_MODE_CHANGED: "gaming-mode-changed",
+  ZEPHORD_RAM_STATS: "zephord-ram-stats",
 } as const;
+
+export interface NativeGamingModeStatus {
+  active: boolean;
+  detected_game_name: string | null;
+  detected_exe: string | null;
+  auto_enabled: boolean;
+  manual_override: boolean;
+  ram_mb: number;
+  peak_ram_before_gaming_mb: number | null;
+}
+
+export interface NativeGamingModeConfigPayload {
+  auto_enabled?: boolean;
+  manual_override?: boolean;
+  custom_games?: string[];
+  ignored_exes?: string[];
+  is_screen_sharing?: boolean;
+  settings_open?: boolean;
+}
+
+export interface NativeRunningUserApp {
+  exe: string;
+  title: string;
+  pid: number;
+}
+
+export interface NativeRamTrimResult {
+  before_mb: number;
+  after_mb: number;
+}
+
+export interface NativeRamStatsEvent {
+  ram_mb: number;
+  peak_ram_before_gaming_mb: number | null;
+  active: boolean;
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -123,5 +161,45 @@ export async function stopNativeScreenShare(): Promise<void> {
     await invoke("stop_native_screen_share");
   } catch {
     // Ignore cleanup failures
+  }
+}
+
+export async function getGamingModeStatus(): Promise<NativeGamingModeStatus | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<NativeGamingModeStatus>("get_gaming_mode_status");
+  } catch {
+    return null;
+  }
+}
+
+export async function updateGamingModeConfig(
+  config: NativeGamingModeConfigPayload,
+): Promise<NativeGamingModeStatus | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<NativeGamingModeStatus>("update_gaming_mode_config", {
+      config,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function listRunningUserApps(): Promise<NativeRunningUserApp[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<NativeRunningUserApp[]>("list_running_user_apps");
+  } catch {
+    return [];
+  }
+}
+
+export async function triggerRamTrimNow(): Promise<NativeRamTrimResult | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<NativeRamTrimResult>("trigger_ram_trim_now");
+  } catch {
+    return null;
   }
 }

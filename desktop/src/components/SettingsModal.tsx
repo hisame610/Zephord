@@ -41,11 +41,13 @@ import {
   saveWallpaperBlob,
 } from "../lib/wallpaperDb";
 import { useAuthStore } from "../stores/authStore";
+import { useGamingModeStore } from "../stores/gamingModeStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useUpdaterStore } from "../stores/updaterStore";
 import { useDmCallStore } from "../stores/useDmCallStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { CameraQuality } from "../types/api";
+import { GamingModeTab } from "./settings/GamingModeTab";
 import { MyAccountTab } from "./settings/MyAccountTab";
 import { UserProfileTab } from "./settings/UserProfileTab";
 import { ZephordColorPicker } from "./ui/ZephordColorPicker";
@@ -118,7 +120,8 @@ export function SettingsModal({
   const pttSoundEnabled = useSettingsStore((s) => s.pttSoundEnabled);
   const muteKey = useSettingsStore((s) => s.muteKey);
   const deafenKey = useSettingsStore((s) => s.deafenKey);
-  const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const gamingMode = useGamingModeStore((s) => s.isActive);
+  const setGamingSettingsOpen = useGamingModeStore((s) => s.setSettingsOpen);
   const minimizeToTray = useSettingsStore((s) => s.minimizeToTray);
   const accentColor = useSettingsStore((s) => s.accentColor);
   const customAccentHex = useSettingsStore((s) => s.customAccentHex);
@@ -132,7 +135,6 @@ export function SettingsModal({
   const updateSettings = useSettingsStore((s) => s.updateSettings);
   const setSoundboardVolume = useSettingsStore((s) => s.setSoundboardVolume);
   const bumpWallpaperVersion = useSettingsStore((s) => s.bumpWallpaperVersion);
-  const setGamingMode = useSettingsStore((s) => s.setGamingMode);
   const setCustomCursorEnabled = useSettingsStore(
     (s) => s.setCustomCursorEnabled,
   );
@@ -242,6 +244,17 @@ export function SettingsModal({
       setActiveTab(initialTab);
     }
   }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setGamingSettingsOpen(false);
+      return;
+    }
+    setGamingSettingsOpen(true);
+    return () => {
+      setGamingSettingsOpen(false);
+    };
+  }, [isOpen, setGamingSettingsOpen]);
 
   useEffect(() => {
     if (isOpen && user) {
@@ -548,7 +561,7 @@ export function SettingsModal({
       items: [
         { id: "theme", label: "Giao diện", icon: Palette },
         { id: "voice", label: "Giọng nói & Âm thanh", icon: Mic },
-        { id: "gaming", label: "Chế độ Gaming & Hệ thống", icon: Gamepad2 },
+        { id: "gaming", label: "Chế độ Chơi game", icon: Gamepad2 },
       ],
     },
   ];
@@ -1109,30 +1122,7 @@ export function SettingsModal({
                 </div>
               ) : activeTab === "gaming" ? (
                 <div className="space-y-6">
-                  {/* Gaming Mode */}
-                  <section className="space-y-3">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
-                      Tối ưu hiệu năng khi chơi game
-                    </h3>
-
-                    <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-[#1e1f22] bg-[#2b2d31] p-4 hover:bg-[#35373c]">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 text-sm font-bold text-white">
-                          <Gamepad2 className="h-4 w-4 text-[#e879f9]" />
-                          Chế độ Gaming siêu nhẹ (Gaming Mode)
-                        </div>
-                        <p className="text-xs leading-relaxed text-[#949ba4]">
-                          Tắt toàn bộ hiệu ứng chuyển động CSS, ẩn cột danh sách thành viên, không tự giải mã video/ảnh nền và dọn bộ nhớ đệm các kênh không mở để nhường tối đa GPU/RAM cho game.
-                        </p>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={gamingMode}
-                        onChange={(e) => setGamingMode(e.target.checked)}
-                        className="h-4 w-4 shrink-0 accent-[#5865f2]"
-                      />
-                    </label>
-                  </section>
+                  <GamingModeTab />
 
                   {/* Global Shortcuts */}
                   <section className="space-y-3">

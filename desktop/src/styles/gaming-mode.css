@@ -1,0 +1,27 @@
+/* Zephord Gaming Mode — 0% GPU Animation Freeze & Glow Reduction */
+
+html.zp-gaming-mode *:not(.zp-speaking-ring):not(.zp-slider):not(video),
+html.zp-gaming-mode *:not(.zp-speaking-ring):not(.zp-slider):not(video)::before,
+html.zp-gaming-mode *:not(.zp-speaking-ring):not(.zp-slider):not(video)::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+/* Giữ nguyên vòng sáng xanh lá khi thành viên đang nói trong phòng thoại / gọi 1-1 */
+html.zp-gaming-mode .zp-speaking-ring {
+  transition-duration: 0.08s !important;
+}
+
+/* Giữ nguyên trải nghiệm kéo mượt và chấm trượt rõ nét của ZephordSlider */
+html.zp-gaming-mode .zp-slider::-webkit-slider-thumb {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65) !important;
+}
+
+html.zp-gaming-mode .zp-slider::-moz-range-thumb {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65) !important;
+}

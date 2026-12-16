@@ -40,6 +40,7 @@ import { api } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
+import { useGamingModeStore } from "../stores/gamingModeStore";
 import { useDmCallStore } from "../stores/useDmCallStore";
 import { toFullPublicProfile, useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
@@ -581,6 +582,11 @@ export function DmChatView() {
   const dmCallStageCollapsed = useDmCallStore((s) => s.stageCollapsed);
   const dmCallStageSplit = useDmCallStore((s) => s.stageTheater);
   const hasVoiceVideoTracks = useVoiceStore((s) => s.videoTracks.length > 0);
+  const gamingMode = useGamingModeStore((s) => s.isActive);
+  const isWindowBackgrounded = useGamingModeStore(
+    (s) => s.isWindowBackgrounded,
+  );
+  const suspendBackgroundUi = gamingMode && isWindowBackgrounded;
 
   const activeChannel: DmChannel | null = useMemo(() => {
     const existing = dmChannels.find((c) => c.id === activeDmChannelId);
@@ -690,10 +696,10 @@ export function DmChatView() {
     prevMsgCountRef.current = messages.length;
     if (channelChanged || grew) {
       messagesEndRef.current?.scrollIntoView({
-        behavior: channelChanged ? "auto" : "smooth",
+        behavior: channelChanged || gamingMode ? "auto" : "smooth",
       });
     }
-  }, [activeDmChannelId, messages.length]);
+  }, [activeDmChannelId, messages.length, gamingMode]);
 
   const registerRef = useCallback((id: string, el: HTMLDivElement | null) => {
     if (el) {
@@ -1363,7 +1369,7 @@ export function DmChatView() {
         </div>
 
         {/* Right Friend Profile Sidebar */}
-        {showProfilePane && (
+        {showProfilePane && !suspendBackgroundUi && (
           <aside className="hidden w-[344px] shrink-0 overflow-y-auto border-l border-[#1e1f22] bg-[#161122] p-3 lg:block">
             <UserProfileCard
               profile={peer}

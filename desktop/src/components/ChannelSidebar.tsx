@@ -34,6 +34,7 @@ import type {
   VoicePresenceState,
 } from "../types/api";
 import { Avatar } from "./Avatar";
+import { GamingModePill } from "./GamingModePill";
 import { UserPanel } from "./UserPanel";
 
 interface ChannelSidebarProps {
@@ -41,6 +42,7 @@ interface ChannelSidebarProps {
   onOpenInvite: () => void;
   onOpenServerSettings: () => void;
   onOpenChannelPermissions: (channel: Channel) => void;
+  onOpenGamingSettings: () => void;
 }
 
 const EMPTY_ROLES: Role[] = [];
@@ -478,6 +480,7 @@ export function ChannelSidebar({
   onOpenInvite,
   onOpenServerSettings,
   onOpenChannelPermissions,
+  onOpenGamingSettings,
 }: ChannelSidebarProps) {
   const token = useAuthStore((s) => s.token);
   const currentUserId = useAuthStore((s) => s.user?.id ?? null);
@@ -827,6 +830,7 @@ export function ChannelSidebar({
         )}
       </div>
 
+      <GamingModePill onOpenGamingSettings={onOpenGamingSettings} />
       <UserPanel />
     </aside>
   );

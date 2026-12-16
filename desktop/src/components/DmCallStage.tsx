@@ -503,14 +503,14 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
                 primaryVideoItem ? "px-3 py-2" : "px-4 py-3.5"
               } ${
                 localParticipant?.isSpeaking && !isMuted
-                  ? "border-[#23a55a] ring-1 ring-[#23a55a]/50"
+                  ? "zp-speaking-ring border-[#23a55a] ring-1 ring-[#23a55a]/50"
                   : "border-purple-500/20"
               }`}
             >
               <div
                 className={`rounded-full transition ${
                   localParticipant?.isSpeaking && !isMuted
-                    ? "ring-2 ring-[#23a55a] ring-offset-2 ring-offset-[#1b142c]"
+                    ? "zp-speaking-ring ring-2 ring-[#23a55a] ring-offset-2 ring-offset-[#1b142c]"
                     : ""
                 }`}
               >
@@ -554,14 +554,14 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
                 primaryVideoItem ? "px-3 py-2" : "px-4 py-3.5"
               } ${
                 remoteParticipant?.isSpeaking
-                  ? "border-[#23a55a] ring-1 ring-[#23a55a]/50"
+                  ? "zp-speaking-ring border-[#23a55a] ring-1 ring-[#23a55a]/50"
                   : "border-purple-500/20 hover:border-purple-500/40"
               }`}
             >
               <div
                 className={`rounded-full transition ${
                   remoteParticipant?.isSpeaking
-                    ? "ring-2 ring-[#23a55a] ring-offset-2 ring-offset-[#1b142c]"
+                    ? "zp-speaking-ring ring-2 ring-[#23a55a] ring-offset-2 ring-offset-[#1b142c]"
                     : ""
                 }`}
               >

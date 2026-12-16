@@ -127,6 +127,7 @@ interface ChatState {
   loadServers: (token: string) => Promise<void>;
   syncServersAndPermissions: (token: string) => Promise<void>;
   pruneInactiveChannelCaches: () => void;
+  flushInactiveChannelCaches: () => number;
   loadServerMembers: (token: string, serverId: string) => Promise<void>;
   loadServerRoles: (token: string, serverId: string) => Promise<void>;
   loadServerOverwrites: (
@@ -539,6 +540,56 @@ export const useChatStore = create<ChatState>((set, get) => ({
       };
     }),
 
+  flushInactiveChannelCaches: () => {
+    let flushedCount = 0;
+    set((state) => {
+      const keepId = state.activeChannelId;
+      const prevKeys = Object.keys(state.messagesByChannel);
+      for (const cid of prevKeys) {
+        if (cid !== keepId) {
+          flushedCount += 1;
+          lastChannelFetchAt.delete(cid);
+        }
+      }
+      channelCacheLru = keepId ? [keepId] : [];
+
+      const nextMessages: Record<string, Message[]> = {};
+      const nextHasMore: Record<string, boolean> = {};
+      const nextPins: Record<string, Message[]> = {};
+
+      if (keepId) {
+        const activeMsgs = state.messagesByChannel[keepId];
+        if (activeMsgs !== undefined) {
+          if (activeMsgs.length > 40) {
+            nextMessages[keepId] = activeMsgs.slice(-40);
+            nextHasMore[keepId] = true;
+          } else {
+            nextMessages[keepId] = activeMsgs;
+            if (keepId in state.hasMoreByChannel) {
+              nextHasMore[keepId] = state.hasMoreByChannel[keepId];
+            }
+          }
+        }
+        if (state.pinsByChannel[keepId]) {
+          nextPins[keepId] = state.pinsByChannel[keepId];
+        }
+      }
+
+      const nextTyping =
+        keepId && state.typingByChannel[keepId]
+          ? { [keepId]: state.typingByChannel[keepId] }
+          : {};
+
+      return {
+        messagesByChannel: nextMessages,
+        pinsByChannel: nextPins,
+        hasMoreByChannel: nextHasMore,
+        typingByChannel: nextTyping,
+      };
+    });
+    return flushedCount;
+  },
+
   loadServers: async (token) => {
     set({ loadingServers: true });
     try {
@@ -571,7 +622,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         await get().selectChannel(token, nextChannelId);
       }
 
-      if (validServer) {
+      if (validServer && !useSettingsStore.getState().gamingMode) {
         const prefetchTargets = validServer.channels
           .filter(
             (c) =>

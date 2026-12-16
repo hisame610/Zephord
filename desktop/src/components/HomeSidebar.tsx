@@ -21,8 +21,13 @@ import { useChatStore } from "../stores/chatStore";
 import { useSocialStore } from "../stores/useSocialStore";
 import type { DmChannel } from "../types/api";
 import { Avatar } from "./Avatar";
+import { GamingModePill } from "./GamingModePill";
 import { UserPanel } from "./UserPanel";
 import { getEffectiveCustomStatus } from "./UserProfileCard";
+
+interface HomeSidebarProps {
+  onOpenGamingSettings: () => void;
+}
 
 interface DmRowContextMenuState {
   channel: DmChannel;
@@ -30,7 +35,7 @@ interface DmRowContextMenuState {
   y: number;
 }
 
-export function HomeSidebar() {
+export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
   const token = useAuthStore((s) => s.token);
   const openProfilePopout = useChatStore((s) => s.openProfilePopout);
 
@@ -351,6 +356,7 @@ export function HomeSidebar() {
         </div>
       </div>
 
+      <GamingModePill onOpenGamingSettings={onOpenGamingSettings} />
       <UserPanel />
 
       {/* New DM Friend Picker Portal */}

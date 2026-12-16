@@ -9,6 +9,7 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+mod gaming_mode;
 mod native_capture;
 
 struct AppSettingsState {
@@ -240,6 +241,7 @@ pub fn run() {
         .manage(AppSettingsState {
             minimize_to_tray: AtomicBool::new(true),
         })
+        .manage(gaming_mode::GamingModeState::default())
         .manage(native_capture::publisher::NativeCaptureState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_process::init());
@@ -323,6 +325,8 @@ pub fn run() {
                 });
             }
 
+            gaming_mode::start_gaming_mode_monitor(app.handle().clone());
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -344,6 +348,10 @@ pub fn run() {
             set_minimize_to_tray,
             update_global_shortcuts,
             hide_screen_share_bar,
+            gaming_mode::get_gaming_mode_status,
+            gaming_mode::update_gaming_mode_config,
+            gaming_mode::list_running_user_apps,
+            gaming_mode::trigger_ram_trim_now,
             native_capture::sources::list_capture_sources,
             native_capture::sources::list_capture_sources_fast,
             native_capture::sources::capture_source_thumbnails,

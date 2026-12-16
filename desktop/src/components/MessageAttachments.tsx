@@ -8,7 +8,7 @@ import {
   Image as ImageIcon,
   X,
 } from "lucide-react";
-import { useSettingsStore } from "../stores/settingsStore";
+import { useGamingModeStore } from "../stores/gamingModeStore";
 import type { Attachment } from "../types/api";
 
 interface MessageAttachmentsProps {
@@ -22,7 +22,11 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function MessageAttachments({ attachments }: MessageAttachmentsProps) {
-  const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const gamingMode = useGamingModeStore((s) => s.isActive);
+  const isWindowBackgrounded = useGamingModeStore(
+    (s) => s.isWindowBackgrounded,
+  );
+  const suspendBackgroundImages = gamingMode && isWindowBackgrounded;
   const [lightbox, setLightbox] = useState<Attachment | null>(null);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
 
@@ -46,6 +50,17 @@ export function MessageAttachments({ attachments }: MessageAttachmentsProps) {
           const mime = att.content_type.toLowerCase();
 
           if (mime.startsWith("image/")) {
+            if (suspendBackgroundImages) {
+              return (
+                <div
+                  key={att.id}
+                  className="flex h-20 w-52 items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 text-xs text-[#9a8ec2]"
+                >
+                  <ImageIcon className="h-4 w-4 shrink-0 text-[#5865f2]" />
+                  <span className="truncate">{att.filename}</span>
+                </div>
+              );
+            }
             const isAnimatedGif = mime === "image/gif";
             if (gamingMode && isAnimatedGif && !revealedIds[att.id]) {
               return (
@@ -85,7 +100,7 @@ export function MessageAttachments({ attachments }: MessageAttachmentsProps) {
           }
 
           if (mime.startsWith("video/")) {
-            if (gamingMode && !revealedIds[att.id]) {
+            if (suspendBackgroundImages || (gamingMode && !revealedIds[att.id])) {
               return (
                 <button
                   key={att.id}

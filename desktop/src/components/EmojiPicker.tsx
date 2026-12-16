@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Search, X } from "lucide-react";
+import { useGamingModeStore } from "../stores/gamingModeStore";
 
 interface EmojiEntry {
   emoji: string;
@@ -498,6 +499,14 @@ export function EmojiPicker({
     onSelect(emoji);
     onClose();
   };
+
+  const isGamingActive = useGamingModeStore((s) => s.isActive);
+  const isWindowBackgrounded = useGamingModeStore(
+    (s) => s.isWindowBackgrounded,
+  );
+  if (isGamingActive && isWindowBackgrounded) {
+    return null;
+  }
 
   const posClass = position === "top" ? "bottom-full mb-2" : "top-full mt-2";
   const alignClass = align === "right" ? "right-0" : "left-0";

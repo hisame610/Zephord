@@ -7,7 +7,7 @@ import {
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
-import { useSettingsStore } from "../stores/settingsStore";
+import { useGamingModeStore } from "../stores/gamingModeStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
   ChannelPermissionOverwrite,
@@ -64,7 +64,11 @@ export function ChatArea() {
   const loadServerMembers = useChatStore((s) => s.loadServerMembers);
   const selectChannel = useChatStore((s) => s.selectChannel);
   const clearWsError = useChatStore((s) => s.clearWsError);
-  const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const gamingMode = useGamingModeStore((s) => s.isActive);
+  const isWindowBackgrounded = useGamingModeStore(
+    (s) => s.isWindowBackgrounded,
+  );
+  const suspendBackgroundUi = gamingMode && isWindowBackgrounded;
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
   const showVoiceStage = useVoiceStore((s) => s.showVoiceStage);
@@ -117,10 +121,12 @@ export function ChatArea() {
   useEffect(() => {
     const lastId = messages[messages.length - 1]?.id ?? null;
     if (lastId && lastId !== prevLastMessageIdRef.current) {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+      messagesEndRef.current?.scrollIntoView({
+        behavior: gamingMode ? "auto" : "smooth",
+      });
     }
     prevLastMessageIdRef.current = lastId;
-  }, [messages]);
+  }, [messages, gamingMode]);
 
   const registerRef = useCallback(
     (id: string, el: HTMLDivElement | null) => {
@@ -315,12 +321,7 @@ export function ChatArea() {
 
               <button
                 type="button"
-                title={
-                  gamingMode
-                    ? "Đang ẩn cột thành viên trong Gaming Mode"
-                    : "Danh sách thành viên"
-                }
-                disabled={gamingMode}
+                title="Danh sách thành viên"
                 onClick={() => {
                   const next = !showMembers;
                   setShowMembers(next);
@@ -328,10 +329,8 @@ export function ChatArea() {
                     void loadServerMembers(token, activeServerId);
                   }
                 }}
-                className={`shrink-0 rounded p-1.5 transition hover:bg-[#383a40] disabled:cursor-not-allowed disabled:opacity-40 ${
-                  showMembers && !gamingMode
-                    ? "bg-[#383a40] text-white"
-                    : "text-[#b5bac1]"
+                className={`shrink-0 rounded p-1.5 transition hover:bg-[#383a40] ${
+                  showMembers ? "bg-[#383a40] text-white" : "text-[#b5bac1]"
                 }`}
               >
                 <Users className="h-4 w-4" />
@@ -341,7 +340,7 @@ export function ChatArea() {
         </div>
       </header>
 
-      {showPins && activeChannelId && (
+      {showPins && activeChannelId && !suspendBackgroundUi && (
         <PinnedMessagesPopover
           channelId={activeChannelId}
           onClose={() => setShowPins(false)}
@@ -548,7 +547,7 @@ export function ChatArea() {
             {!stageActive &&
               activeChannel &&
               showMembers &&
-              !gamingMode &&
+              !suspendBackgroundUi &&
               activeServerId &&
               activeServer && (
                 <MembersSidebar
