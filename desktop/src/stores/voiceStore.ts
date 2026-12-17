@@ -56,6 +56,7 @@ import type {
   VoiceVideoSource,
 } from "../types/api";
 import { useDmCallStore } from "./useDmCallStore";
+import { useGamingModeStore } from "./gamingModeStore";
 import { useSettingsStore } from "./settingsStore";
 
 export interface VoiceVideoTrackItem {
@@ -135,6 +136,7 @@ let pingPowerUnsubscribe: (() => void) | null = null;
 let hideShareBarTimer: number | null = null;
 let screenTrackEndedCleanup: (() => void) | null = null;
 let streamNoticeTimer: number | null = null;
+let streamVisibilityCleanup: (() => void) | null = null;
 
 const SCREEN_TOKEN_TTL_MS = 30 * 60 * 1000;
 let cachedScreenToken: {
@@ -148,11 +150,185 @@ let pendingScreenTokenFetch: {
   promise: Promise<{ token: string; url: string }>;
 } | null = null;
 
+const MAX_WATCHED_STREAMS = 4;
+const MAX_WATCHED_STREAMS_TOAST =
+  "Chỉ có thể xem tối đa 4 luồng phát trực tiếp cùng lúc để giữ mượt mà.";
+
+export type StreamLayoutMode = "grid" | "spotlight";
+
+export interface StreamAudioSettings {
+  muted: boolean;
+  volume: number;
+}
+
+export { MAX_WATCHED_STREAMS };
+
+function normalizeStreamKey(streamId: string): string {
+  const trimmed = streamId.trim();
+  if (!trimmed) return trimmed;
+  const sepIndex = trimmed.lastIndexOf(":");
+  if (sepIndex > 0) {
+    const rawPid = trimmed.slice(0, sepIndex);
+    const source = trimmed.slice(sepIndex + 1);
+    const ownerId = rawPid.endsWith("__screen")
+      ? rawPid.slice(0, -"__screen".length)
+      : rawPid;
+    return `${ownerId}:${source}`;
+  }
+  const ownerId = trimmed.endsWith("__screen")
+    ? trimmed.slice(0, -"__screen".length)
+    : trimmed;
+  return `${ownerId}:screen_share`;
+}
+
+function extractOwnerIdFromStreamKey(streamKey: string): string {
+  const normalized = normalizeStreamKey(streamKey);
+  const sepIndex = normalized.lastIndexOf(":");
+  return sepIndex > 0 ? normalized.slice(0, sepIndex) : normalized;
+}
+
+function buildWatchedKeyMap(
+  watchedStreamIds: string[],
+): Record<string, boolean> {
+  const map: Record<string, boolean> = {};
+  for (const id of watchedStreamIds) {
+    map[id] = true;
+  }
+  return map;
+}
+
+function isScreenSharePublication(
+  pub: TrackPublication,
+  isScreenPublisher: boolean,
+  participantIdentity: string,
+): boolean {
+  if (pub.source === Track.Source.Microphone) return false;
+  return (
+    pub.source === Track.Source.ScreenShare ||
+    pub.source === Track.Source.ScreenShareAudio ||
+    isScreenPublisher ||
+    participantIdentity.endsWith("__screen")
+  );
+}
+
+function isStreamIdWatched(
+  watchedSet: Set<string>,
+  ownerId: string,
+  participantIdentity: string,
+): boolean {
+  return (
+    watchedSet.has(`${ownerId}:screen_share`) ||
+    watchedSet.has(ownerId) ||
+    watchedSet.has(participantIdentity)
+  );
+}
+
+function shouldPauseWatchedVideoForGaming(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    document.hidden &&
+    useGamingModeStore.getState().isActive
+  );
+}
+
+export function syncStreamSubscriptions(
+  room: Room,
+  watchedStreamIds: string[],
+): void {
+  const watchedSet = new Set<string>();
+  for (const rawId of watchedStreamIds) {
+    const normalized = normalizeStreamKey(rawId);
+    watchedSet.add(rawId);
+    watchedSet.add(normalized);
+  }
+  const localId = room.localParticipant?.identity ?? "";
+  const pauseVideoForGaming = shouldPauseWatchedVideoForGaming();
+
+  for (const remote of room.remoteParticipants.values()) {
+    const { ownerId, isScreenPublisher } = resolvePublisherOwner(room, remote);
+    const isSelfScreen = Boolean(localId) && ownerId === localId;
+    const isWatched = isStreamIdWatched(watchedSet, ownerId, remote.identity);
+
+    for (const pub of remote.trackPublications.values()) {
+      if (!(pub instanceof RemoteTrackPublication)) continue;
+      // Never touch microphone voice tracks
+      if (pub.source === Track.Source.Microphone) continue;
+      if (!isScreenSharePublication(pub, isScreenPublisher, remote.identity)) {
+        continue;
+      }
+
+      const isAudioPub =
+        pub.kind === Track.Kind.Audio ||
+        pub.source === Track.Source.ScreenShareAudio;
+
+      // Never subscribe to our own screen-share audio to prevent echo
+      if (isSelfScreen && isAudioPub) {
+        if (pub.isSubscribed) {
+          pub.setSubscribed(false);
+        }
+        remoteAudioController.detach(`${ownerId}:screen_audio`);
+        continue;
+      }
+
+      if (isWatched) {
+        if (!pub.isSubscribed) {
+          pub.setSubscribed(true);
+        }
+        if (pub.kind === Track.Kind.Video) {
+          pub.setVideoQuality(VideoQuality.HIGH);
+          pub.setEnabled(!pauseVideoForGaming);
+        }
+      } else {
+        if (pub.isSubscribed) {
+          pub.setSubscribed(false);
+        }
+        if (isAudioPub) {
+          remoteAudioController.detach(`${ownerId}:screen_audio`);
+        }
+      }
+    }
+  }
+}
+
+function syncWatchedScreenVideoEnabled(
+  room: Room,
+  watchedStreamIds: string[],
+): void {
+  const watchedSet = new Set<string>();
+  for (const rawId of watchedStreamIds) {
+    watchedSet.add(rawId);
+    watchedSet.add(normalizeStreamKey(rawId));
+  }
+  const shouldEnable = !shouldPauseWatchedVideoForGaming();
+
+  for (const remote of room.remoteParticipants.values()) {
+    const { ownerId, isScreenPublisher } = resolvePublisherOwner(room, remote);
+    if (!isStreamIdWatched(watchedSet, ownerId, remote.identity)) continue;
+
+    for (const pub of remote.videoTrackPublications.values()) {
+      if (!(pub instanceof RemoteTrackPublication)) continue;
+      if (!isScreenSharePublication(pub, isScreenPublisher, remote.identity)) {
+        continue;
+      }
+      if (pub.isSubscribed) {
+        pub.setEnabled(shouldEnable);
+      }
+    }
+  }
+}
+
 const remoteAudioController = new RemoteAudioController();
 
 function clearScreenTokenCache(): void {
   cachedScreenToken = null;
   pendingScreenTokenFetch = null;
+}
+
+function clearStreamVisibilityListener(): void {
+  if (streamVisibilityCleanup) {
+    streamVisibilityCleanup();
+    streamVisibilityCleanup = null;
+  }
 }
 
 function clearStreamNoticeTimer(): void {
@@ -327,6 +503,12 @@ function getVolumeForStreamKey(streamKey: string): number {
   const settings = useSettingsStore.getState();
   if (streamKey.endsWith(":screen_audio")) {
     const pid = streamKey.slice(0, -":screen_audio".length);
+    const streamId = `${pid}:screen_share`;
+    const audioState = useVoiceStore.getState().streamAudioById[streamId];
+    if (audioState) {
+      if (audioState.muted) return 0;
+      return Math.max(0, Math.min(200, Math.round(audioState.volume * 100)));
+    }
     return settings.streamVolumes[pid] ?? 100;
   }
   if (streamKey.endsWith(":mic")) {
@@ -826,9 +1008,14 @@ interface VoiceState {
   screenShareQuality: ScreenShareQuality;
   screenShareAudio: boolean;
   videoTracks: VoiceVideoTrackItem[];
+  watchedStreamIds: string[];
+  watchingStreamId: string | null;
   watchedStreamKeys: Record<string, boolean>;
+  streamLayoutMode: StreamLayoutMode;
+  spotlightStreamId: string | null;
   spotlightTrackKey: string | null;
   showVoiceStage: boolean;
+  streamAudioById: Record<string, StreamAudioSettings>;
   streamVolumes: Record<string, number>;
   error: string | null;
 
@@ -900,8 +1087,15 @@ interface VoiceState {
   toggleCamera: () => Promise<void>;
   setScreenShareQuality: (quality: ScreenShareQuality) => void;
   setScreenShareAudio: (enabled: boolean) => void;
+  setStreamLayoutMode: (mode: StreamLayoutMode) => void;
+  setSpotlightStreamId: (streamId: string | null) => void;
   setSpotlightTrackKey: (key: string | null) => void;
   setShowVoiceStage: (show: boolean) => void;
+  watchStream: (streamId: string) => void;
+  unwatchStream: (streamId: string) => void;
+  toggleWatchStream: (streamId: string) => void;
+  unwatchAllStreams: () => void;
+  setStreamMuted: (streamId: string, muted: boolean) => void;
   startWatchingStream: (streamKey: string) => void;
   stopWatchingStream: (streamKey: string) => void;
   resubscribeStream: (streamKey: string) => void;
@@ -925,9 +1119,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       set({
         participants: [],
         videoTracks: [],
+        watchedStreamIds: [],
+        watchingStreamId: null,
         watchedStreamKeys: {},
         isScreenSharing: false,
         isCameraOn: false,
+        spotlightStreamId: null,
         spotlightTrackKey: null,
       });
       return;
@@ -948,19 +1145,23 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const nextCameraOn = isParticipantCameraOn(activeRoom.localParticipant);
 
     const liveKeySet = new Set(nextVideoTracks.map((t) => t.key));
-    let watchedChanged = false;
-    const prunedWatched: Record<string, boolean> = {};
-    for (const [k, v] of Object.entries(state.watchedStreamKeys)) {
-      if (v && liveKeySet.has(k)) {
-        prunedWatched[k] = true;
-      } else if (v) {
-        watchedChanged = true;
-      }
-    }
+    const nextWatchedIds = state.watchedStreamIds.filter((id) =>
+      liveKeySet.has(id),
+    );
+    const watchedChanged =
+      nextWatchedIds.length !== state.watchedStreamIds.length;
+    const prunedWatched = watchedChanged
+      ? buildWatchedKeyMap(nextWatchedIds)
+      : state.watchedStreamKeys;
 
-    const spotlightStillExists = state.spotlightTrackKey
-      ? liveKeySet.has(state.spotlightTrackKey)
+    const currentSpotlight = state.spotlightStreamId ?? state.spotlightTrackKey;
+    const spotlightStillExists = currentSpotlight
+      ? liveKeySet.has(currentSpotlight)
       : false;
+    const nextSpotlight = spotlightStillExists
+      ? currentSpotlight
+      : (nextWatchedIds[0] ?? null);
+    const nextWatchingStreamId = nextSpotlight ?? nextWatchedIds[0] ?? null;
 
     const shouldAutoOpenStage =
       state.videoTracks.length === 0 && nextVideoTracks.length > 0;
@@ -970,16 +1171,27 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     set({
       participants: nextParticipants,
       videoTracks: nextVideoTracks,
-      ...(watchedChanged ? { watchedStreamKeys: prunedWatched } : {}),
+      ...(watchedChanged
+        ? {
+            watchedStreamIds: nextWatchedIds,
+            watchedStreamKeys: prunedWatched,
+          }
+        : {}),
       isScreenSharing: nextScreenSharing,
       isCameraOn: nextCameraOn,
-      spotlightTrackKey: spotlightStillExists ? state.spotlightTrackKey : null,
+      spotlightStreamId: nextSpotlight,
+      spotlightTrackKey: nextSpotlight,
+      watchingStreamId: nextWatchingStreamId,
       ...(shouldAutoOpenStage
         ? { showVoiceStage: true }
         : shouldAutoCloseStage
           ? { showVoiceStage: false }
           : {}),
     });
+
+    if (watchedChanged && activeRoom) {
+      syncStreamSubscriptions(activeRoom, nextWatchedIds);
+    }
   };
 
   const detachCurrentRoom = async () => {
@@ -987,6 +1199,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     stopPingPolling();
     stopHideShareBarLoop();
     clearScreenEndedListener();
+    clearStreamVisibilityListener();
     clearScreenTokenCache();
     if (get().isNativeScreenSharing) {
       set({ isNativeScreenSharing: false, nativeScreenStats: null });
@@ -1120,13 +1333,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           audioPub.setSubscribed(true);
         }
       }
-      if (!get().watchedStreamKeys[key]) {
-        set({
-          watchedStreamKeys: {
-            ...get().watchedStreamKeys,
-            [key]: true,
-          },
-        });
+      if (!get().watchedStreamIds.includes(key)) {
+        get().watchStream(key);
       }
     };
 
@@ -1154,24 +1362,15 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         }
         if (resolved.isScreenPublisher) {
           remoteAudioController.detach(`${resolved.ownerId}:screen_audio`);
-          const screenKey = `${resolved.ownerId}:screen_share`;
-          if (get().watchedStreamKeys[screenKey]) {
-            const nextWatched = { ...get().watchedStreamKeys };
-            delete nextWatched[screenKey];
-            set({ watchedStreamKeys: nextWatched });
-          }
+          get().unwatchStream(`${resolved.ownerId}:screen_share`);
         } else {
           remoteAudioController.detachPrefix(`${participant.identity}:`);
           const prefix = `${participant.identity}:`;
-          const prevWatched = get().watchedStreamKeys;
-          if (Object.keys(prevWatched).some((k) => k.startsWith(prefix))) {
-            const nextWatched: Record<string, boolean> = {};
-            for (const [k, v] of Object.entries(prevWatched)) {
-              if (v && !k.startsWith(prefix)) {
-                nextWatched[k] = true;
-              }
-            }
-            set({ watchedStreamKeys: nextWatched });
+          const toUnwatch = get().watchedStreamIds.filter((id) =>
+            id.startsWith(prefix),
+          );
+          for (const id of toUnwatch) {
+            get().unwatchStream(id);
           }
         }
         syncParticipants();
@@ -1182,6 +1381,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     room.on(RoomEvent.TrackUnmuted, () => syncParticipants());
     room.on(RoomEvent.TrackPublished, (pub, participant) => {
       autoWatchDmRemoteScreen(pub, participant);
+      syncStreamSubscriptions(room, get().watchedStreamIds);
       syncParticipants();
     });
     room.on(RoomEvent.TrackUnpublished, (pub, participant) => {
@@ -1196,12 +1396,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             : "camera"
           : null;
       if (sourceKey) {
-        const key = `${ownerId}:${sourceKey}`;
-        if (get().watchedStreamKeys[key]) {
-          const nextWatched = { ...get().watchedStreamKeys };
-          delete nextWatched[key];
-          set({ watchedStreamKeys: nextWatched });
-        }
+        get().unwatchStream(`${ownerId}:${sourceKey}`);
       }
       syncParticipants();
     });
@@ -1221,12 +1416,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             : null;
       const localId = room.localParticipant.identity;
       if (sourceKey && localId) {
-        const key = `${localId}:${sourceKey}`;
-        if (get().watchedStreamKeys[key]) {
-          const nextWatched = { ...get().watchedStreamKeys };
-          delete nextWatched[key];
-          set({ watchedStreamKeys: nextWatched });
-        }
+        get().unwatchStream(`${localId}:${sourceKey}`);
       }
       syncParticipants();
     });
@@ -1354,6 +1544,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       stopPingPolling();
       stopHideShareBarLoop();
       clearScreenEndedListener();
+      clearStreamVisibilityListener();
       clearScreenTokenCache();
       activeRoom = null;
       if (activeMicProcessor) {
@@ -1374,12 +1565,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         activeChannelName: null,
         participants: [],
         videoTracks: [],
+        watchedStreamIds: [],
+        watchingStreamId: null,
         watchedStreamKeys: {},
         isScreenSharing: false,
         isNativeScreenSharing: false,
         nativeScreenStats: null,
         isCameraOn: false,
+        spotlightStreamId: null,
         spotlightTrackKey: null,
+        streamAudioById: {},
         showVoiceStage: false,
         serverMuted: false,
         serverDeafened: false,
@@ -1409,6 +1604,23 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           }
         }
       }
+    }
+
+    syncStreamSubscriptions(room, get().watchedStreamIds);
+
+    clearStreamVisibilityListener();
+    if (typeof document !== "undefined") {
+      const handleVisibilityChange = () => {
+        if (activeRoom !== room) return;
+        syncWatchedScreenVideoEnabled(room, get().watchedStreamIds);
+      };
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+      streamVisibilityCleanup = () => {
+        document.removeEventListener(
+          "visibilitychange",
+          handleVisibilityChange,
+        );
+      };
     }
 
     const { isDeafened } = get();
@@ -1569,9 +1781,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     screenShareQuality: "1080p60",
     screenShareAudio: true,
     videoTracks: [],
+    watchedStreamIds: [],
+    watchingStreamId: null,
     watchedStreamKeys: {},
+    streamLayoutMode: "grid",
+    spotlightStreamId: null,
     spotlightTrackKey: null,
     showVoiceStage: false,
+    streamAudioById: {},
     streamVolumes: useSettingsStore.getState().streamVolumes,
     streamNotice: null,
     error: null,
@@ -1605,12 +1822,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         activeChannelName: channel.name,
         participants: [],
         videoTracks: [],
+        watchedStreamIds: [],
+        watchingStreamId: null,
         watchedStreamKeys: {},
         isScreenSharing: false,
         isNativeScreenSharing: false,
         nativeScreenStats: null,
         isCameraOn: false,
+        spotlightStreamId: null,
         spotlightTrackKey: null,
+        streamAudioById: {},
         showVoiceStage: false,
         isPttActive: false,
         voicePingMs: null,
@@ -1697,12 +1918,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           activeChannelName: null,
           participants: [],
           videoTracks: [],
+          watchedStreamIds: [],
+          watchingStreamId: null,
           watchedStreamKeys: {},
           isScreenSharing: false,
           isNativeScreenSharing: false,
           nativeScreenStats: null,
           isCameraOn: false,
+          spotlightStreamId: null,
           spotlightTrackKey: null,
+          streamAudioById: {},
           showVoiceStage: false,
           serverMuted: false,
           serverDeafened: false,
@@ -1744,12 +1969,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         activeChannelName: peerDisplayName,
         participants: [],
         videoTracks: [],
+        watchedStreamIds: [],
+        watchingStreamId: null,
         watchedStreamKeys: {},
         isScreenSharing: false,
         isNativeScreenSharing: false,
         nativeScreenStats: null,
         isCameraOn: false,
+        spotlightStreamId: null,
         spotlightTrackKey: null,
+        streamAudioById: {},
         showVoiceStage: false,
         isPttActive: false,
         voicePingMs: null,
@@ -1799,12 +2028,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           activeChannelName: null,
           participants: [],
           videoTracks: [],
+          watchedStreamIds: [],
+          watchingStreamId: null,
           watchedStreamKeys: {},
           isScreenSharing: false,
           isNativeScreenSharing: false,
           nativeScreenStats: null,
           isCameraOn: false,
+          spotlightStreamId: null,
           spotlightTrackKey: null,
+          streamAudioById: {},
           showVoiceStage: false,
           serverMuted: false,
           serverDeafened: false,
@@ -1852,12 +2085,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         activeChannelName: null,
         participants: [],
         videoTracks: [],
+        watchedStreamIds: [],
+        watchingStreamId: null,
         watchedStreamKeys: {},
         isScreenSharing: false,
         isNativeScreenSharing: false,
         nativeScreenStats: null,
         isCameraOn: false,
+        spotlightStreamId: null,
         spotlightTrackKey: null,
+        streamAudioById: {},
         showVoiceStage: false,
         serverMuted: false,
         serverDeafened: false,
@@ -2188,15 +2425,34 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       syncParticipants();
     },
 
-    setStreamVolume: (participantId, volume) => {
-      const clamped = Math.max(0, Math.min(200, Math.round(volume)));
-      useSettingsStore.getState().setStreamVolume(participantId, clamped);
+    setStreamVolume: (streamId, volume) => {
+      const key = normalizeStreamKey(streamId);
+      const ownerId = extractOwnerIdFromStreamKey(key);
+      const isPercentScale = volume > 2;
+      const ratio = isPercentScale
+        ? Math.max(0, Math.min(2, volume / 100))
+        : Math.max(0, Math.min(2, volume));
+      const percent = isPercentScale
+        ? Math.max(0, Math.min(200, Math.round(volume)))
+        : Math.max(0, Math.min(200, Math.round(ratio * 100)));
+
+      const prevState = get();
+      const prevAudio = prevState.streamAudioById[key];
+      const nextMuted = ratio > 0 ? false : (prevAudio?.muted ?? false);
+
+      useSettingsStore.getState().setStreamVolume(ownerId, percent);
       remoteAudioController.setVolume(
-        `${participantId}:screen_audio`,
-        clamped,
-        get().isDeafened,
+        `${ownerId}:screen_audio`,
+        nextMuted ? 0 : percent,
+        prevState.isDeafened,
       );
-      set({ streamVolumes: useSettingsStore.getState().streamVolumes });
+      set({
+        streamAudioById: {
+          ...prevState.streamAudioById,
+          [key]: { muted: nextMuted, volume: ratio },
+        },
+        streamVolumes: useSettingsStore.getState().streamVolumes,
+      });
     },
 
     setMicMode: async (mode) => {
@@ -2721,103 +2977,221 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     setScreenShareQuality: (quality) => set({ screenShareQuality: quality }),
     setScreenShareAudio: (enabled) => set({ screenShareAudio: enabled }),
-    setSpotlightTrackKey: (key) => set({ spotlightTrackKey: key }),
-    setShowVoiceStage: (show) => set({ showVoiceStage: show }),
-    startWatchingStream: (streamKey) => {
-      const current = get().watchedStreamKeys;
-      if (!current[streamKey]) {
+    setStreamLayoutMode: (mode) => set({ streamLayoutMode: mode }),
+    setSpotlightStreamId: (streamId) => {
+      if (!streamId) {
+        const firstWatched = get().watchedStreamIds[0] ?? null;
         set({
-          watchedStreamKeys: {
-            ...current,
-            [streamKey]: true,
-          },
+          spotlightStreamId: null,
+          spotlightTrackKey: null,
+          watchingStreamId: firstWatched,
+        });
+        return;
+      }
+      const key = normalizeStreamKey(streamId);
+      set({
+        spotlightStreamId: key,
+        spotlightTrackKey: key,
+        watchingStreamId: key,
+      });
+    },
+    setSpotlightTrackKey: (key) => get().setSpotlightStreamId(key),
+    setShowVoiceStage: (show) => set({ showVoiceStage: show }),
+    watchStream: (streamId) => {
+      const key = normalizeStreamKey(streamId);
+      if (!key) return;
+      const state = get();
+      if (state.watchedStreamIds.includes(key)) return;
+
+      if (state.watchedStreamIds.length >= MAX_WATCHED_STREAMS) {
+        clearStreamNoticeTimer();
+        streamNoticeTimer = window.setTimeout(() => {
+          streamNoticeTimer = null;
+          set({ streamNotice: null });
+        }, 4000);
+        set({ streamNotice: MAX_WATCHED_STREAMS_TOAST });
+        return;
+      }
+
+      const isFirstStream = state.watchedStreamIds.length === 0;
+      const ownerId = extractOwnerIdFromStreamKey(key);
+      const savedPercent = useSettingsStore.getState().streamVolumes[ownerId];
+      const prevAudio = state.streamAudioById[key];
+      const volume = prevAudio
+        ? prevAudio.volume
+        : typeof savedPercent === "number"
+          ? Math.max(0, Math.min(2, savedPercent / 100))
+          : 1;
+      const muted = !isFirstStream;
+
+      const nextWatchedIds = [...state.watchedStreamIds, key];
+      const nextWatchedKeys = {
+        ...state.watchedStreamKeys,
+        [key]: true,
+      };
+      const nextAudioById = {
+        ...state.streamAudioById,
+        [key]: { muted, volume },
+      };
+      const nextWatchingStreamId =
+        state.spotlightStreamId ?? nextWatchedIds[0] ?? null;
+
+      set({
+        watchedStreamIds: nextWatchedIds,
+        watchedStreamKeys: nextWatchedKeys,
+        watchingStreamId: nextWatchingStreamId,
+        streamAudioById: nextAudioById,
+      });
+
+      remoteAudioController.setVolume(
+        `${ownerId}:screen_audio`,
+        muted ? 0 : Math.round(volume * 100),
+        state.isDeafened,
+      );
+
+      if (!activeRoom) return;
+      if (key.endsWith(":camera")) {
+        subscribeRemoteStream(activeRoom, key, true);
+      } else {
+        syncStreamSubscriptions(activeRoom, nextWatchedIds);
+      }
+      syncParticipants();
+    },
+    unwatchStream: (streamId) => {
+      const key = normalizeStreamKey(streamId);
+      if (!key) return;
+      const state = get();
+      const wasWatched =
+        state.watchedStreamIds.includes(key) || Boolean(state.watchedStreamKeys[key]);
+      if (wasWatched) {
+        const nextWatchedIds = state.watchedStreamIds.filter((id) => id !== key);
+        const nextWatchedKeys = buildWatchedKeyMap(nextWatchedIds);
+        const nextSpotlight =
+          state.spotlightStreamId === key
+            ? (nextWatchedIds[0] ?? null)
+            : state.spotlightStreamId;
+        const nextWatchingStreamId =
+          nextSpotlight ?? nextWatchedIds[0] ?? null;
+        set({
+          watchedStreamIds: nextWatchedIds,
+          watchedStreamKeys: nextWatchedKeys,
+          spotlightStreamId: nextSpotlight,
+          spotlightTrackKey: nextSpotlight,
+          watchingStreamId: nextWatchingStreamId,
         });
       }
 
       if (!activeRoom) return;
-      subscribeRemoteStream(activeRoom, streamKey, true);
-      syncParticipants();
-    },
-    resubscribeStream: (streamKey) => {
-      if (!activeRoom || !get().watchedStreamKeys[streamKey]) return;
-      subscribeRemoteStream(activeRoom, streamKey, true);
-      syncParticipants();
-    },
-    stopWatchingStream: (streamKey) => {
-      const current = get().watchedStreamKeys;
-      if (current[streamKey]) {
-        const nextWatched = { ...current };
-        delete nextWatched[streamKey];
-        set({ watchedStreamKeys: nextWatched });
-      }
-
-      if (!activeRoom) return;
-      const sepIndex = streamKey.lastIndexOf(":");
+      const sepIndex = key.lastIndexOf(":");
       if (sepIndex <= 0) return;
-      const participantId = streamKey.slice(0, sepIndex);
-      const source = streamKey.slice(sepIndex + 1);
+      const participantId = key.slice(0, sepIndex);
+      const source = key.slice(sepIndex + 1);
 
-      const candidates = findRemotePublishersForStream(activeRoom, participantId);
-      if (candidates.length === 0) return;
-
-      for (const remote of candidates) {
-        const { isScreenPublisher } = resolvePublisherOwner(activeRoom, remote);
-        if (source === "screen_share") {
-          remoteAudioController.detach(`${participantId}:screen_audio`);
-          const videoPub = findScreenVideoPublication(
+      if (source === "screen_share") {
+        remoteAudioController.detach(`${participantId}:screen_audio`);
+        syncStreamSubscriptions(activeRoom, get().watchedStreamIds);
+      } else if (source === "camera" && useSettingsStore.getState().gamingMode) {
+        const candidates = findRemotePublishersForStream(
+          activeRoom,
+          participantId,
+        );
+        for (const remote of candidates) {
+          const { isScreenPublisher } = resolvePublisherOwner(
+            activeRoom,
             remote,
-            isScreenPublisher,
           );
-          if (videoPub instanceof RemoteTrackPublication) {
-            videoPub.setSubscribed(false);
-          }
-          const audioPub = findScreenAudioPublication(
-            remote,
-            isScreenPublisher,
-          );
-          if (audioPub instanceof RemoteTrackPublication) {
-            audioPub.setSubscribed(false);
-          }
-        } else if (
-          source === "camera" &&
-          !isScreenPublisher &&
-          useSettingsStore.getState().gamingMode
-        ) {
-          const camPub = remote.getTrackPublication(Track.Source.Camera);
-          if (camPub instanceof RemoteTrackPublication) {
-            camPub.setSubscribed(false);
+          if (!isScreenPublisher) {
+            const camPub = remote.getTrackPublication(Track.Source.Camera);
+            if (camPub instanceof RemoteTrackPublication) {
+              camPub.setSubscribed(false);
+            }
           }
         }
       }
       syncParticipants();
     },
+    toggleWatchStream: (streamId) => {
+      const key = normalizeStreamKey(streamId);
+      if (!key) return;
+      if (get().watchedStreamIds.includes(key)) {
+        get().unwatchStream(key);
+      } else {
+        get().watchStream(key);
+      }
+    },
+    unwatchAllStreams: () => {
+      const currentIds = get().watchedStreamIds;
+      for (const id of currentIds) {
+        const ownerId = extractOwnerIdFromStreamKey(id);
+        remoteAudioController.detach(`${ownerId}:screen_audio`);
+      }
+      set({
+        watchedStreamIds: [],
+        watchedStreamKeys: {},
+        spotlightStreamId: null,
+        spotlightTrackKey: null,
+        watchingStreamId: null,
+      });
+      if (activeRoom) {
+        syncStreamSubscriptions(activeRoom, []);
+        syncParticipants();
+      }
+    },
+    setStreamMuted: (streamId, muted) => {
+      const key = normalizeStreamKey(streamId);
+      const ownerId = extractOwnerIdFromStreamKey(key);
+      const state = get();
+      const prevAudio = state.streamAudioById[key];
+      const savedPercent = useSettingsStore.getState().streamVolumes[ownerId];
+      const volume = prevAudio
+        ? prevAudio.volume
+        : typeof savedPercent === "number"
+          ? Math.max(0, Math.min(2, savedPercent / 100))
+          : 1;
+
+      set({
+        streamAudioById: {
+          ...state.streamAudioById,
+          [key]: { muted, volume },
+        },
+      });
+      remoteAudioController.setVolume(
+        `${ownerId}:screen_audio`,
+        muted ? 0 : Math.round(volume * 100),
+        state.isDeafened,
+      );
+    },
+    startWatchingStream: (streamKey) => {
+      get().watchStream(streamKey);
+    },
+    resubscribeStream: (streamKey) => {
+      const key = normalizeStreamKey(streamKey);
+      if (!activeRoom || !get().watchedStreamIds.includes(key)) return;
+      subscribeRemoteStream(activeRoom, key, true);
+      syncParticipants();
+    },
+    stopWatchingStream: (streamKey) => {
+      get().unwatchStream(streamKey);
+    },
     stopSelfStreamPreview: () => {
-      const current = get().watchedStreamKeys;
       const localId = activeRoom?.localParticipant.identity ?? null;
       const candidateKeys = new Set<string>();
       if (localId) {
         candidateKeys.add(`${localId}:screen_share`);
-        candidateKeys.add(`${localId}__screen:screen_share`);
       }
       for (const item of get().videoTracks) {
         if (item.isLocal && item.source === "screen_share") {
           candidateKeys.add(item.key);
         }
       }
-      let changed = false;
-      const nextWatched: Record<string, boolean> = { ...current };
       for (const key of candidateKeys) {
-        if (nextWatched[key]) {
-          delete nextWatched[key];
-          changed = true;
+        if (get().watchedStreamIds.includes(key)) {
+          get().unwatchStream(key);
         }
-      }
-      if (changed) {
-        set({ watchedStreamKeys: nextWatched });
       }
     },
     clearWatchedStreams: () => {
-      set({ watchedStreamKeys: {} });
+      get().unwatchAllStreams();
     },
 
     applyAudioDeviceChanges: async () => {

@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   CheckCheck,
+  Eye,
   Hash,
   HeadphoneOff,
   Lock,
@@ -52,6 +53,7 @@ const EMPTY_ROLES: Role[] = [];
 const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
 const EMPTY_VOICE_PRESENCE: VoicePresenceState[] = [];
+const EMPTY_WATCHED_IDS: string[] = [];
 const EMPTY_VOICE_PARTICIPANTS: VoiceParticipantState[] = [];
 const EMPTY_LK_MAP = new Map<string, VoiceParticipantState>();
 
@@ -208,6 +210,7 @@ interface VoiceChannelRowProps {
   serverMemberMap: Map<string, ServerMember>;
   localMutedUsers: Record<string, boolean>;
   userVolumes: Record<string, number>;
+  watchedStreamIds: string[];
   onJoinVoice: (
     channel: Channel,
     perms: {
@@ -221,6 +224,7 @@ interface VoiceChannelRowProps {
   onOpenChannelPermissions: (channel: Channel) => void;
   onOpenProfilePopout: (userId: string, anchorRect: DOMRect) => void;
   onOpenVoiceContextMenu: (menu: VoiceContextMenuState) => void;
+  onQuickToggleStream: (streamId: string) => void;
 }
 
 const VoiceChannelRow = memo(function VoiceChannelRow({
@@ -243,12 +247,14 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
   serverMemberMap,
   localMutedUsers,
   userVolumes,
+  watchedStreamIds,
   onJoinVoice,
   onOpenVoiceStage,
   onOpenChannelChat,
   onOpenChannelPermissions,
   onOpenProfilePopout,
   onOpenVoiceContextMenu,
+  onQuickToggleStream,
 }: VoiceChannelRowProps) {
   const unreadCount = isChatActive ? 0 : channel.unread_count;
   const effectiveMentionCount = isChatActive ? 0 : mentionCount;
@@ -474,11 +480,41 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
-                  {member.isScreenSharing && (
-                    <span className="rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-1.5 py-0.5 text-[9px] font-bold leading-none text-white">
-                      TRỰC TIẾP
-                    </span>
-                  )}
+                  {member.isScreenSharing && (() => {
+                    const streamId = `${member.userId}:screen_share`;
+                    const isWatchingThis =
+                      isConnectedHere && watchedStreamIds.includes(streamId);
+                    return (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        title={
+                          isWatchingThis
+                            ? "Đang xem luồng này · Bấm để ngừng xem"
+                            : "Bấm để xem trực tiếp ngay"
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onQuickToggleStream(streamId);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onQuickToggleStream(streamId);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-bold leading-none text-white transition ${
+                          isWatchingThis
+                            ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] ring-1 ring-pink-300/80 shadow-sm shadow-fuchsia-500/30"
+                            : "bg-gradient-to-r from-[#EC4899]/85 to-[#D946EF]/85 hover:brightness-110"
+                        }`}
+                      >
+                        {isWatchingThis && <Eye className="h-2.5 w-2.5 shrink-0" />}
+                        TRỰC TIẾP
+                      </span>
+                    );
+                  })()}
                   {isLocallyMuted && (
                     <span title="Bạn đang tắt tiếng người này">
                       <VolumeX className="h-3.5 w-3.5 text-pink-300" />
@@ -541,8 +577,10 @@ export function ChannelSidebar({
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
   const voiceParticipants = useVoiceStore((s) => s.participants);
   const voiceVideoCount = useVoiceStore((s) => s.videoTracks.length);
+  const watchedStreamIds = useVoiceStore((s) => s.watchedStreamIds);
   const joinVoiceChannel = useVoiceStore((s) => s.joinVoiceChannel);
   const setShowVoiceStage = useVoiceStore((s) => s.setShowVoiceStage);
+  const toggleWatchStream = useVoiceStore((s) => s.toggleWatchStream);
   const userVolumes = useSettingsStore((s) => s.userVolumes);
   const localMutedUsers = useSettingsStore((s) => s.localMutedUsers);
   const mutedChannelIds = useNotificationStore((s) => s.mutedChannelIds);
@@ -654,6 +692,14 @@ export function ChannelSidebar({
 
   const myMember = currentUserId ? serverMemberMap.get(currentUserId) : undefined;
   const selfTimedOut = isTimedOut(myMember?.timeout_until);
+
+  const handleQuickToggleStream = useCallback(
+    (streamId: string) => {
+      toggleWatchStream(streamId);
+      setShowVoiceStage(true);
+    },
+    [toggleWatchStream, setShowVoiceStage],
+  );
 
   const livekitByIdentity = useMemo(() => {
     if (voiceParticipants.length === 0) return EMPTY_LK_MAP;
@@ -873,12 +919,16 @@ export function ChannelSidebar({
                       serverMemberMap={serverMemberMap}
                       localMutedUsers={localMutedUsers}
                       userVolumes={userVolumes}
+                      watchedStreamIds={
+                        isConnectedHere ? watchedStreamIds : EMPTY_WATCHED_IDS
+                      }
                       onJoinVoice={handleJoinVoice}
                       onOpenVoiceStage={handleOpenVoiceStage}
                       onOpenChannelChat={handleOpenChannelChat}
                       onOpenChannelPermissions={onOpenChannelPermissions}
                       onOpenProfilePopout={openProfilePopout}
                       onOpenVoiceContextMenu={openVoiceContextMenu}
+                      onQuickToggleStream={handleQuickToggleStream}
                     />
                   );
                 })}

@@ -24,7 +24,7 @@ import type { DmChannel, ServerSound } from "../types/api";
 import { Avatar } from "./Avatar";
 import { GoLiveModal } from "./GoLiveModal";
 import { SoundboardPopover } from "./SoundboardPopover";
-import { VideoTile } from "./VoiceStage";
+import { StreamTile } from "./StreamTile";
 
 interface DmCallStageProps {
   dmChannel: DmChannel;
@@ -41,12 +41,10 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
   const startedAt = useDmCallStore((s) => s.startedAt);
   const acceptedAt = useDmCallStore((s) => s.acceptedAt);
   const stageCollapsed = useDmCallStore((s) => s.stageCollapsed);
-  const stageTheater = useDmCallStore((s) => s.stageTheater);
   const pendingScreenShare = useDmCallStore((s) => s.pendingScreenShare);
   const dmSoundToast = useDmCallStore((s) => s.dmSoundToast);
   const endCall = useDmCallStore((s) => s.endCall);
   const toggleStageCollapsed = useDmCallStore((s) => s.toggleStageCollapsed);
-  const setStageTheater = useDmCallStore((s) => s.setStageTheater);
   const consumePendingScreenShare = useDmCallStore(
     (s) => s.consumePendingScreenShare,
   );
@@ -61,7 +59,6 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
   const videoTracks = useVoiceStore((s) => s.videoTracks);
   const watchedStreamKeys = useVoiceStore((s) => s.watchedStreamKeys);
   const spotlightTrackKey = useVoiceStore((s) => s.spotlightTrackKey);
-  const streamVolumes = useVoiceStore((s) => s.streamVolumes);
   const nativeScreenStats = useVoiceStore((s) => s.nativeScreenStats);
   const voicePingMs = useVoiceStore((s) => s.voicePingMs);
   const voiceRegion = useVoiceStore((s) => s.voiceRegion);
@@ -70,10 +67,7 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
   const toggleDeafen = useVoiceStore((s) => s.toggleDeafen);
   const stopScreenShare = useVoiceStore((s) => s.stopScreenShare);
   const startWatchingStream = useVoiceStore((s) => s.startWatchingStream);
-  const stopWatchingStream = useVoiceStore((s) => s.stopWatchingStream);
-  const resubscribeStream = useVoiceStore((s) => s.resubscribeStream);
   const setSpotlightTrackKey = useVoiceStore((s) => s.setSpotlightTrackKey);
-  const setStreamVolume = useVoiceStore((s) => s.setStreamVolume);
   const sendDmSoundboardPacket = useVoiceStore(
     (s) => s.sendDmSoundboardPacket,
   );
@@ -420,44 +414,45 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
                     : "mx-auto max-h-[340px] max-w-4xl"
                 }`}
               >
-                <VideoTile
-                  item={primaryVideoItem}
-                  isWatching={Boolean(watchedStreamKeys[primaryVideoItem.key])}
-                  isSpotlight
-                  gamingMode={gamingMode}
-                  layoutMode={stageTheater ? "side" : "full"}
-                  streamVolume={streamVolumes[primaryVideoItem.participantId] ?? 100}
-                  nativeStats={
-                    primaryVideoItem.isLocal ? nativeScreenStats : null
-                  }
-                  onStartWatching={(key) => {
-                    dismissedStreamKeysRef.current.delete(key);
-                    startWatchingStream(key);
-                  }}
-                  onStopWatching={(key) => {
-                    dismissedStreamKeysRef.current.add(key);
-                    stopWatchingStream(key);
-                  }}
-                  onWatchdogRecover={resubscribeStream}
-                  onToggleSpotlight={(key) =>
-                    setSpotlightTrackKey(
-                      spotlightTrackKey === key ? null : key,
-                    )
-                  }
-                  onSetStreamVolume={setStreamVolume}
-                  onToggleLayout={() => setStageTheater(!stageTheater)}
-                  onStopScreenShare={() => void stopScreenShare()}
-                  onOpenVoiceContextMenu={(menu) =>
-                    openVoiceContextMenu({
-                      userId: menu.userId,
-                      displayName: menu.displayName,
-                      avatarUrl: menu.avatarUrl,
-                      isLocal: menu.isLocal,
-                      x: menu.x,
-                      y: menu.y,
-                    })
-                  }
-                />
+                {watchedStreamKeys[primaryVideoItem.key] ? (
+                  <div className="h-full w-full min-h-[220px]">
+                    <StreamTile
+                      item={primaryVideoItem}
+                      watchedCount={1}
+                      isSpotlight={false}
+                      nativeStats={
+                        primaryVideoItem.isLocal ? nativeScreenStats : null
+                      }
+                      onPinSpotlight={() => {}}
+                      onBackToGrid={() => {}}
+                      onOpenVoiceContextMenu={openVoiceContextMenu}
+                    />
+                  </div>
+                ) : (
+                  <div className="flex h-full min-h-[220px] w-full flex-col items-center justify-center gap-2.5 rounded-xl border border-purple-500/25 bg-black px-5 py-6 text-center">
+                    <div className="text-sm font-bold text-white">
+                      {primaryVideoItem.participantName}
+                      {primaryVideoItem.isLocal ? " (Bạn)" : ""}
+                    </div>
+                    <p className="text-[11px] text-[#9A8EC2]">
+                      {primaryVideoItem.isLocal
+                        ? "Bấm để xem trước màn hình bạn đang chia sẻ."
+                        : "Đang chia sẻ màn hình trực tiếp"}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dismissedStreamKeysRef.current.delete(
+                          primaryVideoItem.key,
+                        );
+                        startWatchingStream(primaryVideoItem.key);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-4 py-2 text-xs font-bold text-white shadow-lg shadow-fuchsia-500/20 transition hover:brightness-110"
+                    >
+                      <span>Bấm để xem stream</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {secondaryTracks.length > 0 && (

@@ -1,599 +1,38 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   Columns2,
   Eye,
-  EyeOff,
+  Grid2x2,
+  HeadphoneOff,
+  Headphones,
+  LayoutPanelLeft,
   Maximize2,
   MessageSquare,
-  Minimize2,
+  Mic,
+  MicOff,
   Monitor,
   MonitorOff,
   MonitorPlay,
   PanelTopClose,
   RefreshCw,
-  RotateCcw,
-  Video,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
-import { isAppBackgroundPaused, subscribeAppPower } from "../lib/appPower";
 import { useStreamHudVisibility } from "../hooks/useStreamHudVisibility";
-import { useChatStore, type VoiceContextMenuState } from "../stores/chatStore";
+import { useAuthStore } from "../stores/authStore";
+import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import {
   useVoiceStore,
   type VoiceVideoTrackItem,
 } from "../stores/voiceStore";
-import type { NativeScreenStats } from "../types/api";
+import type { ServerMember } from "../types/api";
+import { Avatar } from "./Avatar";
 import { GoLiveModal } from "./GoLiveModal";
 import { PersistentStreamVideo } from "./PersistentStreamVideo";
+import { StreamTile } from "./StreamTile";
 import { ZephordSlider } from "./ui/ZephordSlider";
-
-export interface VideoTileProps {
-  item: VoiceVideoTrackItem;
-  isWatching: boolean;
-  isSpotlight: boolean;
-  compact?: boolean;
-  minimized?: boolean;
-  gamingMode: boolean;
-  layoutMode: "side" | "full";
-  streamVolume: number;
-  nativeStats: NativeScreenStats | null;
-  onStartWatching: (key: string) => void;
-  onStopWatching: (key: string) => void;
-  onWatchdogRecover: (streamKey: string) => void;
-  onToggleSpotlight: (key: string) => void;
-  onSetStreamVolume: (participantId: string, volume: number) => void;
-  onToggleLayout: () => void;
-  onStopScreenShare: () => void;
-  onOpenVoiceContextMenu: (menu: VoiceContextMenuState) => void;
-}
-
-function formatVideoCodecLabel(mimeType?: string): string | null {
-  if (!mimeType) return null;
-  const raw = mimeType.replace(/^video\//i, "").trim().toUpperCase();
-  if (!raw) return null;
-  if (raw === "H264") return "H.264";
-  if (raw === "H265" || raw === "HEVC") return "H.265";
-  return raw;
-}
-
-function formatBitrateLabel(bps: number): string | null {
-  if (!Number.isFinite(bps) || bps <= 0) return null;
-  if (bps >= 1_000_000) {
-    return `${(bps / 1_000_000).toFixed(1)} Mbps`;
-  }
-  if (bps >= 1_000) {
-    return `${Math.round(bps / 1_000)} kbps`;
-  }
-  return null;
-}
-
-const TOP_HUD_GRADIENT =
-  "linear-gradient(180deg, rgba(13, 9, 24, 0.78) 0%, rgba(13, 9, 24, 0) 100%)";
-const BOTTOM_HUD_GRADIENT =
-  "linear-gradient(0deg, rgba(13, 9, 24, 0.92) 0%, rgba(13, 9, 24, 0.55) 65%, rgba(13, 9, 24, 0) 100%)";
-
-export const VideoTile = memo(function VideoTile({
-  item,
-  isWatching,
-  isSpotlight,
-  compact = false,
-  minimized = false,
-  gamingMode,
-  layoutMode,
-  streamVolume,
-  nativeStats,
-  onStartWatching,
-  onStopWatching,
-  onWatchdogRecover,
-  onToggleSpotlight,
-  onSetStreamVolume,
-  onToggleLayout,
-  onStopScreenShare,
-  onOpenVoiceContextMenu,
-}: VideoTileProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const videoElRef = useRef<HTMLVideoElement | null>(null);
-  const [statsText, setStatsText] = useState<string | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-
-  const hudActive = !minimized && isWatching && Boolean(item.track);
-  const {
-    controlsVisible,
-    hideCursor,
-    isRecentTouch,
-    containerHandlers,
-    controlsHandlers,
-  } = useStreamHudVisibility({
-    isFullscreen,
-    enabled: hudActive,
-    autoHideMs: 2500,
-    touchAutoHideMs: 3000,
-  });
-
-  const handleVideoRef = useCallback((el: HTMLVideoElement | null) => {
-    videoElRef.current = el;
-  }, []);
-
-  useEffect(() => {
-    const track = item.track;
-    if (!isWatching || !track) {
-      setStatsText(null);
-      return;
-    }
-
-    let prevBytes: number | null = null;
-    let prevTimestampMs: number | null = null;
-    let disposed = false;
-
-    const updateFallbackStats = () => {
-      const settings = track.mediaStreamTrack?.getSettings();
-      const h = videoElRef.current?.videoHeight || settings?.height || 0;
-      const fps = settings?.frameRate ? Math.round(settings.frameRate) : 0;
-      if (h > 0) {
-        setStatsText((prev) =>
-          prev && prev.includes("Mbps")
-            ? prev
-            : fps > 0
-              ? `${h}p · ${fps} FPS`
-              : `${h}p`,
-        );
-      }
-    };
-
-    const pollWebRtcStats = async () => {
-      if (disposed || typeof track.getRTCStatsReport !== "function") {
-        return;
-      }
-      try {
-        const stats = await track.getRTCStatsReport();
-        if (!stats || disposed) return;
-
-        const targetType = item.isLocal ? "outbound-rtp" : "inbound-rtp";
-        let bestRtp: Record<string, unknown> | null = null;
-        let bestBytes = -1;
-
-        for (const report of stats.values()) {
-          if (report.type !== targetType) continue;
-          const rec = report as unknown as Record<string, unknown>;
-          const kind = rec.kind ?? rec.mediaType;
-          if (kind !== "video") continue;
-          const bytes = Number(
-            item.isLocal ? rec.bytesSent ?? 0 : rec.bytesReceived ?? 0,
-          );
-          if (bytes >= bestBytes) {
-            bestBytes = bytes;
-            bestRtp = rec;
-          }
-        }
-
-        if (!bestRtp) {
-          updateFallbackStats();
-          return;
-        }
-
-        const codecId =
-          typeof bestRtp.codecId === "string" ? bestRtp.codecId : null;
-        const codecReport = codecId
-          ? (stats.get(codecId) as { mimeType?: string } | undefined)
-          : undefined;
-        const codecLabel = formatVideoCodecLabel(codecReport?.mimeType);
-
-        const settings = track.mediaStreamTrack?.getSettings();
-        const height =
-          Number(bestRtp.frameHeight ?? 0) ||
-          videoElRef.current?.videoHeight ||
-          settings?.height ||
-          0;
-        const fpsRaw =
-          typeof bestRtp.framesPerSecond === "number"
-            ? bestRtp.framesPerSecond
-            : (settings?.frameRate ?? 0);
-        const fps = fpsRaw > 0 ? Math.round(fpsRaw) : 0;
-
-        const nowTs =
-          typeof bestRtp.timestamp === "number"
-            ? bestRtp.timestamp
-            : performance.now();
-        let bitrateLabel: string | null = null;
-        if (
-          prevBytes !== null &&
-          prevTimestampMs !== null &&
-          bestBytes >= prevBytes &&
-          nowTs > prevTimestampMs
-        ) {
-          const dtSec = (nowTs - prevTimestampMs) / 1000;
-          if (dtSec > 0.2) {
-            bitrateLabel = formatBitrateLabel(
-              ((bestBytes - prevBytes) * 8) / dtSec,
-            );
-          }
-        }
-        prevBytes = bestBytes;
-        prevTimestampMs = nowTs;
-
-        const parts: string[] = [];
-        if (height > 0) parts.push(`${height}p`);
-        if (fps > 0) parts.push(`${fps} FPS`);
-        if (codecLabel) parts.push(codecLabel);
-        if (bitrateLabel) parts.push(bitrateLabel);
-
-        if (parts.length > 0) {
-          setStatsText(parts.join(" · "));
-        }
-      } catch {
-        updateFallbackStats();
-      }
-    };
-
-    const getPollIntervalMs = () => {
-      if (isAppBackgroundPaused()) return 12_000;
-      if (useSettingsStore.getState().gamingMode) return 10_000;
-      return 3_500;
-    };
-
-    let statsTimer: number | null = null;
-    const scheduleNextPoll = () => {
-      if (disposed) return;
-      if (statsTimer !== null) {
-        window.clearTimeout(statsTimer);
-      }
-      statsTimer = window.setTimeout(() => {
-        statsTimer = null;
-        if (disposed) return;
-        if (!isAppBackgroundPaused()) {
-          void pollWebRtcStats();
-        }
-        scheduleNextPoll();
-      }, getPollIntervalMs());
-    };
-
-    updateFallbackStats();
-    if (!isAppBackgroundPaused()) {
-      void pollWebRtcStats();
-    }
-    scheduleNextPoll();
-
-    const unsubscribePower = subscribeAppPower((paused) => {
-      if (disposed) return;
-      if (!paused) {
-        void pollWebRtcStats();
-      }
-      scheduleNextPoll();
-    });
-
-    return () => {
-      disposed = true;
-      unsubscribePower();
-      if (statsTimer !== null) {
-        window.clearTimeout(statsTimer);
-      }
-    };
-  }, [item.track, item.isLocal, isWatching]);
-
-  useEffect(() => {
-    const onFullscreenChange = () => {
-      const nextFs = document.fullscreenElement === containerRef.current;
-      setIsFullscreen(nextFs);
-    };
-    document.addEventListener("fullscreenchange", onFullscreenChange);
-    return () => {
-      document.removeEventListener("fullscreenchange", onFullscreenChange);
-    };
-  }, []);
-
-  const toggleFullscreen = useCallback(async (e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    const el = containerRef.current;
-    if (!el) return;
-    try {
-      if (document.fullscreenElement === el) {
-        await document.exitFullscreen();
-      } else {
-        await el.requestFullscreen();
-      }
-    } catch (err) {
-      console.warn("Fullscreen toggle failed:", err);
-    }
-  }, []);
-
-  const hudVisible = !isWatching || !item.track || controlsVisible;
-  const transitionClass = gamingMode ? "" : "transition-all duration-200";
-  const topHudVisibilityClass = hudVisible
-    ? "opacity-100 translate-y-0"
-    : "opacity-0 -translate-y-1";
-  const bottomHudVisibilityClass = hudVisible
-    ? "opacity-100 pointer-events-auto translate-y-0"
-    : "opacity-0 pointer-events-none translate-y-1";
-
-  const frameSizeClass = minimized
-    ? "aspect-video w-full border-0 rounded-none"
-    : isFullscreen
-      ? "h-full w-full border-0 rounded-none"
-      : isSpotlight
-        ? "order-first col-span-full min-h-[280px] flex-1 w-full border-[#B545F0]/70"
-        : compact
-          ? "h-28 w-48 shrink-0 cursor-pointer border-purple-500/20 hover:border-[#D946EF]"
-          : "aspect-video min-h-[180px] w-full cursor-pointer border-purple-500/20 hover:border-[#D946EF]";
-
-  const buttonLabelClass = isFullscreen
-    ? "inline"
-    : layoutMode === "side"
-      ? "hidden 2xl:inline"
-      : "hidden lg:inline";
-
-  const sentFps = nativeStats ? (nativeStats.sent_fps ?? nativeStats.fps) : 0;
-  const captureFps = nativeStats?.capture_fps;
-  const displayStatsText =
-    item.isLocal &&
-    item.source === "screen_share" &&
-    nativeStats &&
-    nativeStats.height > 0
-      ? captureFps !== undefined && captureFps !== sentFps
-        ? `${nativeStats.height}p · ${sentFps} FPS (cap ${captureFps}) · ${nativeStats.codec}`
-        : `${nativeStats.height}p · ${sentFps} FPS · ${nativeStats.codec}`
-      : statsText;
-
-  return (
-    <div
-      ref={containerRef}
-      data-zephord-context={!minimized ? "voice-participant" : undefined}
-      onMouseEnter={containerHandlers.onMouseEnter}
-      onMouseMove={containerHandlers.onMouseMove}
-      onMouseLeave={containerHandlers.onMouseLeave}
-      onPointerDown={containerHandlers.onPointerDown}
-      onContextMenu={(e) => {
-        if (minimized) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (isFullscreen) return;
-        onOpenVoiceContextMenu({
-          userId: item.participantId,
-          displayName: item.participantName,
-          avatarUrl: null,
-          isLocal: item.isLocal,
-          x: e.clientX,
-          y: e.clientY,
-        });
-      }}
-      onClick={() => {
-        if (isRecentTouch()) return;
-        if (!minimized && isWatching && item.track) {
-          onToggleSpotlight(item.key);
-        }
-      }}
-      onDoubleClick={() => {
-        if (!minimized && isWatching && item.track) {
-          void toggleFullscreen();
-        }
-      }}
-      className={`group relative flex items-center justify-center overflow-hidden rounded-xl border bg-black ${frameSizeClass} ${
-        hideCursor ? "cursor-none" : ""
-      }`}
-    >
-      {!isWatching ? (
-        <div className="flex flex-col items-center gap-2.5 px-5 pt-7 pb-12 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#251C38] ring-1 ring-purple-500/30">
-            {item.source === "screen_share" ? (
-              <MonitorPlay className="h-6 w-6 text-[#D946EF]" />
-            ) : (
-              <Video className="h-6 w-6 text-[#D946EF]" />
-            )}
-          </div>
-          <div>
-            <div className="text-sm font-bold text-white">
-              {item.participantName}
-              {item.isLocal ? " (Bạn)" : ""}
-            </div>
-            <p className="mt-0.5 text-[11px] text-[#9A8EC2]">
-              {item.isLocal
-                ? "Bấm để xem trước màn hình bạn đang chia sẻ (tùy chọn để tiết kiệm GPU)."
-                : item.source === "screen_share"
-                  ? "Đang chia sẻ màn hình trực tiếp"
-                  : "Đang bật Camera"}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onStartWatching(item.key);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-4 py-2 text-xs font-bold text-white shadow-lg shadow-fuchsia-500/20 transition hover:brightness-110"
-          >
-            <Eye className="h-3.5 w-3.5" />
-            <span>Bấm để xem stream</span>
-          </button>
-        </div>
-      ) : !item.track ? (
-        <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-[#B4A7D6]">
-          <MonitorPlay className="h-6 w-6 text-[#D946EF]" />
-          <span>Đang kết nối luồng hình...</span>
-        </div>
-      ) : (
-        <PersistentStreamVideo
-          track={item.track}
-          streamKey={item.key}
-          onVideoRef={handleVideoRef}
-          onWatchdogRecover={onWatchdogRecover}
-          className={`h-full w-full ${
-            item.source === "screen_share" ? "object-contain" : "object-cover"
-          }`}
-        />
-      )}
-
-      {/* Top-left floating HUD overlay */}
-      {!minimized && (
-        <div
-          style={{ background: TOP_HUD_GRADIENT }}
-          className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-1.5 px-3 pt-2.5 pb-6 ${transitionClass} ${topHudVisibilityClass}`}
-        >
-          {item.source === "screen_share" ? (
-            <span className="inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold tracking-wide text-white">
-              <Monitor className="h-2.5 w-2.5" />
-              TRỰC TIẾP
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 rounded-md bg-[#161122]/90 px-2 py-0.5 text-[10px] font-semibold text-[#E9E3F5] ring-1 ring-purple-500/25">
-              <Video className="h-2.5 w-2.5 text-[#23a55a]" />
-              CAM
-            </span>
-          )}
-          {displayStatsText && isWatching && (
-            <span className="rounded-md bg-[#161122]/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#F3E8FF] ring-1 ring-purple-500/25">
-              {displayStatsText}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Bottom floating HUD control bar */}
-      {!minimized && (
-        <div
-          style={{ background: BOTTOM_HUD_GRADIENT }}
-          onMouseEnter={controlsHandlers.onMouseEnter}
-          onMouseLeave={controlsHandlers.onMouseLeave}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            controlsHandlers.onPointerDown();
-          }}
-          onFocusCapture={controlsHandlers.onFocusCapture}
-          onBlurCapture={controlsHandlers.onBlurCapture}
-          onClick={(e) => e.stopPropagation()}
-          onDoubleClick={(e) => e.stopPropagation()}
-          className={`absolute inset-x-0 bottom-0 z-20 flex min-w-0 items-center justify-between gap-2 px-3 pt-8 pb-2.5 text-xs ${transitionClass} ${bottomHudVisibilityClass}`}
-        >
-          <span className="min-w-0 flex-1 truncate font-semibold text-white">
-            {item.participantName}
-            {item.isLocal ? " (Bạn)" : ""}
-          </span>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            {!item.isLocal &&
-              item.source === "screen_share" &&
-              isWatching &&
-              !compact && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSetStreamVolume(
-                        item.participantId,
-                        streamVolume === 0 ? 100 : 0,
-                      )
-                    }
-                    title={
-                      streamVolume === 0
-                        ? "Bật lại tiếng stream"
-                        : "Tắt tiếng stream"
-                    }
-                    className="rounded p-0.5 transition hover:bg-[#251C38]"
-                  >
-                    {streamVolume === 0 ? (
-                      <VolumeX className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-                    ) : (
-                      <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#C4B5FD]" />
-                    )}
-                  </button>
-                  <ZephordSlider
-                    size="sm"
-                    min={0}
-                    max={200}
-                    value={streamVolume}
-                    onChange={(val) =>
-                      onSetStreamVolume(item.participantId, val)
-                    }
-                    title={`Âm lượng stream: ${streamVolume}%`}
-                    ariaLabel={`Âm lượng stream của ${item.participantName}`}
-                    className="w-16 sm:w-20"
-                  />
-                  <span
-                    className={`w-8 text-right font-mono text-[10px] ${
-                      streamVolume > 100
-                        ? "font-semibold text-amber-300"
-                        : "text-[#C4B5FD]"
-                    }`}
-                  >
-                    {streamVolume}%
-                  </span>
-                  {streamVolume !== 100 && (
-                    <button
-                      type="button"
-                      title="Đặt lại 100%"
-                      onClick={() => onSetStreamVolume(item.participantId, 100)}
-                      className="rounded p-0.5 text-[#9A8EC2] hover:text-white"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              )}
-
-            {isWatching && !compact && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onStopWatching(item.key)}
-                  title="Ngừng xem luồng này"
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[#251C38]/90 px-2 py-1 text-[11px] font-medium text-[#E9E3F5] transition hover:bg-[#342750] hover:text-white"
-                >
-                  <EyeOff className="h-3 w-3 shrink-0" />
-                  <span className={buttonLabelClass}>Ngừng xem</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onToggleLayout}
-                  title={
-                    layoutMode === "side"
-                      ? "Mở rộng toàn khung"
-                      : "Chế độ chia đôi với Chat"
-                  }
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[#251C38]/90 px-2 py-1 text-[11px] font-medium text-[#E9E3F5] transition hover:bg-[#342750] hover:text-white"
-                >
-                  <Columns2 className="h-3 w-3 shrink-0" />
-                  <span className={buttonLabelClass}>
-                    {layoutMode === "side" ? "Toàn khung" : "Chia đôi"}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={(e) => void toggleFullscreen(e)}
-                  title={isFullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[#251C38]/90 px-2 py-1 text-[11px] font-medium text-[#E9E3F5] transition hover:bg-[#B545F0] hover:text-white"
-                >
-                  {isFullscreen ? (
-                    <Minimize2 className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <Maximize2 className="h-3 w-3 shrink-0" />
-                  )}
-                  <span className={buttonLabelClass}>
-                    {isFullscreen ? "Thu nhỏ" : "Toàn màn hình"}
-                  </span>
-                </button>
-              </>
-            )}
-
-            {item.isLocal && item.source === "screen_share" && (
-              <button
-                type="button"
-                onClick={onStopScreenShare}
-                title="Dừng chia sẻ màn hình"
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-rose-600 px-2 py-1 text-[11px] font-bold text-white shadow-sm transition hover:bg-rose-700"
-              >
-                <MonitorOff className="h-3 w-3 shrink-0" />
-                <span className={buttonLabelClass}>Dừng chia sẻ</span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-});
 
 interface VoiceStageProps {
   layoutMode: "side" | "full";
@@ -605,6 +44,12 @@ interface VoiceStageProps {
   onExpandStage?: () => void;
 }
 
+const EMPTY_MEMBERS: ServerMember[] = [];
+const TOP_HUD_GRADIENT =
+  "linear-gradient(180deg, rgba(13, 9, 24, 0.82) 0%, rgba(13, 9, 24, 0) 100%)";
+const BOTTOM_HUD_GRADIENT =
+  "linear-gradient(0deg, rgba(13, 9, 24, 0.92) 0%, rgba(13, 9, 24, 0.52) 65%, rgba(13, 9, 24, 0) 100%)";
+
 export function VoiceStage({
   layoutMode,
   minimized = false,
@@ -614,46 +59,108 @@ export function VoiceStage({
   onHideStage,
   onExpandStage,
 }: VoiceStageProps) {
-  const activeChannelName = useVoiceStore((s) => s.activeChannelName);
-  const videoTracks = useVoiceStore((s) => s.videoTracks);
-  const watchedStreamKeys = useVoiceStore((s) => s.watchedStreamKeys);
-  const spotlightTrackKey = useVoiceStore((s) => s.spotlightTrackKey);
-  const streamVolumes = useVoiceStore((s) => s.streamVolumes);
-  const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
-  const nativeScreenStats = useVoiceStore((s) => s.nativeScreenStats);
-  const stopScreenShare = useVoiceStore((s) => s.stopScreenShare);
-  const setSpotlightTrackKey = useVoiceStore((s) => s.setSpotlightTrackKey);
-  const setStreamVolume = useVoiceStore((s) => s.setStreamVolume);
-  const startWatchingStream = useVoiceStore((s) => s.startWatchingStream);
-  const stopWatchingStream = useVoiceStore((s) => s.stopWatchingStream);
-  const resubscribeStream = useVoiceStore((s) => s.resubscribeStream);
-  const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const currentUserId = useAuthStore((s) => s.user?.id ?? null);
+  const currentUserAvatarUrl = useAuthStore((s) => s.user?.avatar_url ?? null);
+
+  const activeServerId = useChatStore((s) => s.activeServerId);
+  const membersByServer = useChatStore((s) => s.membersByServer);
   const openVoiceContextMenu = useChatStore((s) => s.openVoiceContextMenu);
-  const [showSwitchSourceModal, setShowSwitchSourceModal] = useState(false);
 
-  const isTrackWatched = (item: VoiceVideoTrackItem) =>
-    item.source === "screen_share"
-      ? Boolean(watchedStreamKeys[item.key])
-      : !gamingMode || Boolean(watchedStreamKeys[item.key]);
+  const activeChannelName = useVoiceStore((s) => s.activeChannelName);
+  const participants = useVoiceStore((s) => s.participants);
+  const videoTracks = useVoiceStore((s) => s.videoTracks);
+  const watchedStreamIds = useVoiceStore((s) => s.watchedStreamIds);
+  const streamLayoutMode = useVoiceStore((s) => s.streamLayoutMode);
+  const spotlightStreamId = useVoiceStore((s) => s.spotlightStreamId);
+  const streamAudioById = useVoiceStore((s) => s.streamAudioById);
+  const isMuted = useVoiceStore((s) => s.isMuted);
+  const isDeafened = useVoiceStore((s) => s.isDeafened);
+  const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
+  const canStream = useVoiceStore((s) => s.canStream);
+  const nativeScreenStats = useVoiceStore((s) => s.nativeScreenStats);
 
-  const spotlightTrack = spotlightTrackKey
-    ? videoTracks.find((t) => t.key === spotlightTrackKey) ?? null
-    : null;
+  const watchStream = useVoiceStore((s) => s.watchStream);
+  const unwatchStream = useVoiceStore((s) => s.unwatchStream);
+  const toggleWatchStream = useVoiceStore((s) => s.toggleWatchStream);
+  const unwatchAllStreams = useVoiceStore((s) => s.unwatchAllStreams);
+  const setStreamLayoutMode = useVoiceStore((s) => s.setStreamLayoutMode);
+  const setSpotlightStreamId = useVoiceStore((s) => s.setSpotlightStreamId);
+  const setStreamVolume = useVoiceStore((s) => s.setStreamVolume);
+  const setStreamMuted = useVoiceStore((s) => s.setStreamMuted);
+  const toggleMute = useVoiceStore((s) => s.toggleMute);
+  const toggleDeafen = useVoiceStore((s) => s.toggleDeafen);
+  const stopScreenShare = useVoiceStore((s) => s.stopScreenShare);
+  const resubscribeStream = useVoiceStore((s) => s.resubscribeStream);
 
-  const primaryMiniTrack =
-    (spotlightTrack && isTrackWatched(spotlightTrack)
-      ? spotlightTrack
-      : null) ??
-    videoTracks.find((t) => t.source === "screen_share" && isTrackWatched(t)) ??
-    videoTracks.find((t) => isTrackWatched(t)) ??
-    null;
+  const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const localMutedUsers = useSettingsStore((s) => s.localMutedUsers);
+  const userVolumes = useSettingsStore((s) => s.userVolumes);
 
-  const handleToggleSpotlight = useCallback(
-    (key: string) => {
-      setSpotlightTrackKey(spotlightTrackKey === key ? null : key);
-    },
-    [setSpotlightTrackKey, spotlightTrackKey],
+  const [showGoLiveModal, setShowGoLiveModal] = useState(false);
+
+  const memberAvatarMap = useMemo(() => {
+    const list = activeServerId
+      ? (membersByServer[activeServerId] ?? EMPTY_MEMBERS)
+      : EMPTY_MEMBERS;
+    const map = new Map<string, string | null>();
+    for (const m of list) {
+      map.set(m.user_id, m.avatar_url ?? null);
+    }
+    if (currentUserId && currentUserAvatarUrl) {
+      map.set(currentUserId, currentUserAvatarUrl);
+    }
+    return map;
+  }, [activeServerId, membersByServer, currentUserId, currentUserAvatarUrl]);
+
+  const trackByKey = useMemo(() => {
+    const map = new Map<string, VoiceVideoTrackItem>();
+    for (const t of videoTracks) {
+      map.set(t.key, t);
+    }
+    return map;
+  }, [videoTracks]);
+
+  const screenTracks = useMemo(
+    () => videoTracks.filter((t) => t.source === "screen_share"),
+    [videoTracks],
   );
+
+  const watchedTracks = useMemo(() => {
+    const list: VoiceVideoTrackItem[] = [];
+    for (const id of watchedStreamIds) {
+      const found = trackByKey.get(id);
+      if (found) list.push(found);
+    }
+    return list;
+  }, [watchedStreamIds, trackByKey]);
+
+  const effectiveSpotlightTrack = useMemo(() => {
+    if (watchedTracks.length === 0) return null;
+    if (spotlightStreamId) {
+      const found = watchedTracks.find((t) => t.key === spotlightStreamId);
+      if (found) return found;
+    }
+    return watchedTracks[0] ?? null;
+  }, [watchedTracks, spotlightStreamId]);
+
+  const secondaryTracks = useMemo(() => {
+    if (!effectiveSpotlightTrack) return [];
+    return watchedTracks.filter((t) => t.key !== effectiveSpotlightTrack.key);
+  }, [watchedTracks, effectiveSpotlightTrack]);
+
+  const primaryMiniTrack = effectiveSpotlightTrack;
+
+  const handlePinSpotlight = useCallback(
+    (streamId: string) => {
+      setSpotlightStreamId(streamId);
+      setStreamLayoutMode("spotlight");
+    },
+    [setSpotlightStreamId, setStreamLayoutMode],
+  );
+
+  const handleBackToGrid = useCallback(() => {
+    setStreamLayoutMode("grid");
+  }, [setStreamLayoutMode]);
 
   const handleStopScreenShare = useCallback(() => {
     void stopScreenShare();
@@ -667,327 +174,670 @@ export function VoiceStage({
   });
   const miniHudVisible = !primaryMiniTrack?.track || miniHud.controlsVisible;
   const miniTransitionClass = gamingMode ? "" : "transition-all duration-200";
-  const miniStreamVolume = primaryMiniTrack
-    ? (streamVolumes[primaryMiniTrack.participantId] ?? 100)
+  const miniAudioState = primaryMiniTrack
+    ? streamAudioById[primaryMiniTrack.key]
+    : undefined;
+  const miniVolumePercent = miniAudioState
+    ? Math.max(0, Math.min(200, Math.round(miniAudioState.volume * 100)))
     : 100;
+  const miniIsMuted = Boolean(miniAudioState?.muted) || miniVolumePercent === 0;
 
   const compactLabelClass =
     layoutMode === "side" ? "hidden 2xl:inline" : "hidden lg:inline";
 
-  return (
-    <section
-      onMouseEnter={minimized ? miniHud.containerHandlers.onMouseEnter : undefined}
-      onMouseMove={minimized ? miniHud.containerHandlers.onMouseMove : undefined}
-      onMouseLeave={minimized ? miniHud.containerHandlers.onMouseLeave : undefined}
-      onPointerDown={minimized ? miniHud.containerHandlers.onPointerDown : undefined}
-      onDoubleClick={
-        minimized && onExpandStage
-          ? () => onExpandStage()
-          : undefined
-      }
-      className={
-        minimized
-          ? "fixed right-4 bottom-4 z-40 aspect-video w-80 overflow-hidden rounded-2xl border border-purple-500/35 bg-black shadow-[0_18px_45px_rgba(0,0,0,0.75)]"
-          : `flex min-h-0 min-w-0 flex-1 flex-col bg-[#1a1b1e] ${
-              layoutMode === "side" ? "min-w-0" : ""
-            }`
-      }
-    >
-      {minimized ? (
-        <>
-          {/* Mini-player Top Floating HUD Overlay */}
-          <div
-            style={{ background: TOP_HUD_GRADIENT }}
-            onMouseEnter={miniHud.controlsHandlers.onMouseEnter}
-            onMouseLeave={miniHud.controlsHandlers.onMouseLeave}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              miniHud.controlsHandlers.onPointerDown();
-            }}
-            onFocusCapture={miniHud.controlsHandlers.onFocusCapture}
-            onBlurCapture={miniHud.controlsHandlers.onBlurCapture}
-            onClick={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-3 pt-2 pb-5 ${miniTransitionClass} ${
-              miniHudVisible
-                ? "pointer-events-auto translate-y-0 opacity-100"
-                : "pointer-events-none -translate-y-1 opacity-0"
-            }`}
-          >
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-1.5 py-0.5 text-[9px] font-bold text-white">
-                TRỰC TIẾP
-              </span>
-              <span className="truncate text-xs font-semibold text-white">
-                {primaryMiniTrack?.participantName ?? activeChannelName ?? "Stream"}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {onExpandStage && (
-                <button
-                  type="button"
-                  onClick={onExpandStage}
-                  title="Phóng to Sân khấu phát"
-                  className="inline-flex items-center gap-1 rounded-md bg-[#251C38]/90 px-2 py-1 text-[10px] font-semibold text-[#E9E3F5] transition hover:bg-[#B545F0] hover:text-white"
-                >
-                  <Maximize2 className="h-3 w-3" />
-                  <span>Phóng to</span>
-                </button>
-              )}
-              {primaryMiniTrack && (
-                <button
-                  type="button"
-                  onClick={() => stopWatchingStream(primaryMiniTrack.key)}
-                  title="Ngừng xem stream"
-                  className="rounded-md bg-[#251C38]/80 p-1 text-[#C4B5FD] transition hover:bg-rose-500/30 hover:text-rose-200"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Mini-player Bottom Floating HUD (Stream Volume when watching remote stream) */}
-          {primaryMiniTrack &&
-            !primaryMiniTrack.isLocal &&
-            primaryMiniTrack.source === "screen_share" && (
-              <div
-                style={{ background: BOTTOM_HUD_GRADIENT }}
-                onMouseEnter={miniHud.controlsHandlers.onMouseEnter}
-                onMouseLeave={miniHud.controlsHandlers.onMouseLeave}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  miniHud.controlsHandlers.onPointerDown();
-                }}
-                onFocusCapture={miniHud.controlsHandlers.onFocusCapture}
-                onBlurCapture={miniHud.controlsHandlers.onBlurCapture}
-                onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-                className={`absolute inset-x-0 bottom-0 z-20 flex items-center gap-2 px-3 pt-6 pb-2 ${miniTransitionClass} ${
-                  miniHudVisible
-                    ? "pointer-events-auto translate-y-0 opacity-100"
-                    : "pointer-events-none translate-y-1 opacity-0"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    setStreamVolume(
-                      primaryMiniTrack.participantId,
-                      miniStreamVolume === 0 ? 100 : 0,
-                    )
-                  }
-                  title={
-                    miniStreamVolume === 0
-                      ? "Bật lại tiếng stream"
-                      : "Tắt tiếng stream"
-                  }
-                  className="rounded p-0.5 transition hover:bg-[#251C38]"
-                >
-                  {miniStreamVolume === 0 ? (
-                    <VolumeX className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-                  ) : (
-                    <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#C4B5FD]" />
-                  )}
-                </button>
-                <ZephordSlider
-                  size="sm"
-                  min={0}
-                  max={200}
-                  value={miniStreamVolume}
-                  onChange={(val) =>
-                    setStreamVolume(primaryMiniTrack.participantId, val)
-                  }
-                  title={`Âm lượng stream: ${miniStreamVolume}%`}
-                  ariaLabel={`Âm lượng stream của ${primaryMiniTrack.participantName}`}
-                  className="min-w-0 flex-1"
-                />
-                <span className="w-8 shrink-0 text-right font-mono text-[10px] text-[#C4B5FD]">
-                  {miniStreamVolume}%
-                </span>
-              </div>
-            )}
-        </>
-      ) : (
-        <div className="flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-[#26272b] px-3 py-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold text-white">
-              SÂN KHẤU
-              <span className={compactLabelClass}> PHÁT</span>
+  if (minimized) {
+    return (
+      <section
+        onMouseEnter={miniHud.containerHandlers.onMouseEnter}
+        onMouseMove={miniHud.containerHandlers.onMouseMove}
+        onMouseLeave={miniHud.containerHandlers.onMouseLeave}
+        onPointerDown={miniHud.containerHandlers.onPointerDown}
+        onDoubleClick={onExpandStage ? () => onExpandStage() : undefined}
+        className="fixed right-4 bottom-4 z-40 aspect-video w-80 overflow-hidden rounded-2xl border border-purple-500/35 bg-black shadow-[0_18px_45px_rgba(0,0,0,0.75)]"
+      >
+        {/* Mini-player Top Floating HUD Overlay */}
+        <div
+          style={{ background: TOP_HUD_GRADIENT }}
+          onMouseEnter={miniHud.controlsHandlers.onMouseEnter}
+          onMouseLeave={miniHud.controlsHandlers.onMouseLeave}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            miniHud.controlsHandlers.onPointerDown();
+          }}
+          onFocusCapture={miniHud.controlsHandlers.onFocusCapture}
+          onBlurCapture={miniHud.controlsHandlers.onBlurCapture}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-3 pt-2 pb-5 ${miniTransitionClass} ${
+            miniHudVisible
+              ? "pointer-events-auto translate-y-0 opacity-100"
+              : "pointer-events-none -translate-y-1 opacity-0"
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-1.5 py-0.5 text-[9px] font-bold text-white">
+              TRỰC TIẾP
             </span>
-            <span className="min-w-0 truncate text-xs font-semibold text-white">
-              {activeChannelName ?? "Kênh thoại"}
-            </span>
-            <span className="hidden shrink-0 text-[11px] text-[#949ba4] xl:inline">
-              ({videoTracks.length} luồng)
+            <span className="truncate text-xs font-semibold text-white">
+              {primaryMiniTrack?.participantName ?? activeChannelName ?? "Stream"}
             </span>
           </div>
-
           <div className="flex shrink-0 items-center gap-1">
-            {spotlightTrack && (
+            {onExpandStage && (
               <button
                 type="button"
-                onClick={() => setSpotlightTrackKey(null)}
-                title="Xem dạng lưới"
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[#2b2d31] px-2 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
+                onClick={onExpandStage}
+                title="Phóng to Sân khấu phát"
+                className="inline-flex items-center gap-1 rounded-md bg-[#251C38]/95 px-2 py-1 text-[10px] font-semibold text-[#E9E3F5] transition hover:bg-[#B545F0] hover:text-white"
               >
-                <span>Lưới</span>
+                <Maximize2 className="h-3 w-3" />
+                <span>Phóng to</span>
               </button>
             )}
-            {isScreenSharing && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setShowSwitchSourceModal(true)}
-                  title="Đổi cửa sổ hoặc màn hình đang chia sẻ"
-                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-purple-500/30 bg-[#251C38] px-2 py-1 text-[11px] font-semibold text-[#E9E3F5] transition hover:border-[#D946EF] hover:bg-[#342750] hover:text-white"
-                >
-                  <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[#D946EF]" />
-                  <span className={compactLabelClass}>Đổi nguồn</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleStopScreenShare}
-                  title="Dừng chia sẻ màn hình"
-                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition hover:bg-rose-700"
-                >
-                  <MonitorOff className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden sm:inline">Dừng</span>
-                  <span className={compactLabelClass}> chia sẻ</span>
-                </button>
-              </>
+            {primaryMiniTrack && (
+              <button
+                type="button"
+                onClick={() => unwatchStream(primaryMiniTrack.key)}
+                title="Ngừng xem luồng này"
+                className="rounded-md bg-[#251C38]/90 p-1 text-[#C4B5FD] transition hover:bg-rose-500/30 hover:text-rose-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             )}
-            <button
-              type="button"
-              onClick={onOpenVoiceChat}
-              title="Mở chat riêng của phòng thoại này"
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-semibold transition ${isVoiceChatActive && layoutMode === "side"
-                  ? "bg-[#5865f2] text-white"
-                  : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
-                }`}
+          </div>
+        </div>
+
+        {/* Mini-player Bottom Floating HUD */}
+        {primaryMiniTrack &&
+          !primaryMiniTrack.isLocal &&
+          primaryMiniTrack.source === "screen_share" && (
+            <div
+              style={{ background: BOTTOM_HUD_GRADIENT }}
+              onMouseEnter={miniHud.controlsHandlers.onMouseEnter}
+              onMouseLeave={miniHud.controlsHandlers.onMouseLeave}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                miniHud.controlsHandlers.onPointerDown();
+              }}
+              onFocusCapture={miniHud.controlsHandlers.onFocusCapture}
+              onBlurCapture={miniHud.controlsHandlers.onBlurCapture}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className={`absolute inset-x-0 bottom-0 z-20 flex items-center gap-2 px-3 pt-6 pb-2 ${miniTransitionClass} ${
+                miniHudVisible
+                  ? "pointer-events-auto translate-y-0 opacity-100"
+                  : "pointer-events-none translate-y-1 opacity-0"
+              }`}
             >
-              <MessageSquare className="h-3.5 w-3.5 shrink-0" />
-              <span className={compactLabelClass}>Chat phòng</span>
-            </button>
-            <button
-              type="button"
-              onClick={onToggleLayout}
-              title={
-                layoutMode === "side"
-                  ? "Mở rộng Sân khấu phát toàn khung"
-                  : "Chia đôi xem phát hình và chat phòng"
-              }
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[#2b2d31] px-2 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
-            >
-              <Columns2 className="h-3.5 w-3.5 shrink-0" />
-              <span className={compactLabelClass}>
-                {layoutMode === "side" ? "Toàn khung" : "Chia đôi"}
+              <button
+                type="button"
+                onClick={() => {
+                  if (miniIsMuted) {
+                    if (miniVolumePercent === 0) {
+                      setStreamVolume(primaryMiniTrack.key, 100);
+                    } else {
+                      setStreamMuted(primaryMiniTrack.key, false);
+                    }
+                  } else {
+                    setStreamMuted(primaryMiniTrack.key, true);
+                  }
+                }}
+                title={
+                  miniIsMuted ? "Bật tiếng luồng này" : "Tắt tiếng luồng này"
+                }
+                className="rounded p-0.5 transition hover:bg-[#251C38]"
+              >
+                {miniIsMuted ? (
+                  <VolumeX className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#C4B5FD]" />
+                )}
+              </button>
+              <ZephordSlider
+                size="sm"
+                min={0}
+                max={200}
+                value={miniIsMuted ? 0 : miniVolumePercent}
+                onChange={(val) => setStreamVolume(primaryMiniTrack.key, val)}
+                title={`Âm lượng luồng: ${miniIsMuted ? 0 : miniVolumePercent}%`}
+                ariaLabel={`Âm lượng luồng của ${primaryMiniTrack.participantName}`}
+                className="min-w-0 flex-1"
+              />
+              <span className="w-8 shrink-0 text-right font-mono text-[10px] text-[#C4B5FD]">
+                {miniIsMuted ? "0%" : `${miniVolumePercent}%`}
               </span>
-            </button>
-            <button
-              type="button"
-              onClick={onHideStage}
-              title="Thu nhỏ Sân khấu phát (giữ luồng xem ở góc màn hình)"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-[#2b2d31] px-2 py-1 text-[11px] font-medium text-[#dbdee1] hover:bg-[#383a40] hover:text-white"
-            >
-              <PanelTopClose className="h-3.5 w-3.5 shrink-0" />
-              <span className={compactLabelClass}>Thu nhỏ</span>
-            </button>
+            </div>
+          )}
+
+        <div className="h-full w-full bg-black">
+          {primaryMiniTrack?.track ? (
+            <PersistentStreamVideo
+              track={primaryMiniTrack.track}
+              streamKey={primaryMiniTrack.key}
+              onWatchdogRecover={resubscribeStream}
+              className="block h-full w-full object-contain"
+            />
+          ) : (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-[#B4A7D6]">
+              <MonitorPlay className="h-6 w-6 text-[#D946EF]" />
+              <span>Đang kết nối luồng hình...</span>
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#120D1D] text-white">
+      {/* Stage Top Header */}
+      <div className="flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-purple-500/20 bg-[#181226] px-3 py-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold text-white">
+            SÂN KHẤU
+            <span className={compactLabelClass}> PHÁT</span>
+          </span>
+          <span className="min-w-0 truncate text-xs font-semibold text-white">
+            {activeChannelName ?? "Kênh thoại"}
+          </span>
+          {screenTracks.length > 0 && (
+            <span className="hidden shrink-0 text-[11px] text-[#B4A7D6] xl:inline">
+              · {screenTracks.length} luồng đang phát
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={onOpenVoiceChat}
+            title="Mở chat riêng của phòng thoại này"
+            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+              isVoiceChatActive && layoutMode === "side"
+                ? "bg-[#8B3DFF] text-white"
+                : "bg-[#251C38] text-[#E9E3F5] hover:bg-[#342750] hover:text-white"
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+            <span className={compactLabelClass}>Chat phòng</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleLayout}
+            title={
+              layoutMode === "side"
+                ? "Mở rộng Sân khấu phát toàn khung"
+                : "Chia đôi xem phát hình và chat phòng"
+            }
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-[#251C38] px-2 py-1 text-[11px] font-medium text-[#E9E3F5] transition hover:bg-[#342750] hover:text-white"
+          >
+            <Columns2 className="h-3.5 w-3.5 shrink-0" />
+            <span className={compactLabelClass}>
+              {layoutMode === "side" ? "Toàn khung" : "Chia đôi"}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onHideStage}
+            title="Thu nhỏ Sân khấu phát"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-[#251C38] px-2 py-1 text-[11px] font-medium text-[#E9E3F5] transition hover:bg-[#342750] hover:text-white"
+          >
+            <PanelTopClose className="h-3.5 w-3.5 shrink-0" />
+            <span className={compactLabelClass}>Thu nhỏ</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Quick-select TRỰC TIẾP stream bar (only shown when >= 1 screen share is active) */}
+      {screenTracks.length >= 1 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-purple-500/20 bg-[#151022] px-3 py-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+            {screenTracks.map((track) => {
+              const isWatched = watchedStreamIds.includes(track.key);
+              const avatarUrl = memberAvatarMap.get(track.participantId) ?? null;
+              return (
+                <button
+                  key={track.key}
+                  type="button"
+                  onClick={() => toggleWatchStream(track.key)}
+                  title={
+                    isWatched
+                      ? `Bấm để ngừng xem luồng của ${track.participantName}`
+                      : `Bấm để xem luồng của ${track.participantName}`
+                  }
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-medium transition ${
+                    isWatched
+                      ? "border-[#D946EF] bg-[#2B1B42] text-white shadow-sm shadow-fuchsia-500/20"
+                      : "border-purple-500/25 bg-[#1D162D] text-[#C4B5FD] hover:border-purple-400/60 hover:text-white"
+                  }`}
+                >
+                  <Avatar
+                    name={track.participantName}
+                    avatarUrl={avatarUrl}
+                    size="xs"
+                  />
+                  <span className="max-w-[110px] truncate">
+                    {track.participantName}
+                    {track.isLocal ? " (Bạn)" : ""}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded bg-rose-600/90 px-1 py-0.5 text-[9px] font-bold leading-none text-white">
+                    <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                    TRỰC TIẾP
+                  </span>
+                  {isWatched && (
+                    <Eye className="h-3.5 w-3.5 shrink-0 text-[#EC4899]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="rounded-md bg-[#221936] px-2 py-1 text-[11px] font-semibold text-[#E9E3F5] ring-1 ring-purple-500/25">
+              Đang xem {watchedTracks.length}/4
+            </span>
+
+            {watchedTracks.length >= 2 && (
+              <div className="flex items-center rounded-md bg-[#1D162D] p-0.5 ring-1 ring-purple-500/25">
+                <button
+                  type="button"
+                  onClick={() => setStreamLayoutMode("grid")}
+                  title="Bố cục Lưới đều"
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold transition ${
+                    streamLayoutMode === "grid"
+                      ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] text-white"
+                      : "text-[#B4A7D6] hover:text-white"
+                  }`}
+                >
+                  <Grid2x2 className="h-3 w-3" />
+                  <span className="hidden sm:inline">Lưới đều</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStreamLayoutMode("spotlight")}
+                  title="Bố cục 1 Chính + Phụ"
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold transition ${
+                    streamLayoutMode === "spotlight"
+                      ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] text-white"
+                      : "text-[#B4A7D6] hover:text-white"
+                  }`}
+                >
+                  <LayoutPanelLeft className="h-3 w-3" />
+                  <span className="hidden sm:inline">1 Chính + Phụ</span>
+                </button>
+              </div>
+            )}
+
+            {watchedTracks.length >= 1 && (
+              <button
+                type="button"
+                onClick={unwatchAllStreams}
+                title="Đóng tất cả luồng đang xem"
+                className="inline-flex items-center gap-1 rounded-md bg-[#251C38] px-2 py-1 text-[11px] font-medium text-[#E9E3F5] ring-1 ring-purple-500/25 transition hover:bg-rose-600 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+                <span className="hidden sm:inline">Đóng hết</span>
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Single Persistent Video Tile Container across Grid / Spotlight / Fullscreen / Mini PiP */}
-      <div
-        className={
-          minimized
-            ? "h-full w-full bg-black"
-            : "min-h-0 flex-1 overflow-y-auto p-3"
-        }
-      >
-        {videoTracks.length === 0 ? (
-          !minimized && (
-            <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-[#949ba4]">
-              <Monitor className="h-8 w-8 text-[#4e5058]" />
-              <span>
-                Chưa có ai bật Camera hoặc Chia sẻ màn hình trong phòng thoại này.
-              </span>
-            </div>
-          )
-        ) : (
-          <div
-            className={
-              minimized
-                ? "h-full w-full"
-                : spotlightTrack
-                  ? "grid h-full grid-cols-[repeat(auto-fill,minmax(192px,1fr))] grid-rows-[minmax(280px,1fr)_auto] gap-2.5"
-                  : `grid gap-3 ${videoTracks.length === 1
-                    ? "mx-auto max-w-4xl grid-cols-1"
-                    : videoTracks.length <= 4
-                      ? "grid-cols-1 sm:grid-cols-2"
-                      : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
-                  }`
-            }
-          >
-            {videoTracks.map((trackItem) => {
-              const isSpot = Boolean(
-                !minimized && spotlightTrack?.key === trackItem.key,
-              );
-              const isCompact = Boolean(
-                !minimized && spotlightTrack && spotlightTrack.key !== trackItem.key,
-              );
-              const hiddenInMini = Boolean(
-                minimized && primaryMiniTrack?.key !== trackItem.key,
-              );
+      {/* Main Stage Area */}
+      <div className="flex-1 min-h-0 min-w-0 w-full p-2 overflow-hidden">
+        {watchedTracks.length === 0 ? (
+          /* Voice Channel Member Cards Stage */
+          <div className="flex h-full min-h-0 w-full flex-col items-center justify-center overflow-y-auto p-2">
+            {participants.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 text-center text-xs text-[#9A8EC2]">
+                <Monitor className="h-8 w-8 text-[#5A4B81]" />
+                <span>Đang kết nối phòng thoại...</span>
+              </div>
+            ) : (
+              <div className="grid w-full max-w-5xl grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {participants.map((member) => {
+                  const avatarUrl = memberAvatarMap.get(member.identity) ?? null;
+                  const memberScreenTrack = screenTracks.find(
+                    (t) => t.participantId === member.identity,
+                  );
+                  const isLocallyMuted =
+                    !member.isLocal &&
+                    (Boolean(localMutedUsers[member.identity]) ||
+                      (userVolumes[member.identity] ?? 100) === 0);
 
-              return (
-                <div
-                  key={trackItem.key}
-                  className={
-                    hiddenInMini
-                      ? "hidden"
-                      : isSpot
-                        ? "order-first col-span-full flex h-full min-h-[280px] w-full"
-                        : minimized
-                          ? "h-full w-full"
-                          : ""
-                  }
-                >
-                  <VideoTile
-                    item={trackItem}
-                    isWatching={isTrackWatched(trackItem)}
-                    isSpotlight={isSpot}
-                    compact={isCompact}
-                    minimized={minimized}
-                    gamingMode={gamingMode}
-                    layoutMode={layoutMode}
-                    streamVolume={streamVolumes[trackItem.participantId] ?? 100}
+                  return (
+                    <div
+                      key={member.identity}
+                      data-zephord-context="voice-participant"
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openVoiceContextMenu({
+                          userId: member.identity,
+                          displayName: member.name,
+                          avatarUrl,
+                          isLocal: member.isLocal,
+                          x: e.clientX,
+                          y: e.clientY,
+                        });
+                      }}
+                      className={`relative flex flex-col items-center justify-center gap-3 rounded-2xl border bg-[#1B142B] p-5 transition ${
+                        member.isSpeaking
+                          ? "border-[#EC4899] ring-1 ring-[#D946EF]/50"
+                          : "border-purple-500/20 hover:border-purple-400/45"
+                      }`}
+                    >
+                      {memberScreenTrack && (
+                        <span className="absolute top-3 left-3 inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-[#EC4899] to-[#D946EF] px-2 py-0.5 text-[10px] font-bold text-white">
+                          <Monitor className="h-2.5 w-2.5" />
+                          TRỰC TIẾP
+                        </span>
+                      )}
+
+                      <div className="absolute top-3 right-3 flex items-center gap-1">
+                        {isLocallyMuted && (
+                          <span
+                            title="Bạn đang tắt tiếng người này"
+                            className="rounded-md bg-[#251C38] p-1 text-pink-300"
+                          >
+                            <VolumeX className="h-3.5 w-3.5" />
+                          </span>
+                        )}
+                        {member.isMuted && (
+                          <span
+                            title="Đang tắt micro"
+                            className="rounded-md bg-[#251C38] p-1 text-rose-400"
+                          >
+                            <MicOff className="h-3.5 w-3.5" />
+                          </span>
+                        )}
+                      </div>
+
+                      <Avatar
+                        name={member.name}
+                        avatarUrl={avatarUrl}
+                        size="lg"
+                        speaking={member.isSpeaking}
+                        ringOffsetClass="ring-offset-[#1B142B]"
+                      />
+
+                      <div className="text-center">
+                        <div className="text-sm font-bold text-white">
+                          {member.name}
+                          {member.isLocal ? " (Bạn)" : ""}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[#9A8EC2]">
+                          {memberScreenTrack
+                            ? member.isLocal
+                              ? "Đang chia sẻ màn hình"
+                              : "Đang phát trực tiếp"
+                            : member.isSpeaking
+                              ? "Đang nói"
+                              : "Trong kênh thoại"}
+                        </div>
+                      </div>
+
+                      {memberScreenTrack && (
+                        <button
+                          type="button"
+                          onClick={() => watchStream(memberScreenTrack.key)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-4 py-2 text-xs font-bold text-white shadow-md shadow-fuchsia-500/20 transition hover:brightness-110"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>Xem trực tiếp</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : watchedTracks.length === 1 ? (
+          /* 1 Stream: Full Stage */
+          <div className="h-full w-full min-h-0 min-w-0">
+            <StreamTile
+              item={watchedTracks[0]}
+              watchedCount={1}
+              isSpotlight={false}
+              nativeStats={
+                watchedTracks[0].isLocal &&
+                watchedTracks[0].source === "screen_share"
+                  ? nativeScreenStats
+                  : null
+              }
+              onPinSpotlight={handlePinSpotlight}
+              onBackToGrid={handleBackToGrid}
+              onOpenVoiceContextMenu={openVoiceContextMenu}
+            />
+          </div>
+        ) : streamLayoutMode === "spotlight" && effectiveSpotlightTrack ? (
+          /* 2-4 Streams: Spotlight (1 Main + Secondary Strip) */
+          <div className="flex h-full min-h-0 gap-2">
+            <div className="min-h-0 min-w-0 flex-1">
+              <StreamTile
+                item={effectiveSpotlightTrack}
+                watchedCount={watchedTracks.length}
+                isSpotlight
+                nativeStats={
+                  effectiveSpotlightTrack.isLocal &&
+                  effectiveSpotlightTrack.source === "screen_share"
+                    ? nativeScreenStats
+                    : null
+                }
+                onPinSpotlight={handlePinSpotlight}
+                onBackToGrid={handleBackToGrid}
+                onOpenVoiceContextMenu={openVoiceContextMenu}
+              />
+            </div>
+            <div className="flex w-[250px] shrink-0 flex-col gap-2 min-h-0 overflow-y-auto xl:w-[290px]">
+              {secondaryTracks.map((track) => (
+                <div key={track.key} className="aspect-video w-full shrink-0">
+                  <StreamTile
+                    item={track}
+                    watchedCount={watchedTracks.length}
+                    isSpotlight={false}
+                    compact
                     nativeStats={
-                      trackItem.isLocal && trackItem.source === "screen_share"
+                      track.isLocal && track.source === "screen_share"
                         ? nativeScreenStats
                         : null
                     }
-                    onStartWatching={startWatchingStream}
-                    onStopWatching={stopWatchingStream}
-                    onWatchdogRecover={resubscribeStream}
-                    onToggleSpotlight={handleToggleSpotlight}
-                    onSetStreamVolume={setStreamVolume}
-                    onToggleLayout={onToggleLayout}
-                    onStopScreenShare={handleStopScreenShare}
+                    onPinSpotlight={handlePinSpotlight}
+                    onBackToGrid={handleBackToGrid}
                     onOpenVoiceContextMenu={openVoiceContextMenu}
                   />
                 </div>
-              );
-            })}
+              ))}
+            </div>
+          </div>
+        ) : watchedTracks.length === 2 ? (
+          /* 2 Streams: Equal Grid */
+          <div className="grid h-full min-h-0 grid-cols-1 grid-rows-1 gap-2 lg:grid-cols-2">
+            {watchedTracks.map((track) => (
+              <div key={track.key} className="h-full w-full min-h-0 min-w-0">
+                <StreamTile
+                  item={track}
+                  watchedCount={watchedTracks.length}
+                  isSpotlight={false}
+                  nativeStats={
+                    track.isLocal && track.source === "screen_share"
+                      ? nativeScreenStats
+                      : null
+                  }
+                  onPinSpotlight={handlePinSpotlight}
+                  onBackToGrid={handleBackToGrid}
+                  onOpenVoiceContextMenu={openVoiceContextMenu}
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
+          /* 3-4 Streams: 2x2 Grid */
+          <div className="grid h-full min-h-0 grid-cols-2 grid-rows-2 gap-2">
+            {watchedTracks.map((track) => (
+              <div key={track.key} className="h-full w-full min-h-0 min-w-0">
+                <StreamTile
+                  item={track}
+                  watchedCount={watchedTracks.length}
+                  isSpotlight={false}
+                  nativeStats={
+                    track.isLocal && track.source === "screen_share"
+                      ? nativeScreenStats
+                      : null
+                  }
+                  onPinSpotlight={handlePinSpotlight}
+                  onBackToGrid={handleBackToGrid}
+                  onOpenVoiceContextMenu={openVoiceContextMenu}
+                />
+              </div>
+            ))}
           </div>
         )}
       </div>
 
-      {showSwitchSourceModal && (
-        <GoLiveModal
-          isOpen
-          onClose={() => setShowSwitchSourceModal(false)}
-        />
+      {/* Compact Participant Strip when watching streams */}
+      {watchedTracks.length > 0 && participants.length > 0 && (
+        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-purple-500/15 bg-[#161122] px-3 py-1.5">
+          {participants.map((member) => {
+            const avatarUrl = memberAvatarMap.get(member.identity) ?? null;
+            const isLocallyMuted =
+              !member.isLocal &&
+              (Boolean(localMutedUsers[member.identity]) ||
+                (userVolumes[member.identity] ?? 100) === 0);
+
+            return (
+              <button
+                key={member.identity}
+                type="button"
+                data-zephord-context="voice-participant"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openVoiceContextMenu({
+                    userId: member.identity,
+                    displayName: member.name,
+                    avatarUrl,
+                    isLocal: member.isLocal,
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }}
+                title="Chuột phải để chỉnh âm lượng & tùy chọn"
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition ${
+                  member.isSpeaking
+                    ? "border-[#EC4899] bg-[#2B1B42] text-white"
+                    : "border-purple-500/20 bg-[#1D162D] text-[#C4B5FD] hover:border-purple-400/50 hover:text-white"
+                }`}
+              >
+                <Avatar
+                  name={member.name}
+                  avatarUrl={avatarUrl}
+                  size="xs"
+                  speaking={member.isSpeaking}
+                />
+                <span className="max-w-[90px] truncate">{member.name}</span>
+                {isLocallyMuted && (
+                  <VolumeX className="h-3 w-3 shrink-0 text-pink-300" />
+                )}
+                {member.isMuted && (
+                  <MicOff className="h-3 w-3 shrink-0 text-rose-400" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Fixed Bottom Control Bar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-purple-500/20 bg-[#140F20] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs text-[#B4A7D6]">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-[#23a55a]" />
+          <span className="truncate font-medium text-[#E9E3F5]">
+            {activeChannelName ?? "Kênh thoại"}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void toggleMute()}
+            title={isMuted ? "Bật micro" : "Tắt micro"}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+              isMuted
+                ? "bg-rose-600/90 text-white hover:bg-rose-700"
+                : "bg-[#251C38] text-[#E9E3F5] hover:bg-[#342750]"
+            }`}
+          >
+            {isMuted ? (
+              <MicOff className="h-3.5 w-3.5" />
+            ) : (
+              <Mic className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {isMuted ? "Đang tắt mic" : "Micro"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void toggleDeafen()}
+            title={isDeafened ? "Bật lại âm thanh" : "Tắt âm thanh phòng"}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+              isDeafened
+                ? "bg-rose-600/90 text-white hover:bg-rose-700"
+                : "bg-[#251C38] text-[#E9E3F5] hover:bg-[#342750]"
+            }`}
+          >
+            {isDeafened ? (
+              <HeadphoneOff className="h-3.5 w-3.5" />
+            ) : (
+              <Headphones className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {isDeafened ? "Đang tắt loa" : "Âm thanh"}
+            </span>
+          </button>
+
+          {isScreenSharing ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowGoLiveModal(true)}
+                title="Đổi cửa sổ hoặc màn hình đang chia sẻ"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/30 bg-[#251C38] px-2.5 py-1.5 text-xs font-semibold text-[#E9E3F5] transition hover:border-[#D946EF] hover:bg-[#342750] hover:text-white"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-[#D946EF]" />
+                <span className="hidden sm:inline">Đổi nguồn</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleStopScreenShare}
+                title="Dừng chia sẻ màn hình"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-rose-700"
+              >
+                <MonitorOff className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Dừng chia sẻ</span>
+              </button>
+            </>
+          ) : (
+            canStream && (
+              <button
+                type="button"
+                onClick={() => setShowGoLiveModal(true)}
+                title="Chia sẻ màn hình"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-2.5 py-1.5 text-xs font-bold text-white transition hover:brightness-110"
+              >
+                <MonitorPlay className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Chia sẻ màn hình</span>
+              </button>
+            )
+          )}
+        </div>
+      </div>
+
+      {showGoLiveModal && (
+        <GoLiveModal isOpen onClose={() => setShowGoLiveModal(false)} />
       )}
     </section>
   );

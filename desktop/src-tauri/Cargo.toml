@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.2.8"
+version = "0.2.9"
 description = "Zephord - Lightweight chat and voice desktop client"
 authors = ["you"]
 edition = "2021"
