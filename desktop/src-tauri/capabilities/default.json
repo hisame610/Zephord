@@ -9,6 +9,7 @@
     "updater:default",
     "process:default",
     "process:allow-restart",
-    "notification:default"
+    "notification:default",
+    "autostart:default"
   ]
 }

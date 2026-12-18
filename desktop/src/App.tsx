@@ -22,6 +22,7 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { UserProfilePopout } from "./components/UserProfilePopout";
 import { VoiceUserContextMenu } from "./components/VoiceUserContextMenu";
 import { usePushToTalk } from "./hooks/usePushToTalk";
+import { useTraySync } from "./hooks/useTraySync";
 import { initAppPowerMonitor } from "./lib/appPower";
 import {
   isTauriRuntime,
@@ -167,6 +168,7 @@ export function App() {
   }, []);
 
   usePushToTalk();
+  useTraySync(Boolean(token && user));
 
   useEffect(() => {
     void initAuth();

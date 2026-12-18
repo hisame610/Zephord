@@ -1,28 +1,12 @@
-use std::{
-    str::FromStr,
-    sync::atomic::{AtomicBool, Ordering},
-};
-use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State, WindowEvent,
-};
+use std::str::FromStr;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 mod gaming_mode;
 mod native_capture;
-
-struct AppSettingsState {
-    minimize_to_tray: AtomicBool,
-}
-
-fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-}
+mod tray;
+mod windows_prefs;
 
 fn normalize_shortcut(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -67,8 +51,19 @@ fn parse_optional_shortcut(
 }
 
 #[tauri::command]
-fn set_minimize_to_tray(state: State<'_, AppSettingsState>, enabled: bool) {
-    state.minimize_to_tray.store(enabled, Ordering::Relaxed);
+fn set_minimize_to_tray(
+    app: AppHandle,
+    state: State<'_, windows_prefs::WindowsPrefsState>,
+    enabled: bool,
+) {
+    let updated = {
+        let Ok(mut guard) = state.0.write() else {
+            return;
+        };
+        guard.close_to_tray = enabled;
+        guard.clone()
+    };
+    let _ = windows_prefs::save_prefs_to_disk(&app, &updated);
 }
 
 #[cfg(target_os = "windows")]
@@ -238,11 +233,14 @@ fn update_global_shortcuts(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
-        .manage(AppSettingsState {
-            minimize_to_tray: AtomicBool::new(true),
-        })
+        .manage(windows_prefs::WindowsPrefsState::default())
+        .manage(tray::TrayState::default())
         .manage(gaming_mode::GamingModeState::default())
         .manage(native_capture::publisher::NativeCaptureState::default())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
+        ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init());
@@ -252,60 +250,20 @@ pub fn run() {
 
     builder
         .setup(|app| {
-            let open_item = MenuItem::with_id(app, "tray_open", "Mở Zephord", true, None::<&str>)?;
-            let mute_item =
-                MenuItem::with_id(app, "tray_mute", "Bật / Tắt Mic", true, None::<&str>)?;
-            let deafen_item =
-                MenuItem::with_id(app, "tray_deafen", "Tắt / Mở Loa", true, None::<&str>)?;
-            let separator = PredefinedMenuItem::separator(app)?;
-            let quit_item =
-                MenuItem::with_id(app, "tray_quit", "Thoát hẳn Zephord", true, None::<&str>)?;
-
-            let menu = Menu::with_items(
-                app,
-                &[&open_item, &mute_item, &deafen_item, &separator, &quit_item],
-            )?;
-
-            let mut tray_builder = TrayIconBuilder::with_id("zephord-tray")
-                .tooltip("Zephord")
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "tray_open" => show_main_window(app),
-                    "tray_mute" => {
-                        let _ = app.emit("tray-toggle-mute", ());
-                    }
-                    "tray_deafen" => {
-                        let _ = app.emit("tray-toggle-deafen", ());
-                    }
-                    "tray_quit" => {
-                        let capture_state = app
-                            .state::<native_capture::publisher::NativeCaptureState>()
-                            .0
-                            .clone();
-                        tauri::async_runtime::block_on(
-                            native_capture::publisher::stop_session(&capture_state),
-                        );
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main_window(tray.app_handle());
-                    }
-                });
-
-            if let Some(icon) = app.default_window_icon().cloned() {
-                tray_builder = tray_builder.icon(icon);
+            let loaded_prefs = windows_prefs::load_prefs_from_disk(app.handle());
+            if let Ok(mut guard) = app.state::<windows_prefs::WindowsPrefsState>().0.write() {
+                *guard = loaded_prefs.clone();
             }
 
-            tray_builder.build(app)?;
+            let launched_by_autostart = std::env::args().any(|arg| arg == "--autostart");
+            if launched_by_autostart && loaded_prefs.start_minimized {
+                if let Some(main_window) = app.get_webview_window("main") {
+                    let _ = main_window.hide();
+                }
+                gaming_mode::apply_tray_hidden_memory_mode(app.handle().clone());
+            }
+
+            tray::init_tray(app)?;
 
             #[cfg(target_os = "windows")]
             if let Some(main_window) = app.get_webview_window("main") {
@@ -333,14 +291,17 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
-                    let minimize = window
-                        .state::<AppSettingsState>()
-                        .minimize_to_tray
-                        .load(Ordering::Relaxed);
-                    if minimize {
+                    let close_to_tray = window
+                        .state::<windows_prefs::WindowsPrefsState>()
+                        .0
+                        .read()
+                        .map(|p| p.close_to_tray)
+                        .unwrap_or(true);
+                    if close_to_tray {
                         api.prevent_close();
                         let _ = window.hide();
                         let _ = window.app_handle().emit("window-hidden-to-tray", ());
+                        gaming_mode::apply_tray_hidden_memory_mode(window.app_handle().clone());
                     }
                 }
             }
@@ -349,6 +310,9 @@ pub fn run() {
             set_minimize_to_tray,
             update_global_shortcuts,
             hide_screen_share_bar,
+            tray::update_tray_state,
+            windows_prefs::get_windows_prefs,
+            windows_prefs::update_windows_prefs,
             gaming_mode::get_gaming_mode_status,
             gaming_mode::update_gaming_mode_config,
             gaming_mode::list_running_user_apps,

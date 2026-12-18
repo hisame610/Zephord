@@ -14,6 +14,7 @@ import {
   Loader2,
   LogOut,
   Mic,
+  Monitor,
   Palette,
   RefreshCw,
   ShieldCheck,
@@ -52,6 +53,7 @@ import { GamingModeTab } from "./settings/GamingModeTab";
 import { MyAccountTab } from "./settings/MyAccountTab";
 import { NotificationsTab } from "./settings/NotificationsTab";
 import { UserProfileTab } from "./settings/UserProfileTab";
+import { WindowsAppTab } from "./settings/WindowsAppTab";
 import { ZephordColorPicker } from "./ui/ZephordColorPicker";
 import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
 import { ZephordSlider } from "./ui/ZephordSlider";
@@ -86,7 +88,8 @@ export type UserSettingsTab =
   | "theme"
   | "voice"
   | "notifications"
-  | "gaming";
+  | "gaming"
+  | "windows";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -566,6 +569,9 @@ export function SettingsModal({
         { id: "voice", label: "Giọng nói & Âm thanh", icon: Mic },
         { id: "notifications", label: "Thông báo & Âm thanh", icon: Bell },
         { id: "gaming", label: "Chế độ Chơi game", icon: Gamepad2 },
+        ...(isTauriRuntime()
+          ? [{ id: "windows" as const, label: "Ứng dụng Windows", icon: Monitor }]
+          : []),
       ],
     },
   ];
@@ -1298,6 +1304,8 @@ export function SettingsModal({
                     </div>
                   </section>
                 </div>
+              ) : activeTab === "windows" && isTauriRuntime() ? (
+                <WindowsAppTab />
               ) : (
                 <div className="space-y-6">
                   {/* Accent Color Presets + Custom Picker */}

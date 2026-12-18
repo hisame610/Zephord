@@ -785,6 +785,12 @@ mod win32 {
     }
 }
 
+fn is_main_window_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|win| win.is_visible().ok())
+        .unwrap_or(false)
+}
+
 fn is_main_window_unfocused_or_minimized(app: &AppHandle) -> bool {
     let Some(win) = app.get_webview_window("main") else {
         return true;
@@ -844,9 +850,10 @@ async fn apply_transition(
             inner.peak_ram_before_gaming_mb = None;
         }
 
-        let webview_target_low = if new_active != inner.last_webview_low {
-            inner.last_webview_low = new_active;
-            Some(new_active)
+        let desired_low = new_active || (!is_main_window_visible(app) && !inner.is_screen_sharing);
+        let webview_target_low = if desired_low != inner.last_webview_low {
+            inner.last_webview_low = desired_low;
+            Some(desired_low)
         } else {
             None
         };
@@ -1043,4 +1050,54 @@ pub async fn trigger_ram_trim_now(
     inner.last_trim_at = Some(Instant::now());
 
     Ok(result)
+}
+
+/// Hạ mức RAM WebView2 xuống `LOW` và xả nhẹ working set khi cửa sổ ẩn xuống khay hệ thống
+/// (chỉ áp dụng nếu không đang chia sẻ màn hình).
+pub fn apply_tray_hidden_memory_mode(app: AppHandle) {
+    let state = app.state::<GamingModeState>().0.clone();
+    tauri::async_runtime::spawn(async move {
+        let should_lower = {
+            let mut inner = state.write().await;
+            if inner.is_screen_sharing {
+                false
+            } else {
+                inner.last_webview_low = true;
+                true
+            }
+        };
+
+        if !should_lower {
+            return;
+        }
+
+        win32::set_webview_low_memory(&app, true);
+
+        if let Ok(res) = tokio::task::spawn_blocking(win32::trim_zephord_working_set).await {
+            let mut inner = state.write().await;
+            inner.last_ram_mb = res.after_mb;
+            inner.last_trim_at = Some(Instant::now());
+        }
+    });
+}
+
+/// Khôi phục mức RAM WebView2 về `NORMAL` khi người dùng mở lại cửa sổ từ khay hệ thống
+/// (chỉ áp dụng nếu Gaming Mode hiện đang tắt).
+pub fn restore_tray_memory_mode(app: AppHandle) {
+    let state = app.state::<GamingModeState>().0.clone();
+    tauri::async_runtime::spawn(async move {
+        let should_restore = {
+            let mut inner = state.write().await;
+            if !inner.active && inner.last_webview_low {
+                inner.last_webview_low = false;
+                true
+            } else {
+                false
+            }
+        };
+
+        if should_restore {
+            win32::set_webview_low_memory(&app, false);
+        }
+    });
 }

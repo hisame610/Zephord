@@ -51,7 +51,7 @@ export function queueRevocableTempBlobUrl(blobUrl: string): void {
   }
 }
 
-function revokeQueuedTempBlobUrls(): number {
+export function revokeQueuedTempBlobUrls(): number {
   let count = 0;
   for (const url of unusedTempBlobUrls) {
     try {

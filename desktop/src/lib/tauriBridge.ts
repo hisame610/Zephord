@@ -9,6 +9,7 @@ import type {
 export const TAURI_EVENTS = {
   TRAY_TOGGLE_MUTE: "tray-toggle-mute",
   TRAY_TOGGLE_DEAFEN: "tray-toggle-deafen",
+  TRAY_SET_STATUS: "tray-set-status",
   WINDOW_HIDDEN_TO_TRAY: "window-hidden-to-tray",
   GLOBAL_PTT_STATE: "global-ptt-state",
   GLOBAL_TOGGLE_MUTE: "global-toggle-mute",
@@ -202,4 +203,48 @@ export async function triggerRamTrimNow(): Promise<NativeRamTrimResult | null> {
   } catch {
     return null;
   }
+}
+
+export interface TrayStateUpdatePayload {
+  unread_count: number;
+  is_in_voice: boolean;
+  is_muted: boolean;
+  is_deafened: boolean;
+  user_status: string;
+  voice_label: string | null;
+}
+
+export async function updateTrayState(
+  payload: TrayStateUpdatePayload,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("update_tray_state", { payload });
+  } catch {
+    // Ignore when tray handle is not initialized yet
+  }
+}
+
+export interface WindowsPrefsResponse {
+  close_to_tray: boolean;
+  start_minimized: boolean;
+  autostart: boolean;
+}
+
+export interface WindowsPrefsUpdatePayload {
+  close_to_tray?: boolean;
+  start_minimized?: boolean;
+  autostart?: boolean;
+}
+
+export async function getWindowsPrefs(): Promise<WindowsPrefsResponse | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<WindowsPrefsResponse>("get_windows_prefs");
+}
+
+export async function updateWindowsPrefs(
+  prefs: WindowsPrefsUpdatePayload,
+): Promise<WindowsPrefsResponse | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<WindowsPrefsResponse>("update_windows_prefs", { prefs });
 }
