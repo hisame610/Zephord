@@ -846,7 +846,7 @@ async fn handle_client_event(
             client_temp_id: _,
         } => {
             let emoji = emoji.trim().to_string();
-            if emoji.is_empty() || emoji.len() > 64 {
+            if emoji.is_empty() || emoji.len() > 128 {
                 return Err(AppError::BadRequest(
                     "Emoji không hợp lệ.".to_string(),
                 ));

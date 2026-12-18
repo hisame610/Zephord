@@ -11,26 +11,107 @@ import {
 import { Check, Copy } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import {
+  EMPTY_SERVER_EMOJIS,
+  useEmojiStore,
+} from "../stores/emojiStore";
+import type { ServerEmoji } from "../types/api";
+import { CustomEmoji } from "./CustomEmoji";
 
 interface MessageContentProps {
   content: string;
   currentUsername?: string | null;
   isSelf?: boolean;
+  serverId?: string | null;
 }
 
 const UNDERLINE_START = "\uE000";
 const UNDERLINE_END = "\uE001";
+const EMOJI_START = "\uE002";
+const EMOJI_END = "\uE003";
 
-function preprocessUnderlineOutsideCode(raw: string): string {
-  // Split out fenced code blocks and inline code spans so __ inside code stays literal
+const COMBINED_CUSTOM_OR_SHORTCODE_REGEX =
+  /<(a?):([a-zA-Z0-9_]{2,32}):([0-9a-fA-F-]{36})>|:([a-zA-Z0-9_]{2,32}):/g;
+
+function isEmojiOnlyJumbo(
+  raw: string,
+  serverEmojiByName: Map<string, ServerEmoji>,
+): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+
+  let customCount = 0;
+  const withoutCustom = trimmed.replace(
+    COMBINED_CUSTOM_OR_SHORTCODE_REGEX,
+    (full, _anim: string, _name: string, id: string, shortName: string) => {
+      if (id) {
+        customCount += 1;
+        return "";
+      }
+      if (shortName && serverEmojiByName.has(shortName)) {
+        customCount += 1;
+        return "";
+      }
+      return full;
+    },
+  );
+
+  const remaining = withoutCustom.replace(/\s+/g, "");
+  if (!remaining) {
+    return customCount >= 1 && customCount <= 3;
+  }
+
+  try {
+    const unicodeEmojiMatches = remaining.match(
+      /\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*/gu,
+    );
+    const strippedUnicode = remaining.replace(
+      /\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*/gu,
+      "",
+    );
+    const unicodeCount = unicodeEmojiMatches?.length ?? 0;
+    const totalCount = customCount + unicodeCount;
+    return strippedUnicode.length === 0 && totalCount >= 1 && totalCount <= 3;
+  } catch {
+    return false;
+  }
+}
+
+function preprocessRichTokensOutsideCode(
+  raw: string,
+  serverEmojiByName: Map<string, ServerEmoji>,
+): string {
+  // Split out fenced code blocks and inline code spans so __, <:name:id>, and :name: inside code stay literal
   const codeSegments = raw.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
   return codeSegments
     .map((segment, idx) => {
       if (idx % 2 === 1) return segment;
-      return segment.replace(
-        /__([^_\n](?:.*?[^_\n])?)__/g,
-        `${UNDERLINE_START}$1${UNDERLINE_END}`,
-      );
+      return segment
+        .replace(
+          COMBINED_CUSTOM_OR_SHORTCODE_REGEX,
+          (
+            full,
+            animated: string,
+            name: string,
+            id: string,
+            shortName: string,
+          ) => {
+            if (id) {
+              return `${EMOJI_START}${animated}:${name}:${id}${EMOJI_END}`;
+            }
+            if (shortName) {
+              const matched = serverEmojiByName.get(shortName);
+              if (matched) {
+                return `${EMOJI_START}${matched.is_animated ? "a" : ""}:${matched.name}:${matched.id}${EMOJI_END}`;
+              }
+            }
+            return full;
+          },
+        )
+        .replace(
+          /__([^_\n](?:.*?[^_\n])?)__/g,
+          `${UNDERLINE_START}$1${UNDERLINE_END}`,
+        );
     })
     .join("");
 }
@@ -152,9 +233,10 @@ function formatTextWithRichTokens(
   text: string,
   currentUsername?: string | null,
   isSelf?: boolean,
+  isJumbo?: boolean,
 ): ReactNode[] {
   const tokenRegex = new RegExp(
-    `(${UNDERLINE_START}.+?${UNDERLINE_END}|\\|\\|.+?\\|\\||(?<![a-zA-Z0-9_])@[a-zA-Z0-9_]+)`,
+    `(${EMOJI_START}a?:[a-zA-Z0-9_]{2,32}:[0-9a-fA-F-]{36}${EMOJI_END}|${UNDERLINE_START}.+?${UNDERLINE_END}|\\|\\|.+?\\|\\||(?<![a-zA-Z0-9_])@[a-zA-Z0-9_]+)`,
     "g",
   );
   const parts: ReactNode[] = [];
@@ -167,14 +249,28 @@ function formatTextWithRichTokens(
     }
 
     const token = match[0];
-    if (token.startsWith(UNDERLINE_START) && token.endsWith(UNDERLINE_END)) {
+    if (token.startsWith(EMOJI_START) && token.endsWith(EMOJI_END)) {
+      const inner = token.slice(1, -1);
+      const firstColon = inner.indexOf(":");
+      const secondColon = inner.indexOf(":", firstColon + 1);
+      const name = inner.slice(firstColon + 1, secondColon);
+      const id = inner.slice(secondColon + 1);
+      parts.push(
+        <CustomEmoji
+          key={`${matchIndex}-ce`}
+          id={id}
+          name={name}
+          size={isJumbo ? "jumbo" : "inline"}
+        />,
+      );
+    } else if (token.startsWith(UNDERLINE_START) && token.endsWith(UNDERLINE_END)) {
       const inner = token.slice(1, -1);
       parts.push(
         <u
           key={`${matchIndex}-u`}
           className="underline decoration-current underline-offset-2"
         >
-          {formatTextWithRichTokens(inner, currentUsername, isSelf)}
+          {formatTextWithRichTokens(inner, currentUsername, isSelf, isJumbo)}
         </u>,
       );
     } else if (
@@ -227,10 +323,11 @@ function decorateChildren(
   children: ReactNode,
   currentUsername?: string | null,
   isSelf?: boolean,
+  isJumbo?: boolean,
 ): ReactNode {
   return Children.map(children, (child) => {
     if (typeof child === "string") {
-      return formatTextWithRichTokens(child, currentUsername, isSelf);
+      return formatTextWithRichTokens(child, currentUsername, isSelf, isJumbo);
     }
     if (
       isValidElement<{ children?: ReactNode }>(child) &&
@@ -247,6 +344,7 @@ function decorateChildren(
           child.props.children,
           currentUsername,
           isSelf,
+          isJumbo,
         ),
       });
     }
@@ -258,17 +356,43 @@ export const MessageContent = memo(function MessageContent({
   content,
   currentUsername,
   isSelf = false,
+  serverId = null,
 }: MessageContentProps) {
+  const serverEmojis = useEmojiStore(
+    (s) =>
+      (serverId ? s.emojisByServer[serverId] : undefined) ??
+      EMPTY_SERVER_EMOJIS,
+  );
+
+  const serverEmojiByName = useMemo(() => {
+    const map = new Map<string, ServerEmoji>();
+    for (const emoji of serverEmojis) {
+      if (!map.has(emoji.name)) {
+        map.set(emoji.name, emoji);
+      }
+    }
+    return map;
+  }, [serverEmojis]);
+
+  const isJumbo = useMemo(
+    () => isEmojiOnlyJumbo(content, serverEmojiByName),
+    [content, serverEmojiByName],
+  );
+
   const preparedContent = useMemo(
-    () => preprocessUnderlineOutsideCode(content),
-    [content],
+    () => preprocessRichTokensOutsideCode(content, serverEmojiByName),
+    [content, serverEmojiByName],
   );
 
   const components = useMemo(
     () => ({
       p: ({ children }: ComponentPropsWithoutRef<"p">) => (
-        <p className="whitespace-pre-wrap break-words [&:not(:last-child)]:mb-1.5">
-          {decorateChildren(children, currentUsername, isSelf)}
+        <p
+          className={`whitespace-pre-wrap break-words [&:not(:last-child)]:mb-1.5 ${
+            isJumbo ? "text-[38px] leading-[48px]" : ""
+          }`}
+        >
+          {decorateChildren(children, currentUsername, isSelf, isJumbo)}
         </p>
       ),
       strong: ({ children }: ComponentPropsWithoutRef<"strong">) => (
@@ -315,7 +439,7 @@ export const MessageContent = memo(function MessageContent({
       pre: MarkdownPre,
       code: MarkdownCode,
     }),
-    [currentUsername, isSelf],
+    [currentUsername, isSelf, isJumbo],
   );
 
   return (

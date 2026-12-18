@@ -70,6 +70,7 @@ async fn main() -> anyhow::Result<()> {
         pending_registrations: Arc::new(RwLock::new(HashMap::new())),
         active_dm_calls: Arc::new(DashMap::new()),
         link_preview_cache: Arc::new(DashMap::new()),
+        gif_cache: Arc::new(DashMap::new()),
     };
 
     let cors_layer = build_cors_layer(config.cors_origins.as_deref());

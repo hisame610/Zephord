@@ -33,6 +33,7 @@ import { applyThemeToDocument } from "./lib/theme";
 import { loadWallpaperBlob } from "./lib/wallpaperDb";
 import { useAuthStore } from "./stores/authStore";
 import { useChatStore } from "./stores/chatStore";
+import { useEmojiStore } from "./stores/emojiStore";
 import { useGamingModeStore } from "./stores/gamingModeStore";
 import { useSettingsStore } from "./stores/settingsStore";
 import { useDmCallStore } from "./stores/useDmCallStore";
@@ -131,6 +132,26 @@ export function App() {
 
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
+  const [serverSettingsInitialTab, setServerSettingsInitialTab] = useState<
+    "roles" | "emojis" | "bans" | undefined
+  >(undefined);
+
+  useEffect(() => {
+    const handleOpenEmojiSettings = () => {
+      setServerSettingsInitialTab("emojis");
+      setServerSettingsOpen(true);
+    };
+    window.addEventListener(
+      "zephord:open-server-emoji-settings",
+      handleOpenEmojiSettings,
+    );
+    return () => {
+      window.removeEventListener(
+        "zephord:open-server-emoji-settings",
+        handleOpenEmojiSettings,
+      );
+    };
+  }, []);
   const [userSettingsTab, setUserSettingsTab] =
     useState<UserSettingsTab | null>(null);
   const openUserSettings = useCallback(
@@ -213,6 +234,7 @@ export function App() {
       disconnectWs();
       useSocialStore.getState().reset();
       useDmCallStore.getState().reset();
+      useEmojiStore.getState().clear();
       return;
     }
     setCurrentSession(token, {
@@ -223,6 +245,7 @@ export function App() {
     });
     connectWs(token);
     void loadServers(token);
+    void useEmojiStore.getState().fetchMyEmojis(token);
     void useSocialStore.getState().loadSocialData(token);
     return () => {
       disconnectWs();
@@ -540,7 +563,10 @@ export function App() {
           <ChannelSidebar
             onOpenCreateChannel={(kind) => setChannelModalKind(kind)}
             onOpenInvite={() => setInviteModalOpen(true)}
-            onOpenServerSettings={() => setServerSettingsOpen(true)}
+            onOpenServerSettings={() => {
+              setServerSettingsInitialTab(undefined);
+              setServerSettingsOpen(true);
+            }}
             onOpenChannelPermissions={(channel) => setPermChannel(channel)}
             onOpenGamingSettings={() => openUserSettings("gaming")}
           />
@@ -559,8 +585,12 @@ export function App() {
       {serverSettingsOpen && activeServer && (
         <ServerSettingsModal
           isOpen
-          onClose={() => setServerSettingsOpen(false)}
+          onClose={() => {
+            setServerSettingsOpen(false);
+            setServerSettingsInitialTab(undefined);
+          }}
           server={activeServer}
+          initialTab={serverSettingsInitialTab}
         />
       )}
 

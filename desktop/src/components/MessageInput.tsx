@@ -38,7 +38,13 @@ import type {
   ServerMember,
 } from "../types/api";
 import { Avatar } from "./Avatar";
-import { EmojiPicker } from "./EmojiPicker";
+import {
+  EmojiAutocompletePopup,
+  findActiveEmojiColonMatch,
+  useEmojiAutocompleteOptions,
+  type EmojiAutocompleteOption,
+} from "./EmojiAutocompletePopup";
+import { EmojiGifPicker, type EmojiGifTab } from "./EmojiPicker";
 import { formatFileSize } from "./MessageAttachments";
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -156,7 +162,12 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       end: number;
     } | null>(null);
     const [mentionIndex, setMentionIndex] = useState(0);
-    const [showComposerEmoji, setShowComposerEmoji] = useState(false);
+    const [emojiIndex, setEmojiIndex] = useState(0);
+    const [composerPicker, setComposerPicker] = useState<{
+      tab: EmojiGifTab;
+      rect: DOMRect;
+      element: HTMLElement;
+    } | null>(null);
     const [pendingFiles, setPendingFiles] = useState<PendingUploadFile[]>([]);
     const [uploadingFiles, setUploadingFiles] = useState(false);
     const [timeoutRemainingSec, setTimeoutRemainingSec] = useState(0);
@@ -189,7 +200,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     pendingFilesRef.current = pendingFiles;
 
     useEffect(() => {
-      setShowComposerEmoji(false);
+      setComposerPicker(null);
       setSelectionRange(null);
     }, [channelId]);
 
@@ -298,6 +309,19 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       setMentionIndex(0);
     }, [activeMentionMatch?.query]);
 
+    const activeEmojiMatch = useMemo(
+      () => findActiveEmojiColonMatch(draft, cursorPos),
+      [draft, cursorPos],
+    );
+    const emojiOptions = useEmojiAutocompleteOptions(
+      activeEmojiMatch ? activeEmojiMatch.query : null,
+      serverId,
+    );
+
+    useEffect(() => {
+      setEmojiIndex(0);
+    }, [activeEmojiMatch?.query]);
+
     const removePendingFile = (id: string) => {
       setPendingFiles((prev) => {
         const target = prev.find((f) => f.id === id);
@@ -351,6 +375,21 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       const before = draft.slice(0, activeMentionMatch.atIndex);
       const after = draft.slice(cursorPos);
       const inserted = `@${username} `;
+      const nextDraft = `${before}${inserted}${after}`;
+      const nextCursor = before.length + inserted.length;
+      setDraft(nextDraft);
+      setCursorPos(nextCursor);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+      });
+    };
+
+    const insertAutocompleteEmoji = (option: EmojiAutocompleteOption) => {
+      if (!activeEmojiMatch) return;
+      const before = draft.slice(0, activeEmojiMatch.colonIndex);
+      const after = draft.slice(cursorPos);
+      const inserted = `${option.token} `;
       const nextDraft = `${before}${inserted}${after}`;
       const nextCursor = before.length + inserted.length;
       setDraft(nextDraft);
@@ -441,6 +480,26 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       });
     };
 
+    const handleSendGif = (gifUrl: string) => {
+      if (!token || !canSendMessages || isTimedOutActive) return;
+      const trimmed = gifUrl.trim();
+      if (!trimmed) return;
+      onUploadError(null);
+      if (sendMessage(channelId, trimmed, replyTo, [])) {
+        onCancelReply();
+      }
+    };
+
+    const toggleComposerPicker = (
+      tab: EmojiGifTab,
+      buttonEl: HTMLElement,
+    ) => {
+      const rect = buttonEl.getBoundingClientRect();
+      setComposerPicker((prev) =>
+        prev && prev.tab === tab ? null : { tab, rect, element: buttonEl },
+      );
+    };
+
     const handleSend = async () => {
       if (!token || uploadingFiles) return;
       const content = draft.trim();
@@ -493,6 +552,32 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
           e.preventDefault();
           const chosen = mentionOptions[mentionIndex] ?? mentionOptions[0];
           if (chosen) insertMention(chosen.username);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setCursorPos(0);
+          return;
+        }
+      }
+
+      if (emojiOptions.length > 0 && activeEmojiMatch) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setEmojiIndex((prev) => (prev + 1) % emojiOptions.length);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setEmojiIndex(
+            (prev) => (prev - 1 + emojiOptions.length) % emojiOptions.length,
+          );
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          const chosen = emojiOptions[emojiIndex] ?? emojiOptions[0];
+          if (chosen) insertAutocompleteEmoji(chosen);
           return;
         }
         if (e.key === "Escape") {
@@ -589,6 +674,19 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
                   </button>
                 );
               })}
+            </div>
+          )}
+
+        {emojiOptions.length > 0 &&
+          activeEmojiMatch &&
+          !(mentionOptions.length > 0 && activeMentionMatch) && (
+            <div className="absolute bottom-full left-4 right-4 z-30">
+              <EmojiAutocompletePopup
+                options={emojiOptions}
+                activeIndex={emojiIndex}
+                onSelect={insertAutocompleteEmoji}
+                onHoverIndex={setEmojiIndex}
+              />
             </div>
           )}
 
@@ -764,19 +862,43 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
           <div className="relative flex shrink-0 items-center gap-1">
             <button
               type="button"
+              title="Gửi GIF"
+              onClick={(e) => toggleComposerPicker("gif", e.currentTarget)}
+              className={`rounded-md px-2 py-1.5 text-[11px] font-bold tracking-wide transition ${
+                composerPicker?.tab === "gif"
+                  ? "bg-gradient-to-r from-[#b545f0] to-[#ec4899] text-white"
+                  : "text-[#b5bac1] hover:bg-[#4e5058] hover:text-white"
+              }`}
+            >
+              GIF
+            </button>
+
+            <button
+              type="button"
               title="Chèn biểu cảm"
-              onClick={() => setShowComposerEmoji((prev) => !prev)}
-              className="rounded-md p-2 text-[#b5bac1] transition hover:bg-[#4e5058] hover:text-white"
+              onClick={(e) => toggleComposerPicker("emoji", e.currentTarget)}
+              className={`rounded-md p-2 transition ${
+                composerPicker?.tab === "emoji"
+                  ? "bg-[#b545f0] text-white"
+                  : "text-[#b5bac1] hover:bg-[#4e5058] hover:text-white"
+              }`}
             >
               <Smile className="h-4 w-4" />
             </button>
 
-            {showComposerEmoji && (
-              <EmojiPicker
+            {composerPicker && (
+              <EmojiGifPicker
+                initialTab={composerPicker.tab}
+                showGifTab
+                mode="composer"
+                serverId={serverId}
+                anchorRect={composerPicker.rect}
+                anchorElement={composerPicker.element}
                 align="right"
                 position="top"
                 onSelect={insertEmojiIntoDraft}
-                onClose={() => setShowComposerEmoji(false)}
+                onSelectGif={handleSendGif}
+                onClose={() => setComposerPicker(null)}
               />
             )}
 

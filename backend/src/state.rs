@@ -60,6 +60,29 @@ pub struct CachedLinkPreview {
     pub expires_at: Instant,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct GifItem {
+    pub id: String,
+    pub title: String,
+    pub preview_url: String,
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GifSearchResponse {
+    pub configured: bool,
+    pub provider: String,
+    pub items: Vec<GifItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedGifResult {
+    pub payload: GifSearchResponse,
+    pub expires_at: Instant,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
@@ -72,4 +95,5 @@ pub struct AppState {
     pub pending_registrations: Arc<RwLock<HashMap<String, PendingRegistration>>>,
     pub active_dm_calls: Arc<DashMap<Uuid, ActiveDmCall>>,
     pub link_preview_cache: Arc<DashMap<String, CachedLinkPreview>>,
+    pub gif_cache: Arc<DashMap<String, CachedGifResult>>,
 }

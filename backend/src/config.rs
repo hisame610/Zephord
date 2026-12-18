@@ -17,6 +17,8 @@ pub struct Config {
     pub mail_webhook_url: Option<String>,
     pub mail_webhook_secret: Option<String>,
     pub mail_sender_name: String,
+    pub klipy_api_key: Option<String>,
+    pub giphy_api_key: Option<String>,
     pub is_production: bool,
 }
 
@@ -134,6 +136,9 @@ impl Config {
         let mail_sender_name = optional_trimmed_env("MAIL_SENDER_NAME")
             .unwrap_or_else(|| "Zephord".to_string());
 
+        let klipy_api_key = optional_trimmed_env("KLIPY_API_KEY");
+        let giphy_api_key = optional_trimmed_env("GIPHY_API_KEY");
+
         let is_production = optional_trimmed_env("APP_ENV")
             .is_some_and(|v| v.eq_ignore_ascii_case("production"))
             || env::var("RENDER").is_ok();
@@ -153,6 +158,8 @@ impl Config {
             mail_webhook_url,
             mail_webhook_secret,
             mail_sender_name,
+            klipy_api_key,
+            giphy_api_key,
             is_production,
         })
     }

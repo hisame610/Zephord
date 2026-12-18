@@ -1,7 +1,9 @@
 pub mod auth;
 pub mod channels;
 pub mod dms;
+pub mod emojis;
 pub mod friends;
+pub mod gifs;
 pub mod health;
 pub mod inbox;
 pub mod invites;
@@ -36,6 +38,13 @@ pub fn router() -> Router<AppState> {
     let banner_upload_route = Router::new()
         .route("/api/v1/users/me/banner", post(users::upload_banner))
         .layer(DefaultBodyLimit::max(6 * 1024 * 1024));
+
+    let emoji_upload_route = Router::new()
+        .route(
+            "/api/v1/servers/{server_id}/emojis",
+            post(emojis::create_server_emoji),
+        )
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024));
 
     Router::new()
         .route("/health", get(health::health_check))
@@ -230,6 +239,18 @@ pub fn router() -> Router<AppState> {
             "/api/v1/servers/{id}/sounds/{sound_id}",
             delete(sounds::delete_sound),
         )
+        .route("/api/v1/emojis/mine", get(emojis::list_my_emojis))
+        .route(
+            "/api/v1/servers/{server_id}/emojis",
+            get(emojis::list_server_emojis),
+        )
+        .route(
+            "/api/v1/servers/{server_id}/emojis/{emoji_id}",
+            delete(emojis::delete_server_emoji),
+        )
+        .route("/api/v1/gifs/trending", get(gifs::trending_gifs))
+        .route("/api/v1/gifs/search", get(gifs::search_gifs))
+        .merge(emoji_upload_route)
         .merge(sound_upload_route)
         .merge(banner_upload_route)
         .merge(upload_route)

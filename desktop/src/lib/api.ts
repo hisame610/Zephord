@@ -14,11 +14,13 @@ import type {
   DmMessageSearchItem,
   FriendsOverviewResponse,
   FriendshipItem,
+  GifSearchResponse,
   InboxNotification,
   Invite,
   Message,
   MessageReactionSummary,
   MessageSearchResponse,
+  MyServerEmoji,
   OtpActionResponse,
   PublicUserProfile,
   QrInitResponse,
@@ -27,6 +29,7 @@ import type {
   Role,
   SearchHasFilter,
   ServerBan,
+  ServerEmoji,
   ServerMember,
   ServerMessageSearchItem,
   ServerSound,
@@ -777,6 +780,50 @@ export const api = {
     );
   },
 
+  // --- Server Emojis ---
+  listMyEmojis(token: string): Promise<MyServerEmoji[]> {
+    return request<MyServerEmoji[]>("/api/v1/emojis/mine", {}, token);
+  },
+
+  listServerEmojis(token: string, serverId: string): Promise<ServerEmoji[]> {
+    return request<ServerEmoji[]>(
+      `/api/v1/servers/${serverId}/emojis`,
+      {},
+      token,
+    );
+  },
+
+  uploadServerEmoji(
+    token: string,
+    serverId: string,
+    name: string,
+    file: File,
+  ): Promise<ServerEmoji> {
+    const formData = new FormData();
+    formData.append("name", name.trim());
+    formData.append("file", file);
+    return request<ServerEmoji>(
+      `/api/v1/servers/${serverId}/emojis`,
+      {
+        method: "POST",
+        body: formData,
+      },
+      token,
+    );
+  },
+
+  deleteServerEmoji(
+    token: string,
+    serverId: string,
+    emojiId: string,
+  ): Promise<{ deleted: boolean; id: string }> {
+    return request<{ deleted: boolean; id: string }>(
+      `/api/v1/servers/${serverId}/emojis/${emojiId}`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
   // --- Friends & Blocks ---
   getFriends(token: string): Promise<FriendsOverviewResponse> {
     return request<FriendsOverviewResponse>("/api/v1/friends", {}, token);
@@ -1054,6 +1101,24 @@ export const api = {
     if (params.offset !== undefined) query.set("offset", String(params.offset));
     return request<MessageSearchResponse<DmMessageSearchItem>>(
       `/api/v1/dms/${dmChannelId}/messages/search?${query.toString()}`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  trendingGifs(token: string): Promise<GifSearchResponse> {
+    return request<GifSearchResponse>(
+      "/api/v1/gifs/trending",
+      { method: "GET" },
+      token,
+    );
+  },
+
+  searchGifs(token: string, q: string): Promise<GifSearchResponse> {
+    const query = new URLSearchParams();
+    if (q.trim()) query.set("q", q.trim());
+    return request<GifSearchResponse>(
+      `/api/v1/gifs/search?${query.toString()}`,
       { method: "GET" },
       token,
     );

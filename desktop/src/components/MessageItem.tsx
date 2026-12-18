@@ -14,10 +14,13 @@ import { hasMentionForUser } from "../lib/mentions";
 import { useChatStore } from "../stores/chatStore";
 import type { Attachment, Message } from "../types/api";
 import { Avatar } from "./Avatar";
-import { EmojiPicker, QUICK_EMOJIS } from "./EmojiPicker";
+import { ReactionEmoji } from "./CustomEmoji";
+import { EmojiGifPicker, QUICK_EMOJIS } from "./EmojiPicker";
+import { extractStandaloneGifUrl } from "../lib/gifFavorites";
 import { LinkPreviewList } from "./LinkPreviewList";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
+import { StandaloneGifMessage } from "./StandaloneGifMessage";
 
 interface MessageItemProps {
   message: Message;
@@ -74,6 +77,7 @@ export const MessageItem = memo(function MessageItem({
   const openProfilePopout = useChatStore((s) => s.openProfilePopout);
   const retryMessage = useChatStore((s) => s.retryMessage);
   const dismissFailedMessage = useChatStore((s) => s.dismissFailedMessage);
+  const activeServerId = useChatStore((s) => s.activeServerId);
 
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState("");
@@ -154,6 +158,10 @@ export const MessageItem = memo(function MessageItem({
 
   const hasText = msg.content.trim().length > 0;
   const hasAttachments = (msg.attachments?.length ?? 0) > 0;
+  const standaloneGifUrl = !hasAttachments
+    ? extractStandaloneGifUrl(msg.content)
+    : null;
+  const showTextBubble = hasText && !standaloneGifUrl;
   const timeText = msg.sendFailed
     ? "Gửi thất bại"
     : msg.optimistic
@@ -422,7 +430,7 @@ export const MessageItem = memo(function MessageItem({
           ) : (
             <div
               className={`max-w-full ${
-                hasText
+                showTextBubble
                   ? `${bubbleRadiusClass} px-3.5 py-2 ${
                       msg.sendFailed
                         ? "bg-rose-500/15 text-rose-100 ring-1 ring-rose-500/70"
@@ -435,15 +443,24 @@ export const MessageItem = memo(function MessageItem({
                   : ""
               }`}
             >
-              {hasText && (
-                <MessageContent
-                  content={msg.content}
-                  currentUsername={currentUsername}
-                  isSelf={isSelf}
+              {standaloneGifUrl ? (
+                <StandaloneGifMessage
+                  gifUrl={standaloneGifUrl}
+                  senderName={authorName}
+                  createdAt={msg.created_at}
                 />
+              ) : (
+                hasText && (
+                  <MessageContent
+                    content={msg.content}
+                    currentUsername={currentUsername}
+                    isSelf={isSelf}
+                    serverId={activeServerId}
+                  />
+                )
               )}
               {hasAttachments && (
-                <div className={hasText ? "mt-2" : ""}>
+                <div className={showTextBubble ? "mt-2" : ""}>
                   <MessageAttachments
                     attachments={msg.attachments ?? []}
                     onImageClick={onOpenImage}
@@ -453,7 +470,7 @@ export const MessageItem = memo(function MessageItem({
             </div>
           )}
 
-          {!isEditing && hasText && (
+          {!isEditing && showTextBubble && (
             <LinkPreviewList
               content={msg.content}
               token={token}
@@ -485,7 +502,7 @@ export const MessageItem = memo(function MessageItem({
                       : "border-[#1e1f22] bg-[#251c38] text-[#c4b5fd] hover:border-[#5865f2]/60 hover:text-white"
                   } disabled:cursor-default disabled:opacity-80`}
                 >
-                  <span>{reaction.emoji}</span>
+                  <ReactionEmoji emoji={reaction.emoji} />
                   <span className="text-[11px] font-medium">
                     {reaction.count}
                   </span>
@@ -544,7 +561,10 @@ export const MessageItem = memo(function MessageItem({
           )}
 
           {emojiPickerAnchor && (
-            <EmojiPicker
+            <EmojiGifPicker
+              showGifTab={false}
+              mode="reaction"
+              serverId={activeServerId}
               anchorRect={emojiPickerAnchor.rect}
               anchorElement={emojiPickerAnchor.element}
               align={isSelf ? "right" : "left"}

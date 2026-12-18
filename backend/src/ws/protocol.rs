@@ -208,6 +208,9 @@ pub enum ServerWsEvent {
     SoundboardUpdated {
         server_id: Uuid,
     },
+    ServerEmojiUpdated {
+        server_id: Uuid,
+    },
     SoundPlayed {
         server_id: Uuid,
         channel_id: Uuid,

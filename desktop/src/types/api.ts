@@ -213,6 +213,21 @@ export interface ServerSound {
   created_at: string;
 }
 
+export interface ServerEmoji {
+  id: string;
+  server_id: string;
+  name: string;
+  image_url: string;
+  is_animated: boolean;
+  uploaded_by: string | null;
+  created_at: string;
+}
+
+export interface MyServerEmoji extends ServerEmoji {
+  server_name: string;
+  server_icon_url: string | null;
+}
+
 export interface Invite {
   code: string;
   server_id: string;
@@ -486,6 +501,10 @@ export type ServerWsEvent =
     }
   | {
       type: "soundboard_updated";
+      server_id: string;
+    }
+  | {
+      type: "server_emoji_updated";
       server_id: string;
     }
   | {
@@ -772,4 +791,19 @@ export interface DmMessageSearchItem extends DmMessage {
 export interface MessageSearchResponse<T> {
   total: number;
   items: T[];
+}
+
+export interface GifItem {
+  id: string;
+  title: string;
+  preview_url: string;
+  url: string;
+  width: number;
+  height: number;
+}
+
+export interface GifSearchResponse {
+  configured: boolean;
+  provider: string;
+  items: GifItem[];
 }

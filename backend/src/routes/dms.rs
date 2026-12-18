@@ -999,7 +999,7 @@ pub async fn toggle_dm_reaction(
     ensure_dm_not_blocked(&state.pool, me, peer_id).await?;
 
     let emoji = payload.emoji.trim().to_string();
-    if emoji.is_empty() || emoji.chars().count() > 16 {
+    if emoji.is_empty() || emoji.chars().count() > 128 {
         return Err(AppError::BadRequest(
             "Biểu tượng cảm xúc không hợp lệ.".to_string(),
         ));

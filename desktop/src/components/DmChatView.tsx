@@ -47,10 +47,19 @@ import { toFullPublicProfile, useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { Attachment, DmChannel, DmMessage } from "../types/api";
 import { Avatar } from "./Avatar";
+import { ReactionEmoji } from "./CustomEmoji";
 import { DmCallStage } from "./DmCallStage";
-import { EmojiPicker, QUICK_EMOJIS } from "./EmojiPicker";
+import {
+  EmojiAutocompletePopup,
+  findActiveEmojiColonMatch,
+  useEmojiAutocompleteOptions,
+  type EmojiAutocompleteOption,
+} from "./EmojiAutocompletePopup";
+import { EmojiGifPicker, QUICK_EMOJIS, type EmojiGifTab } from "./EmojiPicker";
+import { extractStandaloneGifUrl } from "../lib/gifFavorites";
 import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
 import { LinkPreviewList } from "./LinkPreviewList";
+import { StandaloneGifMessage } from "./StandaloneGifMessage";
 import { MessageAttachments, formatFileSize } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
 import {
@@ -201,6 +210,10 @@ const DmMessageItem = memo(function DmMessageItem({
 
   const hasText = msg.content.trim().length > 0;
   const hasAttachments = displayAttachments.length > 0;
+  const standaloneGifUrl = !hasAttachments
+    ? extractStandaloneGifUrl(msg.content)
+    : null;
+  const showTextBubble = hasText && !standaloneGifUrl;
   const timeText = formatTime(msg.created_at);
 
   const bubbleRadiusClass = isSelf
@@ -431,7 +444,7 @@ const DmMessageItem = memo(function DmMessageItem({
           ) : (
             <div
               className={`max-w-full ${
-                hasText
+                showTextBubble
                   ? `${bubbleRadiusClass} px-3.5 py-2 ${
                       isSelf
                         ? "zp-self-bubble text-white"
@@ -440,15 +453,23 @@ const DmMessageItem = memo(function DmMessageItem({
                   : ""
               }`}
             >
-              {hasText && (
-                <MessageContent
-                  content={msg.content}
-                  currentUsername={currentUsername}
-                  isSelf={isSelf}
+              {standaloneGifUrl ? (
+                <StandaloneGifMessage
+                  gifUrl={standaloneGifUrl}
+                  senderName={senderDisplayName}
+                  createdAt={msg.created_at}
                 />
+              ) : (
+                hasText && (
+                  <MessageContent
+                    content={msg.content}
+                    currentUsername={currentUsername}
+                    isSelf={isSelf}
+                  />
+                )
               )}
               {hasAttachments && (
-                <div className={hasText ? "mt-2" : ""}>
+                <div className={showTextBubble ? "mt-2" : ""}>
                   <MessageAttachments
                     attachments={displayAttachments}
                     onImageClick={onOpenImage}
@@ -458,7 +479,7 @@ const DmMessageItem = memo(function DmMessageItem({
             </div>
           )}
 
-          {!isEditing && hasText && (
+          {!isEditing && showTextBubble && (
             <LinkPreviewList
               content={msg.content}
               token={token}
@@ -497,7 +518,7 @@ const DmMessageItem = memo(function DmMessageItem({
                       : "border-[#1e1f22] bg-[#251c38] text-[#c4b5fd] hover:border-[#d946ef]/60 hover:text-white"
                   }`}
                 >
-                  <span>{reaction.emoji}</span>
+                  <ReactionEmoji emoji={reaction.emoji} />
                   <span className="text-[11px] font-medium">
                     {reaction.count}
                   </span>
@@ -529,7 +550,10 @@ const DmMessageItem = memo(function DmMessageItem({
           )}
 
           {emojiPickerAnchor && (
-            <EmojiPicker
+            <EmojiGifPicker
+              showGifTab={false}
+              mode="reaction"
+              serverId={null}
               anchorRect={emojiPickerAnchor.rect}
               anchorElement={emojiPickerAnchor.element}
               align={isSelf ? "right" : "left"}
@@ -675,11 +699,17 @@ export function DmChatView() {
   const [searchFocusSignal, setSearchFocusSignal] = useState(0);
   const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [cursorPos, setCursorPos] = useState(0);
+  const [emojiIndex, setEmojiIndex] = useState(0);
   const [replyTo, setReplyTo] = useState<DmMessage | null>(null);
   const [pendingFiles, setPendingFiles] = useState<PendingUploadItem[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
-  const [showComposerEmoji, setShowComposerEmoji] = useState(false);
+  const [composerPicker, setComposerPicker] = useState<{
+    tab: EmojiGifTab;
+    rect: DOMRect;
+    element: HTMLElement;
+  } | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<{
@@ -753,7 +783,7 @@ export function DmChatView() {
   useEffect(() => {
     setReplyTo(null);
     setComposerError(null);
-    setShowComposerEmoji(false);
+    setComposerPicker(null);
     setShowSearch(false);
     setJumpNotice(null);
   }, [activeDmChannelId]);
@@ -918,6 +948,34 @@ export function DmChatView() {
     });
   };
 
+  const handleSendGif = async (gifUrl: string) => {
+    if (!token || !activeChannel) return;
+    if (activeChannel.is_blocked_by_me || activeChannel.is_blocked_by_peer) {
+      return;
+    }
+    const trimmed = gifUrl.trim();
+    if (!trimmed) return;
+    setComposerError(null);
+    try {
+      await sendDmMessage(token, activeChannel.id, {
+        content: trimmed,
+        reply_to_id: replyTo?.id ?? null,
+      });
+      setReplyTo(null);
+    } catch (err) {
+      setComposerError(
+        formatVietnameseError(err, "Không thể gửi GIF."),
+      );
+    }
+  };
+
+  const toggleComposerPicker = (tab: EmojiGifTab, buttonEl: HTMLElement) => {
+    const rect = buttonEl.getBoundingClientRect();
+    setComposerPicker((prev) =>
+      prev && prev.tab === tab ? null : { tab, rect, element: buttonEl },
+    );
+  };
+
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!token || !activeChannel || uploadingFiles) return;
@@ -959,7 +1017,60 @@ export function DmChatView() {
     }
   };
 
+  const activeEmojiMatch = useMemo(
+    () => findActiveEmojiColonMatch(draft, cursorPos),
+    [draft, cursorPos],
+  );
+  const emojiOptions = useEmojiAutocompleteOptions(
+    activeEmojiMatch ? activeEmojiMatch.query : null,
+  );
+
+  useEffect(() => {
+    setEmojiIndex(0);
+  }, [activeEmojiMatch?.query]);
+
+  const insertAutocompleteEmoji = (option: EmojiAutocompleteOption) => {
+    if (!activeEmojiMatch) return;
+    const before = draft.slice(0, activeEmojiMatch.colonIndex);
+    const after = draft.slice(cursorPos);
+    const inserted = `${option.token} `;
+    const next = `${before}${inserted}${after}`;
+    const nextCursor = before.length + inserted.length;
+    setDraft(next);
+    setCursorPos(nextCursor);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (emojiOptions.length > 0 && activeEmojiMatch) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setEmojiIndex((prev) => (prev + 1) % emojiOptions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setEmojiIndex(
+          (prev) => (prev - 1 + emojiOptions.length) % emojiOptions.length,
+        );
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        const chosen = emojiOptions[emojiIndex] ?? emojiOptions[0];
+        if (chosen) insertAutocompleteEmoji(chosen);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setCursorPos(0);
+        return;
+      }
+    }
+
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void handleSubmit();
@@ -1486,11 +1597,23 @@ export function DmChatView() {
                 </div>
               )}
 
-              <form
-                noValidate
-                onSubmit={(e) => void handleSubmit(e)}
-                className="flex items-end gap-2 rounded-2xl border border-purple-500/25 bg-[#251c38] px-3 py-2 focus-within:border-[#d946ef]"
-              >
+              <div className="relative">
+                {emojiOptions.length > 0 && activeEmojiMatch && (
+                  <div className="absolute bottom-full left-0 right-0 z-30">
+                    <EmojiAutocompletePopup
+                      options={emojiOptions}
+                      activeIndex={emojiIndex}
+                      onSelect={insertAutocompleteEmoji}
+                      onHoverIndex={setEmojiIndex}
+                    />
+                  </div>
+                )}
+
+                <form
+                  noValidate
+                  onSubmit={(e) => void handleSubmit(e)}
+                  className="flex items-end gap-2 rounded-2xl border border-purple-500/25 bg-[#251c38] px-3 py-2 focus-within:border-[#d946ef]"
+                >
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1517,6 +1640,7 @@ export function DmChatView() {
                   value={draft}
                   onChange={(e) => {
                     setDraft(e.target.value);
+                    setCursorPos(e.target.selectionStart ?? e.target.value.length);
                     if (token && Date.now() - lastTypingAtRef.current > 2500) {
                       lastTypingAtRef.current = Date.now();
                       void sendDmTyping(token, activeChannel.id).catch(
@@ -1524,6 +1648,12 @@ export function DmChatView() {
                       );
                     }
                   }}
+                  onClick={(e) =>
+                    setCursorPos(e.currentTarget.selectionStart ?? draft.length)
+                  }
+                  onKeyUp={(e) =>
+                    setCursorPos(e.currentTarget.selectionStart ?? draft.length)
+                  }
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
                   placeholder={`Nhắn tin cho ${peerName}...`}
@@ -1533,19 +1663,43 @@ export function DmChatView() {
                 <div className="relative flex shrink-0 items-center gap-1">
                   <button
                     type="button"
+                    title="Gửi GIF"
+                    onClick={(e) => toggleComposerPicker("gif", e.currentTarget)}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-bold tracking-wide transition ${
+                      composerPicker?.tab === "gif"
+                        ? "bg-gradient-to-r from-[#b545f0] to-[#ec4899] text-white"
+                        : "text-[#c4b5fd] hover:bg-[#2e2246] hover:text-white"
+                    }`}
+                  >
+                    GIF
+                  </button>
+
+                  <button
+                    type="button"
                     title="Chèn biểu cảm"
-                    onClick={() => setShowComposerEmoji((prev) => !prev)}
-                    className="rounded-lg p-1.5 text-[#c4b5fd] transition hover:bg-[#2e2246] hover:text-white"
+                    onClick={(e) => toggleComposerPicker("emoji", e.currentTarget)}
+                    className={`rounded-lg p-1.5 transition ${
+                      composerPicker?.tab === "emoji"
+                        ? "bg-[#b545f0] text-white"
+                        : "text-[#c4b5fd] hover:bg-[#2e2246] hover:text-white"
+                    }`}
                   >
                     <Smile className="h-4 w-4" />
                   </button>
 
-                  {showComposerEmoji && (
-                    <EmojiPicker
+                  {composerPicker && (
+                    <EmojiGifPicker
+                      initialTab={composerPicker.tab}
+                      showGifTab
+                      mode="composer"
+                      serverId={null}
+                      anchorRect={composerPicker.rect}
+                      anchorElement={composerPicker.element}
                       align="right"
                       position="top"
                       onSelect={insertEmojiIntoDraft}
-                      onClose={() => setShowComposerEmoji(false)}
+                      onSelectGif={(url) => void handleSendGif(url)}
+                      onClose={() => setComposerPicker(null)}
                     />
                   )}
 
@@ -1566,6 +1720,7 @@ export function DmChatView() {
                   </button>
                 </div>
               </form>
+              </div>
             </div>
           )}
           </div>

@@ -9,6 +9,7 @@ import {
   Plus,
   Search,
   Shield,
+  Smile,
   Trash2,
   Users,
   X,
@@ -30,12 +31,14 @@ import type {
   ServerWithChannels,
 } from "../types/api";
 import { Avatar } from "./Avatar";
+import { ServerEmojisPanel } from "./ServerEmojisPanel";
 import { ZephordColorPicker } from "./ui/ZephordColorPicker";
 
 interface ServerSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   server: ServerWithChannels;
+  initialTab?: SettingsTab;
 }
 
 const DEFAULT_ROLE_COLOR = "#99AAB5";
@@ -53,7 +56,7 @@ const PRESET_COLORS = [
   "#e74c3c",
 ];
 
-type SettingsTab = "roles" | "bans";
+type SettingsTab = "roles" | "emojis" | "bans";
 type RoleSubTab = "permissions" | "members";
 
 const EMPTY_ROLES: Role[] = [];
@@ -87,6 +90,7 @@ export function ServerSettingsModal({
   isOpen,
   onClose,
   server,
+  initialTab,
 }: ServerSettingsModalProps) {
   const token = useAuthStore((s) => s.token);
   const currentUser = useAuthStore((s) => s.user);
@@ -106,6 +110,8 @@ export function ServerSettingsModal({
   const isOwner = currentUser?.id === server.owner_id;
   const canManageRoles =
     isOwner || hasPermission(server.my_permissions, PERM.MANAGE_ROLES);
+  const canManageEmojis =
+    isOwner || hasPermission(server.my_permissions, PERM.MANAGE_SERVER);
   const canManageBans =
     isOwner || hasPermission(server.my_permissions, PERM.BAN_MEMBERS);
 
@@ -150,18 +156,26 @@ export function ServerSettingsModal({
     setBansError(null);
     setRoleSaved(false);
     setPermSearch("");
-    if (canManageRoles) {
+    if (initialTab === "emojis" && canManageEmojis) {
+      setActiveTab("emojis");
+    } else if (initialTab === "bans" && canManageBans) {
+      setActiveTab("bans");
+    } else if (canManageRoles) {
       setActiveTab("roles");
       void loadServerRoles(token, server.id);
       void loadServerMembers(token, server.id);
     } else if (canManageBans) {
       setActiveTab("bans");
+    } else {
+      setActiveTab("emojis");
     }
   }, [
     isOpen,
     token,
     server.id,
+    initialTab,
     canManageRoles,
+    canManageEmojis,
     canManageBans,
     loadServerRoles,
     loadServerMembers,
@@ -645,6 +659,18 @@ export function ServerSettingsModal({
                 Vai trò
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setActiveTab("emojis")}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
+                activeTab === "emojis"
+                  ? "btn-accent-gradient text-white"
+                  : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
+              }`}
+            >
+              <Smile className="h-4 w-4" />
+              Biểu cảm (Emoji)
+            </button>
             {canManageBans && (
               <button
                 type="button"
@@ -666,7 +692,11 @@ export function ServerSettingsModal({
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center justify-between border-b border-[#1e1f22] px-6 py-4">
             <h2 className="text-lg font-bold text-white">
-              {activeTab === "roles" ? "Quản lý Vai trò" : "Danh sách bị cấm"}
+              {activeTab === "roles"
+                ? "Quản lý Vai trò"
+                : activeTab === "emojis"
+                  ? "Biểu cảm (Emoji)"
+                  : "Danh sách bị cấm"}
             </h2>
             <button
               type="button"
@@ -1206,6 +1236,8 @@ export function ServerSettingsModal({
                 )}
               </div>
             </div>
+          ) : activeTab === "emojis" ? (
+            <ServerEmojisPanel serverId={server.id} canManage={canManageEmojis} />
           ) : (
             <div className="flex-1 overflow-y-auto p-6">
               {bansError && (

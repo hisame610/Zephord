@@ -29,6 +29,7 @@ import type {
   VoicePresenceState,
 } from "../types/api";
 import { useDmCallStore } from "./useDmCallStore";
+import { useEmojiStore } from "./emojiStore";
 import { useNotificationStore } from "./notificationStore";
 import { useSettingsStore } from "./settingsStore";
 import { useSocialStore } from "./useSocialStore";
@@ -1004,6 +1005,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
     void get().loadServerMembers(token, serverId);
     void get().loadServerRoles(token, serverId);
+    if (!useEmojiStore.getState().loadedServerIds[serverId]) {
+      void useEmojiStore.getState().fetchServerEmojis(serverId, token);
+    }
     if (defaultChannelId) {
       await get().selectChannel(token, defaultChannelId);
     }
@@ -2793,6 +2797,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
             activeServerId === event.server_id)
         ) {
           void get().loadServerSounds(currentToken, event.server_id);
+        }
+        break;
+      }
+
+      case "server_emoji_updated": {
+        const { currentToken } = get();
+        if (currentToken) {
+          void useEmojiStore
+            .getState()
+            .fetchServerEmojis(event.server_id, currentToken);
+          void useEmojiStore.getState().fetchMyEmojis(currentToken);
         }
         break;
       }

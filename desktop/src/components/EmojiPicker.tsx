@@ -7,8 +7,19 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { Search, X } from "lucide-react";
+import { Plus, Search, X } from "lucide-react";
+import { hasPermission, PERM } from "../lib/permissions";
+import { useAuthStore } from "../stores/authStore";
+import { useChatStore } from "../stores/chatStore";
+import {
+  EMPTY_SERVER_EMOJIS,
+  formatCustomEmojiToken,
+  parseCustomEmojiToken,
+  useEmojiStore,
+} from "../stores/emojiStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
+import type { ServerEmoji } from "../types/api";
+import { GifPickerTab } from "./GifPickerTab";
 
 interface EmojiEntry {
   emoji: string;
@@ -378,23 +389,38 @@ function saveRecentEmoji(emoji: string): void {
   }
 }
 
-interface EmojiPickerProps {
+export type EmojiGifTab = "emoji" | "gif";
+
+export interface EmojiGifPickerProps {
   onSelect: (emoji: string) => void;
+  onSelectGif?: (gifUrl: string) => void;
   onClose: () => void;
+  initialTab?: EmojiGifTab;
+  showGifTab?: boolean;
+  mode?: "composer" | "reaction";
+  serverId?: string | null;
   align?: "left" | "right";
   position?: "top" | "bottom";
   anchorRect?: DOMRect | null;
   anchorElement?: HTMLElement | null;
 }
 
-export function EmojiPicker({
+export function EmojiGifPicker({
   onSelect,
+  onSelectGif,
   onClose,
+  initialTab = "emoji",
+  showGifTab = true,
+  mode = "composer",
+  serverId: serverIdProp,
   align = "right",
   position = "top",
   anchorRect = null,
   anchorElement = null,
-}: EmojiPickerProps) {
+}: EmojiGifPickerProps) {
+  const [mainTab, setMainTab] = useState<EmojiGifTab>(
+    showGifTab ? initialTab : "emoji",
+  );
   const [activeTab, setActiveTab] = useState<string>("faces");
   const [searchQuery, setSearchQuery] = useState("");
   const [recentList, setRecentList] = useState<string[]>(readRecentEmojis);
@@ -405,14 +431,18 @@ export function EmojiPicker({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    setMainTab(showGifTab ? initialTab : "emoji");
+  }, [initialTab, showGifTab]);
+
   const isPortal = Boolean(anchorRect);
 
   const updatePortalPosition = useCallback(() => {
     if (!anchorRect) return;
     const margin = 8;
     const gap = 8;
-    const pickerWidth = 332;
-    const measuredHeight = containerRef.current?.offsetHeight || 360;
+    const pickerWidth = 352;
+    const measuredHeight = containerRef.current?.offsetHeight || 400;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
@@ -439,7 +469,7 @@ export function EmojiPicker({
   useLayoutEffect(() => {
     if (!isPortal) return;
     updatePortalPosition();
-  }, [isPortal, updatePortalPosition, activeTab, searchQuery]);
+  }, [isPortal, updatePortalPosition, mainTab, activeTab, searchQuery]);
 
   useEffect(() => {
     const handlePointerDown = (e: PointerEvent) => {
@@ -479,6 +509,93 @@ export function EmojiPicker({
     };
   }, [anchorElement, isPortal, onClose]);
 
+  const emojisById = useEmojiStore((s) => s.emojisById);
+  const emojisByServer = useEmojiStore((s) => s.emojisByServer);
+  const emojiIdsByServer = useEmojiStore((s) => s.emojiIdsByServer);
+  const serverMetaById = useEmojiStore((s) => s.serverMetaById);
+
+  const activeServerId = useChatStore((s) => s.activeServerId);
+  const servers = useChatStore((s) => s.servers);
+  const currentUserId = useAuthStore((s) => s.user?.id);
+
+  const resolvedServerId = serverIdProp !== undefined ? serverIdProp : activeServerId;
+  const currentServer = useMemo(
+    () => servers.find((s) => s.id === resolvedServerId) ?? null,
+    [servers, resolvedServerId],
+  );
+  const canManageServerEmojis = useMemo(() => {
+    if (!currentServer || !currentUserId) return false;
+    return (
+      currentServer.owner_id === currentUserId ||
+      hasPermission(currentServer.my_permissions, PERM.MANAGE_SERVER)
+    );
+  }, [currentServer, currentUserId]);
+
+  const currentServerEmojis = useMemo(() => {
+    if (!resolvedServerId) return EMPTY_SERVER_EMOJIS;
+    return emojisByServer[resolvedServerId] ?? EMPTY_SERVER_EMOJIS;
+  }, [emojisByServer, resolvedServerId]);
+
+  const serverSections = useMemo(() => {
+    const sections: Array<{
+      serverId: string;
+      serverName: string;
+      emojis: ServerEmoji[];
+    }> = [];
+    for (const [serverId, ids] of Object.entries(emojiIdsByServer)) {
+      const emojis = ids
+        .map((id) => emojisById[id])
+        .filter((e): e is ServerEmoji => Boolean(e));
+      if (emojis.length === 0) continue;
+      sections.push({
+        serverId,
+        serverName: serverMetaById[serverId]?.name ?? "Máy chủ",
+        emojis,
+      });
+    }
+    return sections;
+  }, [emojiIdsByServer, emojisById, serverMetaById]);
+
+  const matchingCustomEmojis = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const results: Array<{ emoji: ServerEmoji; serverName: string }> = [];
+    const seenIds = new Set<string>();
+
+    // Prioritize current server emojis first
+    if (resolvedServerId && currentServerEmojis.length > 0) {
+      const serverName =
+        currentServer?.name ?? serverMetaById[resolvedServerId]?.name ?? "Máy chủ này";
+      for (const emoji of currentServerEmojis) {
+        if (emoji.name.toLowerCase().includes(q)) {
+          results.push({ emoji, serverName });
+          seenIds.add(emoji.id);
+        }
+      }
+    }
+
+    for (const section of serverSections) {
+      for (const emoji of section.emojis) {
+        if (seenIds.has(emoji.id)) continue;
+        if (
+          emoji.name.toLowerCase().includes(q) ||
+          section.serverName.toLowerCase().includes(q)
+        ) {
+          results.push({ emoji, serverName: section.serverName });
+          seenIds.add(emoji.id);
+        }
+      }
+    }
+    return results;
+  }, [
+    searchQuery,
+    resolvedServerId,
+    currentServerEmojis,
+    currentServer?.name,
+    serverMetaById,
+    serverSections,
+  ]);
+
   const filteredEmojis = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (q) {
@@ -487,17 +604,46 @@ export function EmojiPicker({
       ).map((item) => item.emoji);
     }
     if (activeTab === "recent") {
-      return recentList;
+      return recentList.filter((item) => {
+        const parsed = parseCustomEmojiToken(item);
+        return parsed ? Boolean(emojisById[parsed.id]) : true;
+      });
+    }
+    if (activeTab === "custom") {
+      return [];
     }
     const category = EMOJI_CATEGORIES.find((c) => c.id === activeTab);
     return (category ?? EMOJI_CATEGORIES[0]).items.map((item) => item.emoji);
-  }, [searchQuery, activeTab, recentList]);
+  }, [searchQuery, activeTab, recentList, emojisById]);
 
   const handlePick = (emoji: string) => {
     saveRecentEmoji(emoji);
     setRecentList((prev) => [emoji, ...prev.filter((e) => e !== emoji)].slice(0, 24));
+    if (mode === "reaction") {
+      const parsed = parseCustomEmojiToken(emoji);
+      if (parsed) {
+        onSelect(`custom:${parsed.id}`);
+        onClose();
+        return;
+      }
+    }
     onSelect(emoji);
     onClose();
+  };
+
+  const handlePickCustomEmoji = (emoji: ServerEmoji) => {
+    const tokenValue = formatCustomEmojiToken(emoji);
+    saveRecentEmoji(tokenValue);
+    setRecentList((prev) =>
+      [tokenValue, ...prev.filter((e) => e !== tokenValue)].slice(0, 24),
+    );
+    onSelect(mode === "reaction" ? `custom:${emoji.id}` : tokenValue);
+    onClose();
+  };
+
+  const handleOpenAddServerEmoji = () => {
+    onClose();
+    window.dispatchEvent(new CustomEvent("zephord:open-server-emoji-settings"));
   };
 
   const isGamingActive = useGamingModeStore((s) => s.isActive);
@@ -510,6 +656,10 @@ export function EmojiPicker({
 
   const posClass = position === "top" ? "bottom-full mb-2" : "top-full mt-2";
   const alignClass = align === "right" ? "right-0" : "left-0";
+
+  const showCurrentServerHeader =
+    Boolean(resolvedServerId) &&
+    (currentServerEmojis.length > 0 || canManageServerEmojis);
 
   const pickerNode = (
     <div
@@ -526,88 +676,306 @@ export function EmojiPicker({
       }
       className={`${
         isPortal ? "z-[9999]" : `absolute ${posClass} ${alignClass} z-40`
-      } w-[332px] overflow-hidden rounded-xl border border-purple-500/30 bg-[#161122] shadow-[0_14px_38px_rgba(0,0,0,0.72)]`}
+      } w-[352px] overflow-hidden rounded-xl border border-purple-500/30 bg-[#161122] shadow-[0_14px_38px_rgba(0,0,0,0.72)]`}
     >
-      {/* Search Bar */}
-      <div className="border-b border-[#1e1f22] p-2.5">
-        <div className="flex items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#0f0b16] px-2.5 py-1.5 focus-within:border-[#5865f2]">
-          <Search className="h-3.5 w-3.5 shrink-0 text-[#949ba4]" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Tìm biểu cảm..."
-            className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder-[#6d6f78] outline-none"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery("");
-                searchInputRef.current?.focus();
-              }}
-              className="text-[#949ba4] hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Category Tabs */}
-      {!searchQuery.trim() && (
-        <div className="flex items-center gap-0.5 overflow-x-auto border-b border-[#1e1f22] bg-[#120d1d] px-2 py-1.5">
-          {[
-            { id: "recent", label: "Gần đây", icon: "🕒" },
-            ...EMOJI_CATEGORIES.map((c) => ({
-              id: c.id,
-              label: c.label,
-              icon: c.icon,
-            })),
-          ].map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                title={tab.label}
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
-                  active
-                    ? "bg-[#5865f2] text-white"
-                    : "text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
-                }`}
-              >
-                <span>{tab.icon}</span>
-                {active && <span>{tab.label}</span>}
-              </button>
-            );
-          })}
+      {/* Top 2-Tab Switcher (Emoji / GIF) */}
+      {showGifTab && (
+        <div className="flex items-center gap-1 border-b border-[#1e1f22] bg-[#120d1d] px-2.5 pt-2 pb-1.5">
+          <button
+            type="button"
+            onClick={() => setMainTab("emoji")}
+            className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              mainTab === "emoji"
+                ? "bg-gradient-to-r from-[#b545f0] to-[#ec4899] text-white shadow-sm"
+                : "text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
+            }`}
+          >
+            Emoji
+          </button>
+          <button
+            type="button"
+            onClick={() => setMainTab("gif")}
+            className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              mainTab === "gif"
+                ? "bg-gradient-to-r from-[#b545f0] to-[#ec4899] text-white shadow-sm"
+                : "text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
+            }`}
+          >
+            GIF
+          </button>
         </div>
       )}
 
-      {/* Emoji Grid */}
-      <div className="max-h-60 overflow-y-auto p-2.5">
-        {filteredEmojis.length === 0 ? (
-          <div className="py-8 text-center text-xs text-[#949ba4]">
-            Không tìm thấy biểu cảm phù hợp.
+      {mainTab === "gif" && showGifTab ? (
+        <GifPickerTab
+          onSelectGif={(url) => {
+            onSelectGif?.(url);
+          }}
+          onClose={onClose}
+        />
+      ) : (
+        <>
+          {/* Search Bar */}
+          <div className="border-b border-[#1e1f22] p-2.5">
+            <div className="flex items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#0f0b16] px-2.5 py-1.5 focus-within:border-[#b545f0]">
+              <Search className="h-3.5 w-3.5 shrink-0 text-[#949ba4]" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Tìm biểu cảm..."
+                className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder-[#6d6f78] outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    searchInputRef.current?.focus();
+                  }}
+                  className="text-[#949ba4] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-        ) : (
-          <div className="grid grid-cols-8 gap-1">
-            {filteredEmojis.map((emoji, idx) => (
-              <button
-                key={`${emoji}-${idx}`}
-                type="button"
-                onClick={() => handlePick(emoji)}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-lg transition hover:bg-[#2e2246]"
-              >
-                {emoji}
-              </button>
-            ))}
+
+          {/* Category Tabs */}
+          {!searchQuery.trim() && (
+            <div className="flex items-center gap-0.5 overflow-x-auto border-b border-[#1e1f22] bg-[#120d1d] px-2 py-1.5">
+              {[
+                { id: "recent", label: "Gần đây", icon: "🕒" },
+                { id: "custom", label: "Máy chủ", icon: "✨" },
+                ...EMOJI_CATEGORIES.map((c) => ({
+                  id: c.id,
+                  label: c.label,
+                  icon: c.icon,
+                })),
+              ].map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    title={tab.label}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                      active
+                        ? "bg-[#b545f0] text-white"
+                        : "text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
+                    }`}
+                  >
+                    <span>{tab.icon}</span>
+                    {active && <span>{tab.label}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Emoji Grid */}
+          <div className="max-h-64 overflow-y-auto p-2.5">
+            {searchQuery.trim() ? (
+              matchingCustomEmojis.length === 0 && filteredEmojis.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[#949ba4]">
+                  Không tìm thấy biểu cảm phù hợp.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {matchingCustomEmojis.length > 0 && (
+                    <div>
+                      <p className="mb-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-[#e879f9]">
+                        Emoji máy chủ
+                      </p>
+                      <div className="grid grid-cols-8 gap-1">
+                        {matchingCustomEmojis.map(({ emoji, serverName }) => (
+                          <button
+                            key={emoji.id}
+                            type="button"
+                            title={`:${emoji.name}: (${serverName})`}
+                            onClick={() => handlePickCustomEmoji(emoji)}
+                            className="flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-[#2e2246]"
+                          >
+                            <img
+                              src={emoji.image_url}
+                              alt={`:${emoji.name}:`}
+                              className="h-6 w-6 object-contain"
+                              draggable={false}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {filteredEmojis.length > 0 && (
+                    <div>
+                      {matchingCustomEmojis.length > 0 && (
+                        <p className="mb-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-[#949ba4]">
+                          Emoji mặc định
+                        </p>
+                      )}
+                      <div className="grid grid-cols-8 gap-1">
+                        {filteredEmojis.map((emoji, idx) => (
+                          <button
+                            key={`${emoji}-${idx}`}
+                            type="button"
+                            onClick={() => handlePick(emoji)}
+                            className="flex h-8 w-8 items-center justify-center rounded-md text-lg transition hover:bg-[#2e2246]"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            ) : activeTab === "custom" ? (
+              serverSections.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[#949ba4]">
+                  Chưa có emoji tùy chỉnh nào trong các máy chủ bạn tham gia.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {serverSections.map((section) => (
+                    <div key={section.serverId}>
+                      <div className="mb-1.5 flex items-center justify-between px-1">
+                        <p className="truncate text-[10px] font-bold uppercase tracking-wider text-[#c4b5fd]">
+                          {section.serverName}
+                        </p>
+                        {section.serverId === resolvedServerId &&
+                          canManageServerEmojis && (
+                            <button
+                              type="button"
+                              onClick={handleOpenAddServerEmoji}
+                              className="inline-flex items-center gap-0.5 rounded bg-[#251c38] px-1.5 py-0.5 text-[10px] font-semibold text-[#f0abfc] transition hover:bg-[#3a285c] hover:text-white"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Thêm
+                            </button>
+                          )}
+                      </div>
+                      <div className="grid grid-cols-8 gap-1">
+                        {section.emojis.map((emoji) => (
+                          <button
+                            key={emoji.id}
+                            type="button"
+                            title={`:${emoji.name}:`}
+                            onClick={() => handlePickCustomEmoji(emoji)}
+                            className="flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-[#2e2246]"
+                          >
+                            <img
+                              src={emoji.image_url}
+                              alt={`:${emoji.name}:`}
+                              className="h-6 w-6 object-contain"
+                              draggable={false}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : (
+              <div className="space-y-3">
+                {/* Khu vực Emoji máy chủ này đặt ngay đầu tiên */}
+                {showCurrentServerHeader && (
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between px-1">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-[#e879f9]">
+                        Emoji máy chủ này
+                      </p>
+                      {canManageServerEmojis && (
+                        <button
+                          type="button"
+                          onClick={handleOpenAddServerEmoji}
+                          className="inline-flex items-center gap-0.5 rounded bg-[#251c38] px-1.5 py-0.5 text-[10px] font-semibold text-[#f0abfc] transition hover:bg-[#3a285c] hover:text-white"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Thêm
+                        </button>
+                      )}
+                    </div>
+                    {currentServerEmojis.length > 0 ? (
+                      <div className="grid grid-cols-8 gap-1">
+                        {currentServerEmojis.map((emoji) => (
+                          <button
+                            key={emoji.id}
+                            type="button"
+                            title={`:${emoji.name}:`}
+                            onClick={() => handlePickCustomEmoji(emoji)}
+                            className="flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-[#2e2246]"
+                          >
+                            <img
+                              src={emoji.image_url}
+                              alt={`:${emoji.name}:`}
+                              className="h-6 w-6 object-contain"
+                              draggable={false}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="px-1 text-[11px] text-[#949ba4]">
+                        Máy chủ chưa có emoji riêng. Bấm + Thêm để tải lên.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {filteredEmojis.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-[#949ba4]">
+                    Không tìm thấy biểu cảm phù hợp.
+                  </div>
+                ) : (
+                  <div>
+                    {showCurrentServerHeader && (
+                      <p className="mb-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-[#949ba4]">
+                        {activeTab === "recent"
+                          ? "Gần đây"
+                          : (EMOJI_CATEGORIES.find((c) => c.id === activeTab)
+                              ?.label ?? "Emoji chuẩn")}
+                      </p>
+                    )}
+                    <div className="grid grid-cols-8 gap-1">
+                      {filteredEmojis.map((emoji, idx) => {
+                        const parsed = parseCustomEmojiToken(emoji);
+                        const customEmoji = parsed
+                          ? emojisById[parsed.id]
+                          : undefined;
+                        return (
+                          <button
+                            key={`${emoji}-${idx}`}
+                            type="button"
+                            title={customEmoji ? `:${customEmoji.name}:` : undefined}
+                            onClick={() => handlePick(emoji)}
+                            className="flex h-8 w-8 items-center justify-center rounded-md text-lg transition hover:bg-[#2e2246]"
+                          >
+                            {customEmoji ? (
+                              <img
+                                src={customEmoji.image_url}
+                                alt={`:${customEmoji.name}:`}
+                                className="h-6 w-6 object-contain"
+                                draggable={false}
+                              />
+                            ) : (
+                              emoji
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </>
+      )}
     </div>
   );
 
@@ -617,3 +985,5 @@ export function EmojiPicker({
 
   return pickerNode;
 }
+
+export const EmojiPicker = EmojiGifPicker;

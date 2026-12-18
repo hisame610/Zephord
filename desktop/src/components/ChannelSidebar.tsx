@@ -666,13 +666,7 @@ export function ChannelSidebar({
     activeServer &&
       (isOwner || hasPermission(basePerms, PERM.MANAGE_CHANNELS)),
   );
-  const canOpenServerSettings = Boolean(
-    activeServer &&
-      (isOwner ||
-        hasPermission(basePerms, PERM.MANAGE_ROLES) ||
-        hasPermission(basePerms, PERM.MANAGE_SERVER) ||
-        hasPermission(basePerms, PERM.BAN_MEMBERS)),
-  );
+  const canOpenServerSettings = Boolean(activeServer);
   const canManageChannelPerms = Boolean(
     activeServer &&
       (canManageChannels || hasPermission(basePerms, PERM.MANAGE_ROLES)),

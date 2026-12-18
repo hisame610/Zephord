@@ -1,6 +1,7 @@
 pub mod attachment;
 pub mod channel;
 pub mod dm;
+pub mod emoji;
 pub mod invite;
 pub mod message;
 pub mod notification;
