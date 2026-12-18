@@ -5,10 +5,12 @@ pub mod friends;
 pub mod health;
 pub mod inbox;
 pub mod invites;
+pub mod link_preview;
 pub mod moderation;
 pub mod permissions;
 pub mod qr_auth;
 pub mod roles;
+pub mod search;
 pub mod servers;
 pub mod sounds;
 pub mod uploads;
@@ -89,6 +91,10 @@ pub fn router() -> Router<AppState> {
             get(dms::get_dm_messages).post(dms::send_dm_message),
         )
         .route(
+            "/api/v1/dms/{dm_channel_id}/messages/search",
+            get(dms::search_dm_messages),
+        )
+        .route(
             "/api/v1/dms/{dm_channel_id}/messages/{message_id}",
             patch(dms::edit_dm_message).delete(dms::delete_dm_message),
         )
@@ -123,6 +129,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/servers",
             post(servers::create_server).get(servers::list_servers),
         )
+        .route(
+            "/api/v1/servers/{server_id}/messages/search",
+            get(search::search_server_messages),
+        )
+        .route("/api/v1/link-preview", get(link_preview::get_link_preview))
         .route("/api/v1/servers/{id}/members", get(servers::list_members))
         .route(
             "/api/v1/servers/{id}/channels",

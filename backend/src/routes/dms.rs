@@ -26,6 +26,10 @@ use crate::{
     routes::{
         friends::{check_block_relationship, ordered_pair, to_public_profile},
         permissions::{group_reactions_for_user, ReactionRow},
+        search::{
+            escape_ilike_pattern, normalize_search_query, parse_has_filter,
+            MessageSearchResponse, SearchAuthorSummary, SearchHasFilter,
+        },
     },
     state::{ActiveDmCall, AppState},
     ws::protocol::ServerWsEvent,
@@ -1399,4 +1403,168 @@ pub async fn create_dm_call_token(
         url: state.config.livekit_url.clone(),
         room: room_name,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DmMessageSearchQuery {
+    pub q: Option<String>,
+    pub author_id: Option<Uuid>,
+    pub has: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DmMessageSearchItem {
+    #[serde(flatten)]
+    pub message: DmMessageResponse,
+    pub author: Option<SearchAuthorSummary>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct DmAuthorRow {
+    id: Uuid,
+    username: String,
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+}
+
+pub async fn search_dm_messages(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(dm_channel_id): Path<Uuid>,
+    Query(query): Query<DmMessageSearchQuery>,
+) -> AppResult<Json<MessageSearchResponse<DmMessageSearchItem>>> {
+    let q_text = normalize_search_query(query.q.as_deref());
+    let has_filter = parse_has_filter(query.has.as_deref())?;
+
+    if q_text.is_none() && query.author_id.is_none() && has_filter.is_none() {
+        return Err(AppError::BadRequest(
+            "Vui lòng nhập từ khóa hoặc chọn ít nhất một bộ lọc tìm kiếm.".to_string(),
+        ));
+    }
+
+    let (_channel, _peer_id) =
+        load_dm_channel_for_member(&state.pool, dm_channel_id, auth_user.user_id).await?;
+
+    let limit = query.limit.unwrap_or(25).clamp(1, 50);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let q_pattern = q_text.as_deref().map(escape_ilike_pattern);
+    let has_str = has_filter.map(SearchHasFilter::as_str);
+
+    const WHERE_SQL: &str = r#"
+        WHERE m.dm_channel_id = $1
+          AND ($2::text IS NULL OR m.content ILIKE $2 ESCAPE '\')
+          AND ($3::uuid IS NULL OR m.sender_id = $3)
+          AND (
+              $4::text IS NULL
+              OR ($4 = 'link' AND m.content ~* 'https?://')
+              OR ($4 = 'file' AND (
+                  m.attachment_url IS NOT NULL
+                  OR EXISTS (
+                      SELECT 1 FROM attachments a
+                      WHERE a.dm_message_id = m.id
+                        AND a.url IS NOT NULL
+                  )
+              ))
+              OR ($4 = 'image' AND (
+                  m.attachment_type LIKE 'image/%'
+                  OR m.attachment_url ~* '\.(png|jpe?g|webp|gif)(\?.*)?$'
+                  OR EXISTS (
+                      SELECT 1 FROM attachments a
+                      WHERE a.dm_message_id = m.id
+                        AND (
+                            a.content_type LIKE 'image/%'
+                            OR a.url ~* '\.(png|jpe?g|webp|gif)(\?.*)?$'
+                            OR a.filename ~* '\.(png|jpe?g|webp|gif)$'
+                        )
+                  )
+              ))
+          )
+    "#;
+
+    let count_sql = format!("SELECT COUNT(*) FROM dm_messages m {WHERE_SQL}");
+    let total = sqlx::query_scalar::<_, i64>(&count_sql)
+        .bind(dm_channel_id)
+        .bind(q_pattern.as_deref())
+        .bind(query.author_id)
+        .bind(has_str)
+        .fetch_one(&state.pool)
+        .await?;
+
+    if total == 0 {
+        return Ok(Json(MessageSearchResponse {
+            total: 0,
+            items: Vec::new(),
+        }));
+    }
+
+    let items_sql = format!(
+        r#"
+        {DM_MESSAGE_SELECT_SQL}
+        {WHERE_SQL}
+        ORDER BY m.created_at DESC
+        LIMIT $5
+        OFFSET $6
+        "#
+    );
+
+    let rows = sqlx::query_as::<_, DmMessageRow>(&items_sql)
+        .bind(dm_channel_id)
+        .bind(q_pattern.as_deref())
+        .bind(query.author_id)
+        .bind(has_str)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.pool)
+        .await?;
+
+    let mut sender_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if !sender_ids.contains(&row.sender_id) {
+            sender_ids.push(row.sender_id);
+        }
+    }
+
+    let (messages, author_rows) = tokio::try_join!(
+        hydrate_dm_messages(&state.pool, rows, Some(auth_user.user_id)),
+        async {
+            sqlx::query_as::<_, DmAuthorRow>(
+                r#"
+                SELECT id, username, display_name, avatar_url
+                FROM users
+                WHERE id = ANY($1)
+                "#,
+            )
+            .bind(&sender_ids)
+            .fetch_all(&state.pool)
+            .await
+            .map_err(AppError::from)
+        },
+    )?;
+
+    let authors_by_id: HashMap<Uuid, SearchAuthorSummary> = author_rows
+        .into_iter()
+        .map(|u| {
+            (
+                u.id,
+                SearchAuthorSummary {
+                    id: u.id,
+                    username: u.username,
+                    display_name: u.display_name,
+                    avatar_url: u.avatar_url,
+                },
+            )
+        })
+        .collect();
+
+    let items = messages
+        .into_iter()
+        .map(|message| {
+            let author = authors_by_id.get(&message.sender_id).cloned();
+            DmMessageSearchItem { message, author }
+        })
+        .collect();
+
+    Ok(Json(MessageSearchResponse { total, items }))
 }

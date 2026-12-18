@@ -13,6 +13,7 @@ import {
   Phone,
   Plus,
   Reply,
+  Search,
   Send,
   ShieldOff,
   Smile,
@@ -48,8 +49,14 @@ import type { Attachment, DmChannel, DmMessage } from "../types/api";
 import { Avatar } from "./Avatar";
 import { DmCallStage } from "./DmCallStage";
 import { EmojiPicker, QUICK_EMOJIS } from "./EmojiPicker";
+import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
+import { LinkPreviewList } from "./LinkPreviewList";
 import { MessageAttachments, formatFileSize } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
+import {
+  MessageSearchPanel,
+  type DmSearchParticipant,
+} from "./MessageSearchPanel";
 import { UserProfileCard } from "./UserProfileCard";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 
@@ -87,6 +94,7 @@ interface DmMessageItemProps {
   onReply: (msg: DmMessage) => void;
   onJumpToMessage: (messageId: string) => void;
   onOpenProfile: (userId: string, rect: DOMRect) => void;
+  onOpenImage?: (attachment: Attachment) => void;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
 }
 
@@ -105,6 +113,7 @@ const DmMessageItem = memo(function DmMessageItem({
   onReply,
   onJumpToMessage,
   onOpenProfile,
+  onOpenImage,
   registerRef,
 }: DmMessageItemProps) {
   const editDmMessage = useSocialStore((s) => s.editDmMessage);
@@ -218,7 +227,7 @@ const DmMessageItem = memo(function DmMessageItem({
         emojiPickerAnchor ? "z-30" : ""
       } ${isGroupedWithPrev ? "pt-0.5" : "pt-2.5"} ${
         isGroupedWithNext ? "pb-0.5" : "pb-1"
-      } ${isHighlighted ? "rounded-xl bg-[#5865f2]/20" : ""}`}
+      } ${isHighlighted ? "rounded-xl bg-[#d946ef]/15 ring-1 ring-[#e879f9]/70 transition-all duration-300" : ""}`}
     >
       <div
         className={`flex items-start gap-2.5 ${
@@ -440,10 +449,25 @@ const DmMessageItem = memo(function DmMessageItem({
               )}
               {hasAttachments && (
                 <div className={hasText ? "mt-2" : ""}>
-                  <MessageAttachments attachments={displayAttachments} />
+                  <MessageAttachments
+                    attachments={displayAttachments}
+                    onImageClick={onOpenImage}
+                  />
                 </div>
               )}
             </div>
+          )}
+
+          {!isEditing && hasText && (
+            <LinkPreviewList
+              content={msg.content}
+              token={token}
+              excludeUrls={[
+                msg.attachment_url,
+                ...(msg.attachments?.map((a) => a.url) ?? []),
+              ]}
+              isSelf={isSelf}
+            />
           )}
 
           {msg.reactions && msg.reactions.length > 0 && (
@@ -647,6 +671,9 @@ export function DmChatView() {
     : null;
 
   const [showProfilePane, setShowProfilePane] = useState(true);
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchFocusSignal, setSearchFocusSignal] = useState(0);
+  const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState<DmMessage | null>(null);
   const [pendingFiles, setPendingFiles] = useState<PendingUploadItem[]>([]);
@@ -662,6 +689,56 @@ export function DmChatView() {
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [socialBusy, setSocialBusy] = useState(false);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  const dmImages = useMemo<Array<LightboxImage & { id: string }>>(() => {
+    const result: Array<LightboxImage & { id: string }> = [];
+    const selfName =
+      currentUser?.display_name || currentUser?.username || "Bạn";
+    const otherName =
+      activeChannel?.peer.display_name ||
+      activeChannel?.peer.username ||
+      "Người dùng";
+    for (const msg of messages) {
+      const senderName =
+        msg.sender_id === currentUser?.id ? selfName : otherName;
+      if (msg.attachments && msg.attachments.length > 0) {
+        for (const att of msg.attachments) {
+          if (att.content_type.toLowerCase().startsWith("image/")) {
+            result.push({
+              id: att.id,
+              url: att.url,
+              name: att.filename,
+              senderName,
+              createdAt: att.created_at || msg.created_at,
+            });
+          }
+        }
+      } else if (
+        msg.attachment_url &&
+        msg.attachment_type?.toLowerCase().startsWith("image/")
+      ) {
+        result.push({
+          id: `${msg.id}-legacy`,
+          url: msg.attachment_url,
+          name: msg.attachment_name || "tệp_đính_kèm",
+          senderName,
+          createdAt: msg.created_at,
+        });
+      }
+    }
+    return result;
+  }, [messages, currentUser, activeChannel]);
+
+  const handleOpenImage = useCallback(
+    (att: Attachment) => {
+      const idx = dmImages.findIndex(
+        (img) => img.id === att.id || img.url === att.url,
+      );
+      setLightboxIndex(idx >= 0 ? idx : 0);
+    },
+    [dmImages],
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -677,6 +754,8 @@ export function DmChatView() {
     setReplyTo(null);
     setComposerError(null);
     setShowComposerEmoji(false);
+    setShowSearch(false);
+    setJumpNotice(null);
   }, [activeDmChannelId]);
 
   useEffect(() => {
@@ -716,8 +795,88 @@ export function DmChatView() {
     setHighlightedMsgId(messageId);
     window.setTimeout(() => {
       setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
-    }, 1800);
+    }, 2000);
   }, []);
+
+  const openSearch = useCallback(() => {
+    setShowSearch(true);
+    setSearchFocusSignal((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!activeChannel || suspendBackgroundUi) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "f"
+      ) {
+        e.preventDefault();
+        openSearch();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeChannel, suspendBackgroundUi, openSearch]);
+
+  const handleJumpFromSearch = useCallback(
+    async (messageId: string) => {
+      if (!token || !activeChannel) return;
+      setJumpNotice(null);
+      const dmId = activeChannel.id;
+
+      let found = (
+        useSocialStore.getState().dmMessagesByChannel[dmId] ?? []
+      ).some((m) => m.id === messageId);
+
+      let attempts = 0;
+      while (!found && attempts < 6) {
+        const state = useSocialStore.getState();
+        if (!state.dmHasMoreByChannel[dmId]) break;
+        attempts += 1;
+        await state.loadOlderDmMessages(token, dmId);
+        found = (
+          useSocialStore.getState().dmMessagesByChannel[dmId] ?? []
+        ).some((m) => m.id === messageId);
+      }
+
+      if (found) {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            scrollToMessage(messageId);
+          });
+        });
+      } else {
+        setJumpNotice(
+          "Tin nhắn nằm quá sâu trong lịch sử nên chưa thể cuộn tới ngay.",
+        );
+      }
+    },
+    [token, activeChannel, scrollToMessage],
+  );
+
+  const dmParticipants: DmSearchParticipant[] = useMemo(() => {
+    if (!activeChannel) return [];
+    const list: DmSearchParticipant[] = [];
+    if (currentUser) {
+      list.push({
+        id: currentUser.id,
+        username: currentUser.username,
+        display_name: currentUser.display_name,
+        avatar_url: currentUser.avatar_url,
+      });
+    }
+    if (activeChannel.peer.id !== currentUser?.id) {
+      list.push({
+        id: activeChannel.peer.id,
+        username: activeChannel.peer.username,
+        display_name: activeChannel.peer.display_name,
+        avatar_url: activeChannel.peer.avatar_url,
+      });
+    }
+    return list;
+  }, [activeChannel, currentUser]);
 
   const addFiles = useCallback((fileList: FileList | File[]) => {
     const incoming = Array.from(fileList);
@@ -997,14 +1156,44 @@ export function DmChatView() {
 
           <button
             type="button"
+            title="Tìm kiếm tin nhắn (Ctrl+F)"
+            onClick={() => {
+              if (showSearch) {
+                setShowSearch(false);
+              } else {
+                openSearch();
+              }
+            }}
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs transition ${
+              showSearch
+                ? "border-[#e879f9]/60 bg-[#b545f0]/25 text-white"
+                : "border-purple-500/20 bg-[#251c38] text-[#c4b5fd] hover:border-purple-400/40 hover:text-white"
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Tìm kiếm</span>
+            <kbd className="hidden rounded bg-[#160f26] px-1 py-0.5 text-[10px] font-medium text-[#9a8ec2] md:inline">
+              Ctrl+F
+            </kbd>
+          </button>
+
+          <button
+            type="button"
             title={
-              showProfilePane
+              showProfilePane && !showSearch
                 ? "Ẩn cột hồ sơ bạn bè"
                 : "Hiện cột hồ sơ bạn bè"
             }
-            onClick={() => setShowProfilePane((prev) => !prev)}
+            onClick={() => {
+              if (showSearch) {
+                setShowSearch(false);
+                setShowProfilePane(true);
+              } else {
+                setShowProfilePane((prev) => !prev);
+              }
+            }}
             className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
-              showProfilePane
+              showProfilePane && !showSearch
                 ? "bg-[#b545f0] text-white"
                 : "bg-[#251c38] text-[#c4b5fd] hover:bg-[#2e2246] hover:text-white"
             }`}
@@ -1015,6 +1204,19 @@ export function DmChatView() {
       </header>
 
       {/* Body Split: Call Stage + Chat + Right Profile Card */}
+      {jumpNotice && (
+        <div className="flex items-center justify-between border-b border-purple-500/25 bg-[#23163b] px-4 py-1.5 text-xs text-[#e9d5ff]">
+          <span>{jumpNotice}</span>
+          <button
+            type="button"
+            onClick={() => setJumpNotice(null)}
+            className="font-semibold text-[#f0abfc] hover:text-white"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
+
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
           className={`flex min-h-0 min-w-0 flex-1 ${
@@ -1149,6 +1351,7 @@ export function DmChatView() {
                       }}
                       onJumpToMessage={scrollToMessage}
                       onOpenProfile={openProfilePopout}
+                      onOpenImage={handleOpenImage}
                       registerRef={registerRef}
                     />
                   );
@@ -1369,7 +1572,7 @@ export function DmChatView() {
         </div>
 
         {/* Right Friend Profile Sidebar */}
-        {showProfilePane && !suspendBackgroundUi && (
+        {showProfilePane && !showSearch && !suspendBackgroundUi && (
           <aside className="hidden w-[344px] shrink-0 overflow-y-auto border-l border-[#1e1f22] bg-[#161122] p-3 lg:block">
             <UserProfileCard
               profile={peer}
@@ -1490,6 +1693,17 @@ export function DmChatView() {
             />
           </aside>
         )}
+
+        {showSearch && !suspendBackgroundUi && (
+          <MessageSearchPanel
+            mode="dm"
+            dmChannelId={activeChannel.id}
+            participants={dmParticipants}
+            focusSignal={searchFocusSignal}
+            onJumpToMessage={handleJumpFromSearch}
+            onClose={() => setShowSearch(false)}
+          />
+        )}
       </div>
 
       <ZephordConfirmModal
@@ -1525,6 +1739,14 @@ export function DmChatView() {
           }
         }}
       />
+
+      {lightboxIndex !== null && dmImages.length > 0 && (
+        <ImageLightbox
+          images={dmImages}
+          initialIndex={lightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
     </main>
   );
 }

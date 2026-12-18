@@ -1,18 +1,18 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Download,
-  ExternalLink,
   FileAudio,
   FileText,
   Film,
   Image as ImageIcon,
-  X,
 } from "lucide-react";
 import { useGamingModeStore } from "../stores/gamingModeStore";
 import type { Attachment } from "../types/api";
+import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
 
 interface MessageAttachmentsProps {
   attachments: Attachment[];
+  onImageClick?: (attachment: Attachment) => void;
 }
 
 export function formatFileSize(bytes: number): string {
@@ -21,27 +21,29 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function MessageAttachments({ attachments }: MessageAttachmentsProps) {
+export function MessageAttachments({
+  attachments,
+  onImageClick,
+}: MessageAttachmentsProps) {
   const gamingMode = useGamingModeStore((s) => s.isActive);
   const isWindowBackgrounded = useGamingModeStore(
     (s) => s.isWindowBackgrounded,
   );
   const suspendBackgroundImages = gamingMode && isWindowBackgrounded;
-  const [lightbox, setLightbox] = useState<Attachment | null>(null);
+  const [fallbackLightboxIndex, setFallbackLightboxIndex] = useState<number | null>(
+    null,
+  );
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
 
-  useEffect(() => {
-    if (!lightbox) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setLightbox(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightbox]);
-
   if (!attachments || attachments.length === 0) return null;
+
+  const localImages: LightboxImage[] = attachments
+    .filter((a) => a.content_type.toLowerCase().startsWith("image/"))
+    .map((a) => ({
+      url: a.url,
+      name: a.filename,
+      createdAt: a.created_at,
+    }));
 
   return (
     <>
@@ -84,7 +86,14 @@ export function MessageAttachments({ attachments }: MessageAttachmentsProps) {
               <button
                 key={att.id}
                 type="button"
-                onClick={() => setLightbox(att)}
+                onClick={() => {
+                  if (onImageClick) {
+                    onImageClick(att);
+                  } else {
+                    const idx = localImages.findIndex((img) => img.url === att.url);
+                    setFallbackLightboxIndex(idx >= 0 ? idx : 0);
+                  }
+                }}
                 className="group/img relative overflow-hidden rounded-lg border border-[#1e1f22] bg-[#1e1f22] text-left focus:outline-none"
                 title={`Phóng to ${att.filename}`}
               >
@@ -201,59 +210,12 @@ export function MessageAttachments({ attachments }: MessageAttachmentsProps) {
         })}
       </div>
 
-      {lightbox && (
-        <div
-          onClick={() => setLightbox(null)}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/85 p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[90vh] max-w-[90vw] flex-col items-center gap-3"
-          >
-            <img
-              src={lightbox.url}
-              alt={lightbox.filename}
-              decoding="async"
-              className="max-h-[80vh] max-w-full rounded-lg object-contain shadow-2xl"
-            />
-
-            <div className="flex items-center gap-4 rounded-lg border border-[#2b2d31] bg-[#1e1f22] px-4 py-2 text-xs text-[#dbdee1]">
-              <span className="max-w-xs truncate font-medium text-white">
-                {lightbox.filename}
-              </span>
-              <span className="text-[#949ba4]">
-                {formatFileSize(lightbox.size_bytes)}
-              </span>
-              <a
-                href={lightbox.url}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="inline-flex items-center gap-1 font-medium text-[#00a8fc] hover:underline"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Mở ảnh gốc
-              </a>
-              <a
-                href={lightbox.url}
-                download={lightbox.filename}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="inline-flex items-center gap-1 font-medium text-[#23a55a] hover:underline"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Tải xuống
-              </a>
-              <button
-                type="button"
-                onClick={() => setLightbox(null)}
-                className="rounded p-1 text-[#949ba4] hover:bg-[#2b2d31] hover:text-white"
-                title="Đóng (Esc)"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        </div>
+      {fallbackLightboxIndex !== null && localImages.length > 0 && (
+        <ImageLightbox
+          images={localImages}
+          initialIndex={fallbackLightboxIndex}
+          onClose={() => setFallbackLightboxIndex(null)}
+        />
       )}
     </>
   );

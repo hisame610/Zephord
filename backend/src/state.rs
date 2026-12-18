@@ -40,6 +40,26 @@ pub struct PendingRegistration {
     pub last_sent_at: Instant,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkPreviewResponse {
+    pub ok: bool,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_name: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedLinkPreview {
+    pub payload: LinkPreviewResponse,
+    pub expires_at: Instant,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
@@ -47,7 +67,9 @@ pub struct AppState {
     pub ws_hub: Arc<WsHub>,
     pub http_client: reqwest::Client,
     pub mail_http_client: reqwest::Client,
+    pub link_preview_http_client: reqwest::Client,
     pub qr_sessions: Arc<RwLock<HashMap<String, QrSession>>>,
     pub pending_registrations: Arc<RwLock<HashMap<String, PendingRegistration>>>,
     pub active_dm_calls: Arc<DashMap<Uuid, ActiveDmCall>>,
+    pub link_preview_cache: Arc<DashMap<String, CachedLinkPreview>>,
 }

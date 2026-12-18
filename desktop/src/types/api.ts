@@ -751,3 +751,25 @@ export interface NativeScreenStats {
   height: number;
   codec: string;
 }
+
+export type SearchHasFilter = "image" | "file" | "link";
+
+export interface SearchAuthorSummary {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+}
+
+export interface ServerMessageSearchItem extends Message {
+  channel_name: string;
+}
+
+export interface DmMessageSearchItem extends DmMessage {
+  author: SearchAuthorSummary | null;
+}
+
+export interface MessageSearchResponse<T> {
+  total: number;
+  items: T[];
+}

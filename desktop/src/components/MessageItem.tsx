@@ -12,9 +12,10 @@ import {
 } from "lucide-react";
 import { hasMentionForUser } from "../lib/mentions";
 import { useChatStore } from "../stores/chatStore";
-import type { Message } from "../types/api";
+import type { Attachment, Message } from "../types/api";
 import { Avatar } from "./Avatar";
 import { EmojiPicker, QUICK_EMOJIS } from "./EmojiPicker";
+import { LinkPreviewList } from "./LinkPreviewList";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
 
@@ -34,6 +35,7 @@ interface MessageItemProps {
   isGroupedWithNext?: boolean;
   onReply: (message: Message) => void;
   onJumpToMessage: (messageId: string) => void;
+  onOpenImage?: (attachment: Attachment) => void;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
 }
 
@@ -62,6 +64,7 @@ export const MessageItem = memo(function MessageItem({
   isGroupedWithNext = false,
   onReply,
   onJumpToMessage,
+  onOpenImage,
   registerRef,
 }: MessageItemProps) {
   const editMessage = useChatStore((s) => s.editMessage);
@@ -441,10 +444,22 @@ export const MessageItem = memo(function MessageItem({
               )}
               {hasAttachments && (
                 <div className={hasText ? "mt-2" : ""}>
-                  <MessageAttachments attachments={msg.attachments ?? []} />
+                  <MessageAttachments
+                    attachments={msg.attachments ?? []}
+                    onImageClick={onOpenImage}
+                  />
                 </div>
               )}
             </div>
+          )}
+
+          {!isEditing && hasText && (
+            <LinkPreviewList
+              content={msg.content}
+              token={token}
+              excludeUrls={msg.attachments?.map((a) => a.url)}
+              isSelf={isSelf}
+            />
           )}
 
           {/* Reactions Row */}

@@ -1,5 +1,5 @@
 import { DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Hash, Inbox, Loader2, Pin, Tv, Upload, Users, Volume2 } from "lucide-react";
+import { Hash, Inbox, Loader2, Pin, Search, Tv, Upload, Users, Volume2 } from "lucide-react";
 import {
   hasPermission,
   PERM,
@@ -11,15 +11,18 @@ import { useGamingModeStore } from "../stores/gamingModeStore";
 import { useNotificationStore } from "../stores/notificationStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
+  Attachment,
   ChannelPermissionOverwrite,
   Message,
   Role,
   ServerMember,
 } from "../types/api";
+import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
 import { InboxPopover } from "./InboxPopover";
 import { MembersSidebar } from "./MembersSidebar";
 import { MessageInput, type MessageInputHandle } from "./MessageInput";
 import { MessageItem } from "./MessageItem";
+import { MessageSearchPanel } from "./MessageSearchPanel";
 import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
 import { VoiceStage } from "./VoiceStage";
 
@@ -101,6 +104,9 @@ export function ChatArea() {
   const [showPins, setShowPins] = useState(false);
   const [showInbox, setShowInbox] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchFocusSignal, setSearchFocusSignal] = useState(0);
+  const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<
     string | null
   >(null);
@@ -116,6 +122,7 @@ export function ChatArea() {
   );
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevLastMessageIdRef = useRef<string | null>(null);
@@ -128,8 +135,15 @@ export function ChatArea() {
     setReplyTo(null);
     setShowPins(false);
     setUploadError(null);
+    setJumpNotice(null);
+    setLightboxIndex(null);
     prevLastMessageIdRef.current = null;
   }, [activeChannelId]);
+
+  useEffect(() => {
+    setShowSearch(false);
+    setJumpNotice(null);
+  }, [activeServerId]);
 
   useEffect(() => {
     const lastId = messages[messages.length - 1]?.id ?? null;
@@ -140,6 +154,40 @@ export function ChatArea() {
     }
     prevLastMessageIdRef.current = lastId;
   }, [messages, gamingMode]);
+
+  const channelImages = useMemo<Array<LightboxImage & { id: string }>>(() => {
+    const result: Array<LightboxImage & { id: string }> = [];
+    for (const msg of messages) {
+      if (!msg.attachments || msg.attachments.length === 0) continue;
+      const isSelfMsg = currentUserId === msg.author_id;
+      const senderName =
+        (isSelfMsg ? currentDisplayName : undefined) ||
+        msg.author.display_name ||
+        msg.author.username;
+      for (const att of msg.attachments) {
+        if (att.content_type.toLowerCase().startsWith("image/")) {
+          result.push({
+            id: att.id,
+            url: att.url,
+            name: att.filename,
+            senderName,
+            createdAt: att.created_at || msg.created_at,
+          });
+        }
+      }
+    }
+    return result;
+  }, [messages, currentUserId, currentDisplayName]);
+
+  const handleOpenImage = useCallback(
+    (att: Attachment) => {
+      const idx = channelImages.findIndex(
+        (img) => img.id === att.id || img.url === att.url,
+      );
+      setLightboxIndex(idx >= 0 ? idx : 0);
+    },
+    [channelImages],
+  );
 
   const registerRef = useCallback(
     (id: string, el: HTMLDivElement | null) => {
@@ -191,6 +239,76 @@ export function ChatArea() {
     scrollToMessage,
     setPendingJumpMessage,
   ]);
+
+  const openSearch = useCallback(() => {
+    setShowSearch(true);
+    setShowMembers(false);
+    setShowPins(false);
+    setShowInbox(false);
+    setSearchFocusSignal((n) => n + 1);
+    if (token && activeServerId && activeMembers.length === 0) {
+      void loadServerMembers(token, activeServerId);
+    }
+  }, [token, activeServerId, activeMembers.length, loadServerMembers]);
+
+  useEffect(() => {
+    if (!activeChannel || suspendBackgroundUi) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "f"
+      ) {
+        e.preventDefault();
+        openSearch();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeChannel, suspendBackgroundUi, openSearch]);
+
+  const handleJumpFromSearch = useCallback(
+    async (channelId: string, messageId: string) => {
+      if (!token) return;
+      setJumpNotice(null);
+
+      if (useChatStore.getState().activeChannelId !== channelId) {
+        setPendingJumpMessage({ channelId, messageId });
+        await selectChannel(token, channelId);
+      }
+
+      let found = (
+        useChatStore.getState().messagesByChannel[channelId] ?? []
+      ).some((m) => m.id === messageId);
+
+      let attempts = 0;
+      while (!found && attempts < 6) {
+        const state = useChatStore.getState();
+        if (!state.hasMoreByChannel[channelId]) break;
+        attempts += 1;
+        await state.loadOlderMessages(token, channelId);
+        found = (
+          useChatStore.getState().messagesByChannel[channelId] ?? []
+        ).some((m) => m.id === messageId);
+      }
+
+      if (found) {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            scrollToMessage(messageId);
+            setPendingJumpMessage(null);
+          });
+        });
+      } else {
+        setPendingJumpMessage(null);
+        setJumpNotice(
+          "Tin nhắn nằm quá sâu trong lịch sử nên chưa thể cuộn tới ngay.",
+        );
+      }
+    },
+    [token, selectChannel, setPendingJumpMessage, scrollToMessage],
+  );
 
   const handleReply = useCallback((msg: Message) => {
     setReplyTo(msg);
@@ -365,6 +483,9 @@ export function ChatArea() {
                 onClick={() => {
                   const next = !showMembers;
                   setShowMembers(next);
+                  if (next) {
+                    setShowSearch(false);
+                  }
                   if (next && token && activeServerId) {
                     void loadServerMembers(token, activeServerId);
                   }
@@ -374,6 +495,29 @@ export function ChatArea() {
                 }`}
               >
                 <Users className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                title="Tìm kiếm tin nhắn (Ctrl+F)"
+                onClick={() => {
+                  if (showSearch) {
+                    setShowSearch(false);
+                  } else {
+                    openSearch();
+                  }
+                }}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-xs transition ${
+                  showSearch
+                    ? "border-[#e879f9]/60 bg-[#b545f0]/25 text-white"
+                    : "border-purple-500/20 bg-[#1b1230] text-[#b5bac1] hover:border-purple-400/40 hover:text-white"
+                }`}
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Tìm kiếm</span>
+                <kbd className="hidden rounded bg-[#251c38] px-1 py-0.5 text-[10px] font-medium text-[#9a8ec2] md:inline">
+                  Ctrl+F
+                </kbd>
               </button>
             </>
           )}
@@ -418,6 +562,19 @@ export function ChatArea() {
               clearWsError();
             }}
             className="font-semibold hover:text-white"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
+
+      {jumpNotice && (
+        <div className="flex items-center justify-between border-b border-purple-500/25 bg-[#23163b] px-4 py-1.5 text-xs text-[#e9d5ff]">
+          <span>{jumpNotice}</span>
+          <button
+            type="button"
+            onClick={() => setJumpNotice(null)}
+            className="font-semibold text-[#f0abfc] hover:text-white"
           >
             Đóng
           </button>
@@ -534,6 +691,7 @@ export function ChatArea() {
                         isGroupedWithNext={isGroupedWithNext}
                         onReply={handleReply}
                         onJumpToMessage={scrollToMessage}
+                        onOpenImage={handleOpenImage}
                         registerRef={registerRef}
                       />
                     );
@@ -607,6 +765,7 @@ export function ChatArea() {
             {!stageActive &&
               activeChannel &&
               showMembers &&
+              !showSearch &&
               !suspendBackgroundUi &&
               activeServerId &&
               activeServer && (
@@ -615,9 +774,35 @@ export function ChatArea() {
                   ownerId={activeServer.owner_id}
                 />
               )}
+
+            {!stageActive &&
+              activeChannel &&
+              showSearch &&
+              !suspendBackgroundUi &&
+              activeServerId &&
+              activeServer && (
+                <MessageSearchPanel
+                  mode="server"
+                  serverId={activeServerId}
+                  activeChannelId={activeChannelId}
+                  channels={activeServer.channels}
+                  members={activeMembers}
+                  focusSignal={searchFocusSignal}
+                  onJumpToMessage={handleJumpFromSearch}
+                  onClose={() => setShowSearch(false)}
+                />
+              )}
           </div>
         );
       })()}
+
+      {lightboxIndex !== null && channelImages.length > 0 && (
+        <ImageLightbox
+          images={channelImages}
+          initialIndex={lightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
     </main>
   );
 }

@@ -11,20 +11,24 @@ import type {
   DmCallTokenResponse,
   DmChannel,
   DmMessage,
+  DmMessageSearchItem,
   FriendsOverviewResponse,
   FriendshipItem,
   InboxNotification,
   Invite,
   Message,
   MessageReactionSummary,
+  MessageSearchResponse,
   OtpActionResponse,
   PublicUserProfile,
   QrInitResponse,
   QrScanResponse,
   QrStatusResponse,
   Role,
+  SearchHasFilter,
   ServerBan,
   ServerMember,
+  ServerMessageSearchItem,
   ServerSound,
   ServerWithChannels,
   UpdateProfilePayload,
@@ -1001,6 +1005,56 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ is_screen_share: isScreenShare }),
       },
+      token,
+    );
+  },
+
+  searchServerMessages(
+    token: string,
+    serverId: string,
+    params: {
+      q?: string;
+      channel_id?: string;
+      author_id?: string;
+      has?: SearchHasFilter;
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<MessageSearchResponse<ServerMessageSearchItem>> {
+    const query = new URLSearchParams();
+    if (params.q?.trim()) query.set("q", params.q.trim());
+    if (params.channel_id) query.set("channel_id", params.channel_id);
+    if (params.author_id) query.set("author_id", params.author_id);
+    if (params.has) query.set("has", params.has);
+    if (params.limit !== undefined) query.set("limit", String(params.limit));
+    if (params.offset !== undefined) query.set("offset", String(params.offset));
+    return request<MessageSearchResponse<ServerMessageSearchItem>>(
+      `/api/v1/servers/${serverId}/messages/search?${query.toString()}`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  searchDmMessages(
+    token: string,
+    dmChannelId: string,
+    params: {
+      q?: string;
+      author_id?: string;
+      has?: SearchHasFilter;
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<MessageSearchResponse<DmMessageSearchItem>> {
+    const query = new URLSearchParams();
+    if (params.q?.trim()) query.set("q", params.q.trim());
+    if (params.author_id) query.set("author_id", params.author_id);
+    if (params.has) query.set("has", params.has);
+    if (params.limit !== undefined) query.set("limit", String(params.limit));
+    if (params.offset !== undefined) query.set("offset", String(params.offset));
+    return request<MessageSearchResponse<DmMessageSearchItem>>(
+      `/api/v1/dms/${dmChannelId}/messages/search?${query.toString()}`,
+      { method: "GET" },
       token,
     );
   },
