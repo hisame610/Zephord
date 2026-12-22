@@ -202,6 +202,7 @@ export function App() {
       void useUpdaterStore.getState().checkForUpdates({ silent: true });
     }, 3000);
 
+    let disposed = false;
     let unlistenStopped: (() => void) | null = null;
     let unlistenStats: (() => void) | null = null;
     void listenTauri<string | undefined>(
@@ -210,7 +211,11 @@ export function App() {
         useVoiceStore.getState().handleNativeScreenStopped(reason);
       },
     ).then((fn) => {
-      unlistenStopped = fn;
+      if (disposed) {
+        fn();
+      } else {
+        unlistenStopped = fn;
+      }
     });
     void listenTauri<NativeScreenStats>(
       TAURI_EVENTS.NATIVE_SCREEN_STATS,
@@ -218,10 +223,15 @@ export function App() {
         useVoiceStore.getState().setNativeScreenStats(payload);
       },
     ).then((fn) => {
-      unlistenStats = fn;
+      if (disposed) {
+        fn();
+      } else {
+        unlistenStats = fn;
+      }
     });
 
     return () => {
+      disposed = true;
       window.clearTimeout(timer);
       unlistenStopped?.();
       unlistenStats?.();

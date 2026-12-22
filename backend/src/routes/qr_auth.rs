@@ -18,6 +18,7 @@ use crate::{
 };
 
 const QR_TTL_SECS: u64 = 120;
+const MAX_QR_SESSIONS: usize = 2_000;
 
 #[derive(Debug, Serialize)]
 pub struct QrInitResponse {
@@ -79,6 +80,11 @@ pub async fn init_qr(State(state): State<AppState>) -> AppResult<Json<QrInitResp
 
     let mut sessions = state.qr_sessions.write().await;
     prune_expired(&mut sessions, now);
+    if sessions.len() >= MAX_QR_SESSIONS {
+        return Err(AppError::TooManyRequests(
+            "Hệ thống đang bận, vui lòng thử lại sau giây lát.".to_string(),
+        ));
+    }
     sessions.insert(
         ticket.clone(),
         QrSession {

@@ -535,6 +535,11 @@ export class ZephordMicProcessor
       // Ignore already disconnected
     }
     this.destinationNode = null;
+    try {
+      this.processedTrack?.stop();
+    } catch {
+      // Ignore already stopped
+    }
     this.processedTrack = undefined;
     if (this.ownedAudioCtx) {
       const ctxToClose = this.ownedAudioCtx;

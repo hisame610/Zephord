@@ -8,6 +8,7 @@ import {
   type WindowsPrefsResponse,
   type WindowsPrefsUpdatePayload,
 } from "../../lib/tauriBridge";
+import { useSettingsStore } from "../../stores/settingsStore";
 
 interface ZephordToggleProps {
   checked: boolean;
@@ -80,6 +81,7 @@ export function WindowsAppTab() {
         if (cancelled) return;
         if (res) {
           setPrefs(res);
+          useSettingsStore.setState({ minimizeToTray: res.close_to_tray });
         }
       })
       .catch((err) => {
@@ -119,6 +121,7 @@ export function WindowsAppTab() {
         const updated = await updateWindowsPrefs({ [key]: nextValue });
         if (updated) {
           setPrefs(updated);
+          useSettingsStore.setState({ minimizeToTray: updated.close_to_tray });
         }
       } catch (err) {
         setPrefs(prevPrefs);

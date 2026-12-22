@@ -182,10 +182,8 @@ struct DmAttachmentLinkRow {
 
 #[derive(Debug, sqlx::FromRow)]
 struct DmCallUserRow {
-    id: Uuid,
     username: String,
     display_name: Option<String>,
-    avatar_url: Option<String>,
 }
 
 const DM_MESSAGE_SELECT_SQL: &str = r#"
@@ -1329,7 +1327,7 @@ pub async fn create_dm_call_token(
     let is_screen_share = payload.is_some_and(|body| body.0.is_screen_share);
 
     let user = sqlx::query_as::<_, DmCallUserRow>(
-        "SELECT id, username, display_name, avatar_url FROM users WHERE id = $1",
+        "SELECT username, display_name FROM users WHERE id = $1",
     )
     .bind(me)
     .fetch_optional(&state.pool)

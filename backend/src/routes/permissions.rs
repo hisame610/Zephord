@@ -11,12 +11,6 @@ use crate::{
     ws::{hub::WsHub, protocol::ServerWsEvent},
 };
 
-#[derive(Debug, sqlx::FromRow)]
-struct MembershipCheckRow {
-    server_exists: bool,
-    is_member: bool,
-}
-
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReactionRow {
     pub message_id: Uuid,
@@ -46,36 +40,6 @@ pub const MESSAGE_SELECT_SQL: &str = r#"
     LEFT JOIN messages rm ON rm.id = m.reply_to_id
     LEFT JOIN users ru ON ru.id = rm.author_id
 "#;
-
-pub async fn ensure_server_member(
-    pool: &PgPool,
-    server_id: Uuid,
-    user_id: Uuid,
-) -> AppResult<()> {
-    let check = sqlx::query_as::<_, MembershipCheckRow>(
-        r#"
-        SELECT
-            EXISTS(SELECT 1 FROM servers WHERE id = $1) AS server_exists,
-            EXISTS(SELECT 1 FROM server_members WHERE server_id = $1 AND user_id = $2) AS is_member
-        "#,
-    )
-    .bind(server_id)
-    .bind(user_id)
-    .fetch_one(pool)
-    .await?;
-
-    if !check.server_exists {
-        return Err(AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()));
-    }
-
-    if !check.is_member {
-        return Err(AppError::Forbidden(
-            "Bạn không phải là thành viên của server này.".to_string(),
-        ));
-    }
-
-    Ok(())
-}
 
 pub async fn get_server_member_ids(pool: &PgPool, server_id: Uuid) -> AppResult<Vec<Uuid>> {
     let user_ids = sqlx::query_scalar::<_, Uuid>(

@@ -17,6 +17,7 @@ use crate::{
 const OTP_TTL_SECS: u64 = 300;
 const OTP_RESEND_COOLDOWN_SECS: u64 = 45;
 const OTP_MAX_ATTEMPTS: u8 = 5;
+const MAX_PENDING_REGISTRATIONS: usize = 2_000;
 
 #[derive(Debug, Deserialize)]
 pub struct RegisterRequest {
@@ -140,6 +141,11 @@ pub async fn request_register_otp(
         let now = Instant::now();
         let mut pending = state.pending_registrations.write().await;
         prune_expired_registrations(&mut pending, now);
+        if !pending.contains_key(&email) && pending.len() >= MAX_PENDING_REGISTRATIONS {
+            return Err(AppError::TooManyRequests(
+                "Hệ thống đang bận, vui lòng thử lại sau giây lát.".to_string(),
+            ));
+        }
         if let Some(existing) = pending.get(&email) {
             let elapsed = now.duration_since(existing.last_sent_at).as_secs();
             if elapsed < OTP_RESEND_COOLDOWN_SECS {
@@ -192,6 +198,11 @@ pub async fn request_register_otp(
     {
         let mut pending = state.pending_registrations.write().await;
         prune_expired_registrations(&mut pending, now);
+        if !pending.contains_key(&email) && pending.len() >= MAX_PENDING_REGISTRATIONS {
+            return Err(AppError::TooManyRequests(
+                "Hệ thống đang bận, vui lòng thử lại sau giây lát.".to_string(),
+            ));
+        }
         pending.insert(
             email,
             PendingRegistration {

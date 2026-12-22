@@ -82,11 +82,6 @@ export async function listenTauri<T = void>(
   });
 }
 
-export async function setMinimizeToTray(enabled: boolean): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await invoke("set_minimize_to_tray", { enabled });
-}
-
 export async function updateGlobalShortcuts(payload: {
   pttKey?: string | null;
   muteKey?: string | null;

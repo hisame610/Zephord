@@ -90,7 +90,6 @@ pub struct AppState {
     pub ws_hub: Arc<WsHub>,
     pub http_client: reqwest::Client,
     pub mail_http_client: reqwest::Client,
-    pub link_preview_http_client: reqwest::Client,
     pub qr_sessions: Arc<RwLock<HashMap<String, QrSession>>>,
     pub pending_registrations: Arc<RwLock<HashMap<String, PendingRegistration>>>,
     pub active_dm_calls: Arc<DashMap<Uuid, ActiveDmCall>>,

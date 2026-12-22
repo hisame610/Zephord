@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use wasapi::{
     AudioCaptureClient, AudioClient, Direction, SampleType, StreamMode, WasapiError, WaveFormat,
 };
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
 const SAMPLE_RATE: u32 = 48_000;
 const NUM_CHANNELS: u32 = 2;
@@ -49,6 +50,46 @@ impl NativeAudioCaptureHandle {
             .await;
         }
     }
+
+    fn stop_and_join_blocking(&mut self) {
+        self.audio_stop.store(true, Ordering::SeqCst);
+        if let Some(feeder) = self.feeder_task.take() {
+            feeder.abort();
+        }
+        if let Some(thread_handle) = self.thread_handle.take() {
+            if thread_handle.thread().id() != std::thread::current().id() {
+                let _ = thread_handle.join();
+            }
+        }
+    }
+}
+
+impl Drop for NativeAudioCaptureHandle {
+    fn drop(&mut self) {
+        self.stop_and_join_blocking();
+    }
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<wasapi::Handle>() == std::mem::size_of::<HANDLE>());
+    assert!(std::mem::align_of::<wasapi::Handle>() == std::mem::align_of::<HANDLE>());
+};
+
+struct EventHandleGuard(HANDLE);
+
+impl Drop for EventHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0 .0.is_null() {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+fn extract_raw_event_handle(handle: &wasapi::Handle) -> HANDLE {
+    // SAFETY: `wasapi::Handle` (0.21) is a single-field struct wrapping
+    // `windows::Win32::Foundation::HANDLE` with no `Drop` impl. Size and alignment
+    // equality are verified at compile time above.
+    unsafe { std::ptr::read((handle as *const wasapi::Handle).cast::<HANDLE>()) }
 }
 
 struct ComGuard(bool);
@@ -109,10 +150,20 @@ fn init_wasapi_client(
     Ok((client, "system-loopback".to_string()))
 }
 
+// Field declaration order guarantees safe FIFO drop order if `WasapiSessionParts` is dropped directly:
+// `capture_client` -> `audio_client` -> `h_event` -> `_event_guard` (CloseHandle runs last).
+struct WasapiSessionParts {
+    capture_client: AudioCaptureClient,
+    audio_client: AudioClient,
+    h_event: wasapi::Handle,
+    _event_guard: EventHandleGuard,
+    mode_label: String,
+}
+
 fn setup_capture_session(
     source_kind: &str,
     source_pid: Option<u32>,
-) -> Result<(AudioClient, wasapi::Handle, AudioCaptureClient, String), String> {
+) -> Result<WasapiSessionParts, String> {
     let wave_format = WaveFormat::new(
         16,
         16,
@@ -122,11 +173,16 @@ fn setup_capture_session(
         None,
     );
 
+    // Declared BEFORE `audio_client` so Rust's LIFO local drop order guarantees `audio_client`
+    // is completely released BEFORE `_event_guard` calls `CloseHandle`, even on early `?` errors.
+    let mut _event_guard = EventHandleGuard(HANDLE::default());
     let (audio_client, mode_label) = init_wasapi_client(source_kind, source_pid, &wave_format)?;
 
     let h_event = audio_client
         .set_get_eventhandle()
         .map_err(|err| format!("Không thể tạo event handle WASAPI: {err}"))?;
+    _event_guard = EventHandleGuard(extract_raw_event_handle(&h_event));
+
     let capture_client = audio_client
         .get_audiocaptureclient()
         .map_err(|err| format!("Không thể lấy AudioCaptureClient: {err}"))?;
@@ -134,7 +190,13 @@ fn setup_capture_session(
         .start_stream()
         .map_err(|err| format!("Không thể bắt đầu luồng thu âm WASAPI: {err}"))?;
 
-    Ok((audio_client, h_event, capture_client, mode_label))
+    Ok(WasapiSessionParts {
+        capture_client,
+        audio_client,
+        h_event,
+        _event_guard,
+        mode_label,
+    })
 }
 
 fn run_wasapi_capture_thread(
@@ -148,17 +210,33 @@ fn run_wasapi_capture_thread(
 ) {
     let _com = ComGuard(wasapi::initialize_mta().is_ok());
 
-    let (audio_client, h_event, capture_client, mode_label) =
-        match setup_capture_session(&source_kind, source_pid) {
-            Ok(parts) => parts,
-            Err(err) => {
-                let _ = init_tx.send(Err(err));
-                return;
-            }
-        };
+    // Declare `_event_guard` BEFORE `audio_client` and `capture_client` so LIFO drop order
+    // always drops `capture_client` -> `audio_client` -> `_event_guard` -> `_com`.
+    let _event_guard: EventHandleGuard;
+    let audio_client: AudioClient;
+    let h_event: wasapi::Handle;
+    let capture_client: AudioCaptureClient;
+    let mode_label: String;
+
+    match setup_capture_session(&source_kind, source_pid) {
+        Ok(parts) => {
+            _event_guard = parts._event_guard;
+            audio_client = parts.audio_client;
+            h_event = parts.h_event;
+            capture_client = parts.capture_client;
+            mode_label = parts.mode_label;
+        }
+        Err(err) => {
+            let _ = init_tx.send(Err(err));
+            return;
+        }
+    }
 
     if init_tx.send(Ok(mode_label)).is_err() {
         let _ = audio_client.stop_stream();
+        drop(capture_client);
+        drop(audio_client);
+        drop(_event_guard);
         return;
     }
 
@@ -290,6 +368,9 @@ fn run_wasapi_capture_thread(
     }
 
     let _ = audio_client.stop_stream();
+    drop(capture_client);
+    drop(audio_client);
+    drop(_event_guard);
 }
 
 /// Start Windows WASAPI audio capture (per-application loopback or system fallback)

@@ -280,9 +280,14 @@ pub fn init_tray(app: &tauri::App) -> tauri::Result<()> {
 
 #[tauri::command]
 pub fn update_tray_state(
+    app: AppHandle,
     state: State<'_, TrayState>,
     payload: TrayStateUpdate,
 ) -> Result<(), String> {
+    if let Some(gm) = app.try_state::<gaming_mode::GamingModeState>() {
+        let mut inner = gm.0.blocking_write();
+        inner.is_in_voice = payload.is_in_voice;
+    }
     let mut guard = state
         .0
         .lock()

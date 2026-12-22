@@ -1,5 +1,5 @@
 use std::str::FromStr;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -50,20 +50,10 @@ fn parse_optional_shortcut(
     Ok(Some((normalized, parsed)))
 }
 
-#[tauri::command]
-fn set_minimize_to_tray(
-    app: AppHandle,
-    state: State<'_, windows_prefs::WindowsPrefsState>,
-    enabled: bool,
-) {
-    let updated = {
-        let Ok(mut guard) = state.0.write() else {
-            return;
-        };
-        guard.close_to_tray = enabled;
-        guard.clone()
-    };
-    let _ = windows_prefs::save_prefs_to_disk(&app, &updated);
+#[cfg(target_os = "windows")]
+struct ShareBarEnumContext {
+    zephord_pids: std::collections::HashSet<u32>,
+    hidden_any: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -73,10 +63,23 @@ unsafe extern "system" fn enum_share_bar_callback(
 ) -> windows_sys::Win32::Foundation::BOOL {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetWindowRect, GetWindowTextW, IsWindowVisible, ShowWindow, SW_HIDE,
+        GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        ShowWindow, SW_HIDE,
     };
 
     if IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+
+    let ctx_ptr = lparam as *mut ShareBarEnumContext;
+    if ctx_ptr.is_null() {
+        return 0;
+    }
+    let ctx = &mut *ctx_ptr;
+
+    let mut pid: u32 = 0;
+    let _ = GetWindowThreadProcessId(hwnd, &mut pid);
+    if !ctx.zephord_pids.contains(&pid) {
         return 1;
     }
 
@@ -119,10 +122,7 @@ unsafe extern "system" fn enum_share_bar_callback(
     }
 
     ShowWindow(hwnd, SW_HIDE);
-    let hidden_ptr = lparam as *mut bool;
-    if !hidden_ptr.is_null() {
-        *hidden_ptr = true;
-    }
+    ctx.hidden_any = true;
     1
 }
 
@@ -133,14 +133,17 @@ fn hide_screen_share_bar() -> bool {
         use windows_sys::Win32::Foundation::LPARAM;
         use windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows;
 
-        let mut hidden_any = false;
+        let mut ctx = ShareBarEnumContext {
+            zephord_pids: gaming_mode::get_zephord_tree_pids(),
+            hidden_any: false,
+        };
         unsafe {
             let _ = EnumWindows(
                 Some(enum_share_bar_callback),
-                (&mut hidden_any as *mut bool) as LPARAM,
+                (&mut ctx as *mut ShareBarEnumContext) as LPARAM,
             );
         }
-        return hidden_any;
+        return ctx.hidden_any;
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -233,6 +236,9 @@ fn update_global_shortcuts(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }))
         .manage(windows_prefs::WindowsPrefsState::default())
         .manage(tray::TrayState::default())
         .manage(gaming_mode::GamingModeState::default())
@@ -256,11 +262,14 @@ pub fn run() {
             }
 
             let launched_by_autostart = std::env::args().any(|arg| arg == "--autostart");
-            if launched_by_autostart && loaded_prefs.start_minimized {
+            if !launched_by_autostart || !loaded_prefs.start_minimized {
                 if let Some(main_window) = app.get_webview_window("main") {
-                    let _ = main_window.hide();
+                    let _ = main_window.show();
+                    let _ = main_window.set_focus();
                 }
-                gaming_mode::apply_tray_hidden_memory_mode(app.handle().clone());
+            } else {
+                // Khởi động ẩn: chỉ hạ mức RAM WebView2 về LOW, bỏ qua ép trim ngay lúc mới khởi tạo
+                gaming_mode::sync_webview_memory_mode(app.handle());
             }
 
             tray::init_tray(app)?;
@@ -288,8 +297,8 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == "main" {
                     let close_to_tray = window
                         .state::<windows_prefs::WindowsPrefsState>()
@@ -305,9 +314,14 @@ pub fn run() {
                     }
                 }
             }
+            WindowEvent::Focused(true) => {
+                if window.label() == "main" {
+                    gaming_mode::sync_webview_memory_mode(window.app_handle());
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            set_minimize_to_tray,
             update_global_shortcuts,
             hide_screen_share_bar,
             tray::update_tray_state,

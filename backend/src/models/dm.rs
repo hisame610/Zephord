@@ -33,14 +33,6 @@ pub struct FriendsOverviewResponse {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct DmCallParticipantSummary {
-    pub id: Uuid,
-    pub username: String,
-    pub display_name: Option<String>,
-    pub avatar_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct ActiveDmCallView {
     pub call_id: Uuid,
     pub dm_channel_id: Uuid,

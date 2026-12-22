@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import {
+  getWindowsPrefs,
   isTauriRuntime,
   listenTauri,
-  setMinimizeToTray,
   TAURI_EVENTS,
   updateGlobalShortcuts,
 } from "../lib/tauriBridge";
@@ -113,12 +113,18 @@ export function usePushToTalk(): void {
   const pttKey = useSettingsStore((s) => s.pttKey);
   const muteKey = useSettingsStore((s) => s.muteKey);
   const deafenKey = useSettingsStore((s) => s.deafenKey);
-  const minimizeToTray = useSettingsStore((s) => s.minimizeToTray);
 
-  // Sync minimize-to-tray preference to Tauri backend
+  // Hydrate minimizeToTray in settingsStore from windows_prefs.json (single source of truth)
   useEffect(() => {
-    void setMinimizeToTray(minimizeToTray);
-  }, [minimizeToTray]);
+    if (!isTauriRuntime()) return;
+    void getWindowsPrefs()
+      .then((prefs) => {
+        if (prefs) {
+          useSettingsStore.setState({ minimizeToTray: prefs.close_to_tray });
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Sync global hotkeys to Tauri backend
   useEffect(() => {

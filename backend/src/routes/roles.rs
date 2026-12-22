@@ -241,9 +241,7 @@ pub async fn update_role(
         existing.name.clone()
     };
 
-    let next_color = if existing.is_default {
-        None
-    } else if payload.clear_color == Some(true) {
+    let next_color = if existing.is_default || payload.clear_color == Some(true) {
         None
     } else if payload.color.is_some() {
         validate_role_color(payload.color)?
@@ -707,6 +705,15 @@ pub async fn upsert_overwrite(
     let (channel, ctx, ch_perms) =
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
 
+    let is_admin_or_owner =
+        ctx.is_owner() || has_permission(ctx.base_permissions, perm::ADMINISTRATOR);
+
+    if !is_admin_or_owner && !has_permission(ch_perms, perm::VIEW_CHANNEL) {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền truy cập kênh này.".to_string(),
+        ));
+    }
+
     if !has_permission(ch_perms, perm::MANAGE_CHANNELS)
         && !has_permission(ctx.base_permissions, perm::MANAGE_ROLES)
     {
@@ -715,13 +722,28 @@ pub async fn upsert_overwrite(
         ));
     }
 
-    if !ctx.server_roles.iter().any(|r| r.id == role_id) {
-        return Err(AppError::NotFound(
-            "Không tìm thấy dữ liệu yêu cầu.".to_string(),
-        ));
-    }
+    let target_role = ctx
+        .server_roles
+        .iter()
+        .find(|r| r.id == role_id)
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let allow_bits = payload.allow_bits & perm::ALL;
+    if !is_admin_or_owner {
+        if !ctx.can_manage_position(target_role.position) {
+            return Err(AppError::Forbidden(
+                "Bạn không thể chỉnh sửa quyền cho vai trò có thứ bậc cao hơn hoặc bằng bạn."
+                    .to_string(),
+            ));
+        }
+
+        if (allow_bits & !ch_perms) != 0 {
+            return Err(AppError::Forbidden(
+                "Bạn không thể cấp quyền kênh mà chính bạn không sở hữu.".to_string(),
+            ));
+        }
+    }
+
     let deny_bits = (payload.deny_bits & perm::ALL) & !allow_bits;
 
     let overwrite = sqlx::query_as::<_, ChannelPermissionOverwrite>(

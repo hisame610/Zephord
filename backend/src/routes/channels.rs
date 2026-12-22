@@ -153,6 +153,7 @@ pub async fn list_pins(
         WHERE m.channel_id = $1
           AND m.is_pinned = TRUE
         ORDER BY m.pinned_at DESC NULLS LAST, m.created_at DESC
+        LIMIT 100
         "#
     );
 

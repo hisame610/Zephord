@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -66,6 +66,7 @@ pub struct GamingModeInner {
     pub custom_games: HashSet<String>,
     pub ignored_exes: HashSet<String>,
     pub is_screen_sharing: bool,
+    pub is_in_voice: bool,
     pub settings_open: bool,
     pub active: bool,
     pub detected_game_name: Option<String>,
@@ -84,6 +85,7 @@ impl Default for GamingModeInner {
             custom_games: HashSet::new(),
             ignored_exes: HashSet::new(),
             is_screen_sharing: false,
+            is_in_voice: false,
             settings_open: false,
             active: false,
             detected_game_name: None,
@@ -449,6 +451,11 @@ mod win32 {
         result
     }
 
+    pub fn get_zephord_tree_pids() -> HashSet<u32> {
+        let processes = enumerate_processes();
+        collect_zephord_tree_pids(&processes).into_iter().collect()
+    }
+
     pub fn get_app_ram_mb() -> u64 {
         let processes = enumerate_processes();
         let pids = collect_zephord_tree_pids(&processes);
@@ -501,25 +508,40 @@ mod win32 {
         }
     }
 
-    pub fn set_webview_low_memory(app: &AppHandle, low: bool) {
+    pub fn sync_webview_low_memory(app: &AppHandle) {
         let Some(main_window) = app.get_webview_window("main") else {
             return;
         };
-        let _ = main_window.with_webview(move |webview| unsafe {
-            use webview2_com::Microsoft::Web::WebView2::Win32::{
-                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        let app_handle = app.clone();
+        let _ = main_window.with_webview(move |webview| {
+            let Some(state) = app_handle.try_state::<GamingModeState>() else {
+                return;
             };
-            use windows_core::Interface;
+            let mut inner = state.0.blocking_write();
+            let desired_low = inner.active
+                || (!is_main_window_visible(&app_handle) && !inner.is_screen_sharing);
+            if desired_low == inner.last_webview_low {
+                return;
+            }
 
-            if let Ok(core) = webview.controller().CoreWebView2() {
-                if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
-                    let level = if low {
-                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                    } else {
-                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-                    };
-                    let _ = core19.SetMemoryUsageTargetLevel(level);
+            unsafe {
+                use webview2_com::Microsoft::Web::WebView2::Win32::{
+                    ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+                };
+                use windows_core::Interface;
+
+                if let Ok(core) = webview.controller().CoreWebView2() {
+                    if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                        let level = if desired_low {
+                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                        } else {
+                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                        };
+                        if core19.SetMemoryUsageTargetLevel(level).is_ok() {
+                            inner.last_webview_low = desired_low;
+                        }
+                    }
                 }
             }
         });
@@ -536,12 +558,46 @@ mod win32 {
             .to_string()
     }
 
+    static PROCESS_PATH_CACHE: OnceLock<Mutex<HashMap<u32, (String, String)>>> = OnceLock::new();
+
+    fn get_cached_process_path_lower(
+        cache: &mut HashMap<u32, (String, String)>,
+        pid: u32,
+        exe_lower: &str,
+    ) -> Option<String> {
+        if let Some((cached_exe, cached_path_lower)) = cache.get(&pid) {
+            if cached_exe == exe_lower {
+                return if cached_path_lower.is_empty() {
+                    None
+                } else {
+                    Some(cached_path_lower.clone())
+                };
+            }
+        }
+
+        let path_lower = query_process_full_path(pid)
+            .map(|p| p.to_ascii_lowercase())
+            .unwrap_or_default();
+        cache.insert(pid, (exe_lower.to_string(), path_lower.clone()));
+        if path_lower.is_empty() {
+            None
+        } else {
+            Some(path_lower)
+        }
+    }
+
     pub fn detect_running_game(
         custom_games: &HashSet<String>,
         ignored_exes: &HashSet<String>,
     ) -> Option<DetectedGame> {
         let processes = enumerate_processes();
         let current_pid = unsafe { GetCurrentProcessId() };
+        let live_pids: HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+        let cache_mutex = PROCESS_PATH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut path_cache = cache_mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        path_cache.retain(|pid, _| live_pids.contains(pid));
 
         // Lớp 3: Kiểm tra custom_games do người dùng thêm (ưu tiên cao, trừ khi nằm trong ignored_exes)
         for proc_entry in &processes {
@@ -594,7 +650,11 @@ mod win32 {
             if proc_entry.exe_lower.ends_with("-win64-shipping.exe")
                 || proc_entry.exe_lower.ends_with("-win64-test.exe")
             {
-                let name = match query_process_full_path(proc_entry.pid) {
+                let name = match get_cached_process_path_lower(
+                    &mut path_cache,
+                    proc_entry.pid,
+                    &proc_entry.exe_lower,
+                ) {
                     Some(path) => clean_game_name_from_path(&path, &proc_entry.exe_name),
                     None => clean_game_name_from_exe(&proc_entry.exe_name),
                 };
@@ -604,13 +664,16 @@ mod win32 {
                 });
             }
 
-            if let Some(full_path) = query_process_full_path(proc_entry.pid) {
-                let path_lower = full_path.to_ascii_lowercase();
+            if let Some(path_lower) = get_cached_process_path_lower(
+                &mut path_cache,
+                proc_entry.pid,
+                &proc_entry.exe_lower,
+            ) {
                 if GAME_DIR_MARKERS
                     .iter()
                     .any(|marker| path_lower.contains(marker))
                 {
-                    let name = clean_game_name_from_path(&full_path, &proc_entry.exe_name);
+                    let name = clean_game_name_from_path(&path_lower, &proc_entry.exe_name);
                     return Some(DetectedGame {
                         name,
                         exe: proc_entry.exe_name.clone(),
@@ -760,6 +823,15 @@ mod win32 {
 mod win32 {
     use super::*;
 
+    pub fn get_zephord_tree_pids() -> HashSet<u32> {
+        let processes = enumerate_processes();
+        collect_zephord_tree_pids(&processes).into_iter().collect()
+    }
+
+    pub fn get_zephord_tree_pids() -> HashSet<u32> {
+        HashSet::new()
+    }
+
     pub fn get_app_ram_mb() -> u64 {
         0
     }
@@ -771,7 +843,7 @@ mod win32 {
         }
     }
 
-    pub fn set_webview_low_memory(_app: &AppHandle, _low: bool) {}
+    pub fn sync_webview_low_memory(_app: &AppHandle) {}
 
     pub fn detect_running_game(
         _custom_games: &HashSet<String>,
@@ -820,7 +892,7 @@ async fn apply_transition(
         .await
         .unwrap_or(0);
 
-    let (status_to_emit, webview_target_low, should_auto_trim) = {
+    let (status_to_emit, should_auto_trim) = {
         let mut inner = state.write().await;
         inner.last_ram_mb = measured_ram;
 
@@ -850,14 +922,6 @@ async fn apply_transition(
             inner.peak_ram_before_gaming_mb = None;
         }
 
-        let desired_low = new_active || (!is_main_window_visible(app) && !inner.is_screen_sharing);
-        let webview_target_low = if desired_low != inner.last_webview_low {
-            inner.last_webview_low = desired_low;
-            Some(desired_low)
-        } else {
-            None
-        };
-
         let cooldown_ok = inner
             .last_trim_at
             .map(|t| t.elapsed() >= Duration::from_secs(TRIM_COOLDOWN_SECS))
@@ -865,6 +929,7 @@ async fn apply_transition(
         let auto_trim = !prev_active
             && new_active
             && !inner.is_screen_sharing
+            && !inner.is_in_voice
             && cooldown_ok
             && is_main_window_unfocused_or_minimized(app);
         if auto_trim {
@@ -881,12 +946,10 @@ async fn apply_transition(
             None
         };
 
-        (status, webview_target_low, auto_trim)
+        (status, auto_trim)
     };
 
-    if let Some(low) = webview_target_low {
-        win32::set_webview_low_memory(app, low);
-    }
+    win32::sync_webview_low_memory(app);
 
     if should_auto_trim {
         let trim_res = tokio::task::spawn_blocking(win32::trim_zephord_working_set)
@@ -1052,26 +1115,31 @@ pub async fn trigger_ram_trim_now(
     Ok(result)
 }
 
+/// Đồng bộ mức RAM WebView2 (`LOW`/`NORMAL`) trên luồng chính theo trạng thái mới nhất.
+pub fn sync_webview_memory_mode(app: &AppHandle) {
+    win32::sync_webview_low_memory(app);
+}
+
+#[cfg(target_os = "windows")]
+pub fn get_zephord_tree_pids() -> HashSet<u32> {
+    win32::get_zephord_tree_pids()
+}
+
 /// Hạ mức RAM WebView2 xuống `LOW` và xả nhẹ working set khi cửa sổ ẩn xuống khay hệ thống
-/// (chỉ áp dụng nếu không đang chia sẻ màn hình).
+/// (chỉ áp dụng nếu không đang chia sẻ màn hình; bỏ qua trim working set khi đang gọi thoại).
 pub fn apply_tray_hidden_memory_mode(app: AppHandle) {
+    win32::sync_webview_low_memory(&app);
+
     let state = app.state::<GamingModeState>().0.clone();
     tauri::async_runtime::spawn(async move {
-        let should_lower = {
-            let mut inner = state.write().await;
-            if inner.is_screen_sharing {
-                false
-            } else {
-                inner.last_webview_low = true;
-                true
-            }
+        let should_trim = {
+            let inner = state.read().await;
+            !inner.is_screen_sharing && !inner.is_in_voice && !is_main_window_visible(&app)
         };
 
-        if !should_lower {
+        if !should_trim {
             return;
         }
-
-        win32::set_webview_low_memory(&app, true);
 
         if let Ok(res) = tokio::task::spawn_blocking(win32::trim_zephord_working_set).await {
             let mut inner = state.write().await;
@@ -1084,20 +1152,5 @@ pub fn apply_tray_hidden_memory_mode(app: AppHandle) {
 /// Khôi phục mức RAM WebView2 về `NORMAL` khi người dùng mở lại cửa sổ từ khay hệ thống
 /// (chỉ áp dụng nếu Gaming Mode hiện đang tắt).
 pub fn restore_tray_memory_mode(app: AppHandle) {
-    let state = app.state::<GamingModeState>().0.clone();
-    tauri::async_runtime::spawn(async move {
-        let should_restore = {
-            let mut inner = state.write().await;
-            if !inner.active && inner.last_webview_low {
-                inner.last_webview_low = false;
-                true
-            } else {
-                false
-            }
-        };
-
-        if should_restore {
-            win32::set_webview_low_memory(&app, false);
-        }
-    });
+    win32::sync_webview_low_memory(&app);
 }

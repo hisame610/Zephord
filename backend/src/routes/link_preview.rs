@@ -5,7 +5,7 @@ use axum::{
 };
 use serde::Deserialize;
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     time::{Duration, Instant},
 };
 
@@ -48,13 +48,13 @@ pub async fn get_link_preview(
     }
 
     // Mandatory SSRF check before any network request
-    if !validate_url_ssrf(&initial_url).await? {
+    let Some((initial_host, initial_addrs)) = validate_url_ssrf(&initial_url).await? else {
         let fallback = failed_preview(cache_key.clone());
         insert_cached_preview(&state, cache_key, fallback.clone());
         return Ok(Json(fallback));
-    }
+    };
 
-    let preview = fetch_and_extract_preview(&state, initial_url).await?;
+    let preview = fetch_and_extract_preview(initial_url, initial_host, initial_addrs).await?;
     insert_cached_preview(&state, cache_key, preview.clone());
 
     Ok(Json(preview))
@@ -135,10 +135,10 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Returns `Ok(true)` if the host resolved to at least one public IP and NO blocked IPs.
-/// Returns `Ok(false)` if DNS lookup failed or returned no addresses.
+/// Returns `Ok(Some((host, addrs)))` if the host resolved to at least one public IP and NO blocked IPs.
+/// Returns `Ok(None)` if DNS lookup failed or returned no addresses.
 /// Returns `Err(BadRequest)` if the host or any resolved IP is in a blocked internal/private range.
-async fn validate_url_ssrf(url: &reqwest::Url) -> AppResult<bool> {
+async fn validate_url_ssrf(url: &reqwest::Url) -> AppResult<Option<(String, Vec<SocketAddr>)>> {
     let host = url
         .host_str()
         .ok_or_else(|| AppError::BadRequest("URL không có tên miền hợp lệ.".to_string()))?;
@@ -153,19 +153,22 @@ async fn validate_url_ssrf(url: &reqwest::Url) -> AppResult<bool> {
                 "Không được phép truy cập địa chỉ mạng nội bộ hoặc riêng tư.".to_string(),
             ));
         }
-        return Ok(true);
+        return Ok(Some((
+            bare_host.to_string(),
+            vec![SocketAddr::new(literal_ip, port)],
+        )));
     }
 
     let resolved = match tokio::net::lookup_host((bare_host, port)).await {
         Ok(addrs) => addrs.collect::<Vec<_>>(),
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(None),
     };
 
     if resolved.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
 
-    for addr in resolved {
+    for addr in &resolved {
         if is_blocked_ip(addr.ip()) {
             return Err(AppError::BadRequest(
                 "Không được phép truy cập địa chỉ mạng nội bộ hoặc riêng tư.".to_string(),
@@ -173,19 +176,31 @@ async fn validate_url_ssrf(url: &reqwest::Url) -> AppResult<bool> {
         }
     }
 
-    Ok(true)
+    Ok(Some((bare_host.to_string(), resolved)))
 }
 
 async fn fetch_and_extract_preview(
-    state: &AppState,
     initial_url: reqwest::Url,
+    initial_host: String,
+    initial_addrs: Vec<SocketAddr>,
 ) -> AppResult<LinkPreviewResponse> {
     let original_url_str = initial_url.as_str().to_string();
     let mut current_url = initial_url;
+    let mut current_host = initial_host;
+    let mut current_addrs = initial_addrs;
 
     for hop in 0..=MAX_REDIRECTS {
-        let mut resp = match state
-            .link_preview_http_client
+        let hop_client = match reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(4))
+            .resolve_to_addrs(&current_host, &current_addrs)
+            .build()
+        {
+            Ok(client) => client,
+            Err(_) => return Ok(failed_preview(original_url_str)),
+        };
+
+        let mut resp = match hop_client
             .get(current_url.clone())
             .header(
                 header::USER_AGENT,
@@ -221,11 +236,13 @@ async fn fetch_and_extract_preview(
             };
 
             let next_url = parse_and_validate_url(next_url.as_str())?;
-            if !validate_url_ssrf(&next_url).await? {
+            let Some((next_host, next_addrs)) = validate_url_ssrf(&next_url).await? else {
                 return Ok(failed_preview(original_url_str));
-            }
+            };
 
             current_url = next_url;
+            current_host = next_host;
+            current_addrs = next_addrs;
             continue;
         }
 
@@ -386,9 +403,7 @@ fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
     let mut i = 0;
 
     while i + name_len < bytes.len() {
-        let Some(pos) = lower[i..].find(attr_name) else {
-            return None;
-        };
+        let pos = lower[i..].find(attr_name)?;
         let idx = i + pos;
 
         // Ensure attribute name starts on a word boundary

@@ -5,6 +5,8 @@
 !.env.example
 *.pem
 *.key
+*.sig
+.tauri/
 
 # Rust build artifacts (backend/ & desktop/src-tauri/)
 target/

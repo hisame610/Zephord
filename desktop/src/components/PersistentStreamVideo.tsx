@@ -191,7 +191,7 @@ export const PersistentStreamVideo = memo(function PersistentStreamVideo({
   }, [track, streamKey]);
 
   return (
-    <div className="relative h-full w-full bg-black">
+    <div className="relative h-full w-full min-h-0 min-w-0 overflow-hidden bg-black">
       <video
         ref={setElRef}
         autoPlay

@@ -145,16 +145,20 @@ struct InsertedNotificationRow {
     created_at: chrono::DateTime<chrono::Utc>,
 }
 
-async fn dispatch_message_notifications(
-    state: &AppState,
+struct MessageNotificationContext<'a> {
     server_id: Uuid,
     channel_id: Uuid,
-    channel_name: &str,
+    channel_name: &'a str,
     sender_id: Uuid,
     reply_to_id: Option<Uuid>,
-    content: &str,
-    member_ids: &[Uuid],
-    message: &MessageResponse,
+    content: &'a str,
+    member_ids: &'a [Uuid],
+    message: &'a MessageResponse,
+}
+
+async fn dispatch_message_notifications(
+    state: &AppState,
+    ctx: MessageNotificationContext<'_>,
 ) -> AppResult<()> {
     sqlx::query(
         r#"
@@ -164,16 +168,16 @@ async fn dispatch_message_notifications(
         DO UPDATE SET last_read_at = NOW()
         "#,
     )
-    .bind(sender_id)
-    .bind(channel_id)
+    .bind(ctx.sender_id)
+    .bind(ctx.channel_id)
     .execute(&state.pool)
     .await?;
 
     let mut seen: HashSet<Uuid> = HashSet::new();
-    seen.insert(sender_id);
+    seen.insert(ctx.sender_id);
     let mut recipients: Vec<(Uuid, &'static str)> = Vec::new();
 
-    let mentioned_usernames = extract_mentioned_usernames(content);
+    let mentioned_usernames = extract_mentioned_usernames(ctx.content);
     if !mentioned_usernames.is_empty() {
         let mentioned_ids = sqlx::query_scalar::<_, Uuid>(
             r#"
@@ -185,8 +189,8 @@ async fn dispatch_message_notifications(
               AND LOWER(u.username) = ANY($3)
             "#,
         )
-        .bind(server_id)
-        .bind(sender_id)
+        .bind(ctx.server_id)
+        .bind(ctx.sender_id)
         .bind(&mentioned_usernames)
         .fetch_all(&state.pool)
         .await?;
@@ -198,24 +202,24 @@ async fn dispatch_message_notifications(
         }
     }
 
-    if let Some(target_msg_id) = reply_to_id {
+    if let Some(target_msg_id) = ctx.reply_to_id {
         let reply_author_id = sqlx::query_scalar::<_, Uuid>(
             "SELECT author_id FROM messages WHERE id = $1 AND channel_id = $2",
         )
         .bind(target_msg_id)
-        .bind(channel_id)
+        .bind(ctx.channel_id)
         .fetch_optional(&state.pool)
         .await?;
 
         if let Some(author_id) = reply_author_id {
-            if member_ids.contains(&author_id) && seen.insert(author_id) {
+            if ctx.member_ids.contains(&author_id) && seen.insert(author_id) {
                 recipients.push((author_id, "reply"));
             }
         }
     }
 
-    if contains_mass_mention(content) {
-        for &member_id in member_ids {
+    if contains_mass_mention(ctx.content) {
+        for &member_id in ctx.member_ids {
             if seen.insert(member_id) {
                 recipients.push((member_id, "everyone"));
             }
@@ -227,12 +231,12 @@ async fn dispatch_message_notifications(
     }
 
     let server_name = sqlx::query_scalar::<_, String>("SELECT name FROM servers WHERE id = $1")
-        .bind(server_id)
+        .bind(ctx.server_id)
         .fetch_optional(&state.pool)
         .await?
         .unwrap_or_default();
 
-    let content_preview = build_content_preview(content, 140);
+    let content_preview = build_content_preview(ctx.content, 140);
     let recipient_ids: Vec<Uuid> = recipients.iter().map(|(uid, _)| *uid).collect();
     let recipient_kinds: Vec<String> = recipients.iter().map(|(_, k)| (*k).to_string()).collect();
 
@@ -246,19 +250,19 @@ async fn dispatch_message_notifications(
     )
     .bind(&recipient_ids)
     .bind(&recipient_kinds)
-    .bind(server_id)
-    .bind(channel_id)
-    .bind(message.id)
-    .bind(sender_id)
+    .bind(ctx.server_id)
+    .bind(ctx.channel_id)
+    .bind(ctx.message.id)
+    .bind(ctx.sender_id)
     .bind(&content_preview)
     .fetch_all(&state.pool)
     .await?;
 
     let actor = NotificationActor {
-        id: message.author.id,
-        username: message.author.username.clone(),
-        display_name: message.author.display_name.clone(),
-        avatar_url: message.author.avatar_url.clone(),
+        id: ctx.message.author.id,
+        username: ctx.message.author.username.clone(),
+        display_name: ctx.message.author.display_name.clone(),
+        avatar_url: ctx.message.author.avatar_url.clone(),
     };
 
     for row in inserted {
@@ -266,11 +270,11 @@ async fn dispatch_message_notifications(
             row.user_id,
             &ServerWsEvent::NotificationCreated {
                 id: row.id,
-                server_id,
+                server_id: ctx.server_id,
                 server_name: server_name.clone(),
-                channel_id,
-                channel_name: channel_name.to_string(),
-                message_id: message.id,
+                channel_id: ctx.channel_id,
+                channel_name: ctx.channel_name.to_string(),
+                message_id: ctx.message.id,
                 kind: row.kind,
                 content_preview: content_preview.clone(),
                 created_at: row.created_at,
@@ -694,14 +698,16 @@ async fn handle_client_event(
 
             if let Err(err) = dispatch_message_notifications(
                 state,
-                channel.server_id,
-                channel.id,
-                &channel.name,
-                user_id,
-                reply_to_id,
-                &content,
-                &member_ids,
-                &message,
+                MessageNotificationContext {
+                    server_id: channel.server_id,
+                    channel_id: channel.id,
+                    channel_name: &channel.name,
+                    sender_id: user_id,
+                    reply_to_id,
+                    content: &content,
+                    member_ids: &member_ids,
+                    message: &message,
+                },
             )
             .await
             {

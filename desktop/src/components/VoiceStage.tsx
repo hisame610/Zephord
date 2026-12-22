@@ -309,7 +309,7 @@ export function VoiceStage({
             </div>
           )}
 
-        <div className="h-full w-full bg-black">
+        <div className="h-full w-full min-h-0 min-w-0 overflow-hidden bg-black">
           {primaryMiniTrack?.track ? (
             <PersistentStreamVideo
               track={primaryMiniTrack.track}

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { setMinimizeToTray } from "../lib/tauriBridge";
+import { updateWindowsPrefs } from "../lib/tauriBridge";
 import {
   normalizeHexColor,
   type AccentColorKey,
@@ -597,10 +597,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setMinimizeToTraySetting: (enabled) => {
-    const prev = get();
-    const nextData: AppSettingsData = { ...prev, minimizeToTray: enabled };
-    persistSettings(nextData);
     set({ minimizeToTray: enabled });
-    void setMinimizeToTray(enabled);
+    void updateWindowsPrefs({ close_to_tray: enabled }).catch(() => {});
   },
 }));
