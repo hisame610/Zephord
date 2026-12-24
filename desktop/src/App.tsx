@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2, MonitorOff, X } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChannelPermissionsModal } from "./components/ChannelPermissionsModal";
@@ -26,14 +26,18 @@ import { UserProfilePopout } from "./components/UserProfilePopout";
 import { VoiceUserContextMenu } from "./components/VoiceUserContextMenu";
 import { usePushToTalk } from "./hooks/usePushToTalk";
 import { useTraySync } from "./hooks/useTraySync";
-import { initAppPowerMonitor } from "./lib/appPower";
+import {
+  initAppPowerMonitor,
+  isAppBackgroundPaused,
+  subscribeAppPower,
+} from "./lib/appPower";
 import {
   isTauriRuntime,
   listenTauri,
   TAURI_EVENTS,
 } from "./lib/tauriBridge";
 import { applyThemeToDocument } from "./lib/theme";
-import { loadWallpaperBlob } from "./lib/wallpaperDb";
+import { loadWallpaperRecord, type WallpaperKind } from "./lib/wallpaperDb";
 import { useAuthStore } from "./stores/authStore";
 import { useChatStore } from "./stores/chatStore";
 import { useEmojiStore } from "./stores/emojiStore";
@@ -98,6 +102,7 @@ export function App() {
   const customAccentHex = useSettingsStore((s) => s.customAccentHex);
   const customBackgroundUrl = useSettingsStore((s) => s.customBackgroundUrl);
   const hasLocalWallpaper = useSettingsStore((s) => s.hasLocalWallpaper);
+  const localWallpaperKind = useSettingsStore((s) => s.localWallpaperKind);
   const wallpaperVersion = useSettingsStore((s) => s.wallpaperVersion);
   const backgroundDimming = useSettingsStore((s) => s.backgroundDimming);
   const backgroundBlur = useSettingsStore((s) => s.backgroundBlur);
@@ -164,13 +169,23 @@ export function App() {
     [],
   );
   const [permChannel, setPermChannel] = useState<Channel | null>(null);
-  const [channelModalKind, setChannelModalKind] = useState<ChannelKind | null>(
-    null,
-  );
+  const [channelModalState, setChannelModalState] = useState<{
+    kind: ChannelKind;
+    categoryId?: string | null;
+  } | null>(null);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [localWallpaperUrl, setLocalWallpaperUrl] = useState<string | null>(
     null,
   );
+  const [localWallpaperPosterUrl, setLocalWallpaperPosterUrl] = useState<
+    string | null
+  >(null);
+  const [loadedWallpaperKind, setLoadedWallpaperKind] =
+    useState<WallpaperKind>("image");
+  const [localWallpaperTrimEndSec, setLocalWallpaperTrimEndSec] = useState<
+    number | null
+  >(null);
+  const wallpaperVideoRef = useRef<HTMLVideoElement | null>(null);
   const [pendingQrTicket, setPendingQrTicket] = useState<string | null>(
     readInitialQrTicket,
   );
@@ -249,7 +264,7 @@ export function App() {
     setServerSettingsInitialTab(undefined);
     setUserSettingsTab(null);
     setPermChannel(null);
-    setChannelModalKind(null);
+    setChannelModalState(null);
     setInviteModalOpen(false);
   }, [token, currentUserId]);
 
@@ -305,28 +320,56 @@ export function App() {
   useEffect(() => {
     let active = true;
     let createdObjectUrl: string | null = null;
+    let createdPosterUrl: string | null = null;
 
     if (!hasLocalWallpaper || gamingMode) {
       setLocalWallpaperUrl(null);
+      setLocalWallpaperPosterUrl(null);
+      setLocalWallpaperTrimEndSec(null);
       return;
     }
 
-    void loadWallpaperBlob()
-      .then((blob) => {
+    void loadWallpaperRecord()
+      .then((record) => {
         if (!active) return;
-        if (blob) {
-          createdObjectUrl = URL.createObjectURL(blob);
+        if (record) {
+          createdObjectUrl = URL.createObjectURL(record.blob);
+          createdPosterUrl = record.posterBlob
+            ? URL.createObjectURL(record.posterBlob)
+            : null;
           setLocalWallpaperUrl(createdObjectUrl);
+          setLocalWallpaperPosterUrl(createdPosterUrl);
+          setLoadedWallpaperKind(record.kind);
+          const nextTrimEnd = record.trimEndSec ?? null;
+          setLocalWallpaperTrimEndSec(nextTrimEnd);
+          const storeState = useSettingsStore.getState();
+          if (
+            storeState.localWallpaperKind !== record.kind ||
+            storeState.localWallpaperTrimEndSec !== nextTrimEnd
+          ) {
+            storeState.updateSettings({
+              localWallpaperKind: record.kind,
+              localWallpaperTrimEndSec: nextTrimEnd,
+            });
+          }
         } else {
           setLocalWallpaperUrl(null);
+          setLocalWallpaperPosterUrl(null);
+          setLocalWallpaperTrimEndSec(null);
           useSettingsStore.getState().updateSettings({
             hasLocalWallpaper: false,
+            localWallpaperKind: "image",
+            localWallpaperTrimEndSec: null,
           });
         }
       })
       .catch((err) => {
         console.warn("Failed to load wallpaper from IndexedDB:", err);
-        if (active) setLocalWallpaperUrl(null);
+        if (active) {
+          setLocalWallpaperUrl(null);
+          setLocalWallpaperPosterUrl(null);
+          setLocalWallpaperTrimEndSec(null);
+        }
       });
 
     return () => {
@@ -334,8 +377,36 @@ export function App() {
       if (createdObjectUrl) {
         URL.revokeObjectURL(createdObjectUrl);
       }
+      if (createdPosterUrl) {
+        URL.revokeObjectURL(createdPosterUrl);
+      }
     };
   }, [hasLocalWallpaper, wallpaperVersion, gamingMode]);
+
+  const isVideoWallpaper =
+    hasLocalWallpaper &&
+    (loadedWallpaperKind === "video" || localWallpaperKind === "video");
+
+  useEffect(() => {
+    if (gamingMode || !isVideoWallpaper || !localWallpaperUrl) return;
+    const syncVideoPlayback = () => {
+      const video = wallpaperVideoRef.current;
+      if (!video) return;
+      const shouldPause = document.hidden || isAppBackgroundPaused();
+      if (shouldPause) {
+        video.pause();
+      } else {
+        void video.play().catch(() => {});
+      }
+    };
+    syncVideoPlayback();
+    document.addEventListener("visibilitychange", syncVideoPlayback);
+    const unsubscribePower = subscribeAppPower(syncVideoPlayback);
+    return () => {
+      document.removeEventListener("visibilitychange", syncVideoPlayback);
+      unsubscribePower();
+    };
+  }, [gamingMode, isVideoWallpaper, localWallpaperUrl]);
 
   const effectiveBackgroundUrl = gamingMode
     ? ""
@@ -494,7 +565,44 @@ export function App() {
           </div>
         )}
       </div>
-      {showCustomWallpaper && (
+      {showCustomWallpaper && isVideoWallpaper && (
+        <>
+          <video
+            ref={wallpaperVideoRef}
+            autoPlay
+            loop
+            muted
+            playsInline
+            disablePictureInPicture
+            preload="auto"
+            src={effectiveBackgroundUrl}
+            poster={localWallpaperPosterUrl ?? undefined}
+            onTimeUpdate={
+              localWallpaperTrimEndSec
+                ? (e) => {
+                    const el = e.currentTarget;
+                    if (el.currentTime >= localWallpaperTrimEndSec) {
+                      el.currentTime = 0;
+                      if (!el.paused && !document.hidden && !isAppBackgroundPaused()) {
+                        void el.play().catch(() => {});
+                      }
+                    }
+                  }
+                : undefined
+            }
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0 h-full w-full object-cover"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0"
+            style={{
+              backgroundColor: `rgba(0, 0, 0, ${(backgroundDimming / 100).toFixed(2)})`,
+            }}
+          />
+        </>
+      )}
+      {showCustomWallpaper && !isVideoWallpaper && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center"
@@ -596,7 +704,9 @@ export function App() {
       ) : (
         <>
           <ChannelSidebar
-            onOpenCreateChannel={(kind) => setChannelModalKind(kind)}
+            onOpenCreateChannel={(kind, categoryId) =>
+              setChannelModalState({ kind, categoryId: categoryId ?? null })
+            }
             onOpenInvite={() => setInviteModalOpen(true)}
             onOpenServerSettings={() => {
               setServerSettingsInitialTab(undefined);
@@ -656,11 +766,12 @@ export function App() {
         />
       )}
 
-      {channelModalKind && activeServer && (
+      {channelModalState && activeServer && (
         <CreateChannelModal
           serverId={activeServer.id}
-          defaultKind={channelModalKind}
-          onClose={() => setChannelModalKind(null)}
+          defaultKind={channelModalState.kind}
+          initialCategoryId={channelModalState.categoryId}
+          onClose={() => setChannelModalState(null)}
         />
       )}
 

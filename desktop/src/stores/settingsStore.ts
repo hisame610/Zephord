@@ -5,6 +5,7 @@ import {
   type AccentColorKey,
   type ThemePreset,
 } from "../lib/theme";
+import type { WallpaperKind } from "../lib/wallpaperDb";
 import type { CameraQuality, MicMode } from "../types/api";
 
 const SETTINGS_STORAGE_KEY = "zephord_settings_v1";
@@ -60,6 +61,8 @@ export interface AppSettingsData {
   customAccentHex: string;
   customBackgroundUrl: string;
   hasLocalWallpaper: boolean;
+  localWallpaperKind: WallpaperKind;
+  localWallpaperTrimEndSec: number | null;
   backgroundDimming: number;
   backgroundBlur: number;
   customCursorEnabled: boolean;
@@ -104,6 +107,8 @@ const DEFAULT_SETTINGS: AppSettingsData = {
   customAccentHex: "#b545f0",
   customBackgroundUrl: "",
   hasLocalWallpaper: false,
+  localWallpaperKind: "image",
+  localWallpaperTrimEndSec: null,
   backgroundDimming: 72,
   backgroundBlur: 0,
   customCursorEnabled: true,
@@ -370,6 +375,17 @@ function loadInitialSettings(): AppSettingsData {
             parsed.customBackgroundUrl,
           ),
           hasLocalWallpaper: Boolean(parsed.hasLocalWallpaper),
+          localWallpaperKind:
+            parsed.localWallpaperKind === "video" ||
+            parsed.localWallpaperKind === "gif"
+              ? parsed.localWallpaperKind
+              : "image",
+          localWallpaperTrimEndSec:
+            typeof parsed.localWallpaperTrimEndSec === "number" &&
+            Number.isFinite(parsed.localWallpaperTrimEndSec) &&
+            parsed.localWallpaperTrimEndSec > 0
+              ? parsed.localWallpaperTrimEndSec
+              : null,
           backgroundDimming: clampDimming(
             parsed.backgroundDimming ?? base.backgroundDimming,
           ),
@@ -471,6 +487,8 @@ function persistSettings(state: AppSettingsData): void {
       customAccentHex: state.customAccentHex,
       customBackgroundUrl: sanitizeBackgroundUrl(state.customBackgroundUrl),
       hasLocalWallpaper: state.hasLocalWallpaper,
+      localWallpaperKind: state.localWallpaperKind,
+      localWallpaperTrimEndSec: state.localWallpaperTrimEndSec,
       backgroundDimming: state.backgroundDimming,
       backgroundBlur: state.backgroundBlur,
       customCursorEnabled: state.customCursorEnabled,
@@ -600,6 +618,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         partial.customBackgroundUrl ?? prev.customBackgroundUrl,
       ),
       hasLocalWallpaper: partial.hasLocalWallpaper ?? prev.hasLocalWallpaper,
+      localWallpaperKind:
+        partial.localWallpaperKind ?? prev.localWallpaperKind,
+      localWallpaperTrimEndSec:
+        partial.localWallpaperTrimEndSec !== undefined
+          ? partial.localWallpaperTrimEndSec
+          : prev.localWallpaperTrimEndSec,
       backgroundDimming: clampDimming(
         partial.backgroundDimming ?? prev.backgroundDimming,
       ),

@@ -1,28 +1,45 @@
 use anyhow::Context;
 use axum::{
     extract::{Path, Query, State},
+    http::StatusCode,
     Json,
 };
 use chrono::{DateTime, Utc};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Deserializer, Serialize};
+use sqlx::PgPool;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use uuid::Uuid;
 
 use crate::{
     auth::extractor::AuthUser,
     error::{AppError, AppResult},
     models::{
-        channel::{Channel, ChannelReadStateResponse},
+        channel::{
+            CategoryPositionItem, CategoryResponse, Channel, ChannelReadStateResponse,
+            ChannelReorderItem,
+        },
         message::{MessageResponse, MessageRow},
+        role::{ChannelPermissionOverwrite, Role},
     },
-    permissions::{has_permission, load_channel_perm_context, perm},
+    permissions::{
+        compute_base_permissions, compute_channel_permissions, has_permission,
+        load_channel_perm_context, load_member_perm_context, perm,
+    },
     routes::permissions::{
-        fetch_message_response, get_channel_viewer_ids, hydrate_messages,
+        fetch_message_response, get_channel_viewer_ids, get_server_member_ids, hydrate_messages,
         spawn_channel_viewers_broadcast, spawn_server_broadcast, MESSAGE_SELECT_SQL,
     },
     state::AppState,
-    ws::protocol::ServerWsEvent,
+    ws::{hub::WsHub, protocol::ServerWsEvent},
 };
+
+const MAX_CATEGORIES_PER_SERVER: i64 = 50;
+const MAX_REORDER_ITEMS: usize = 200;
+const MAX_REORDER_POSITION: i32 = 10_000;
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -37,6 +54,35 @@ pub struct UpdateChannelRequest {
     pub name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub topic: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub category_id: Option<Option<Uuid>>,
+    #[serde(default)]
+    pub clear_category: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateCategoryRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateCategoryRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReorderChannelsRequest {
+    #[serde(default)]
+    pub categories: Option<Vec<CategoryPositionItem>>,
+    #[serde(default)]
+    pub channels: Option<Vec<ChannelReorderItem>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReorderChannelsResponse {
+    pub ok: bool,
+    pub categories: Vec<CategoryPositionItem>,
+    pub channels: Vec<ChannelReorderItem>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -412,6 +458,7 @@ pub async fn update_channel(
 
     let old_name = existing.name.clone();
     let old_topic = existing.topic.clone();
+    let old_category_id = existing.category_id;
 
     let next_name = match payload.name {
         Some(raw) => {
@@ -444,21 +491,55 @@ pub async fn update_channel(
         }
     };
 
+    let requested_category_id = if payload.clear_category == Some(true) {
+        Some(None)
+    } else {
+        payload.category_id
+    };
+
+    let next_category_id = match requested_category_id {
+        None => existing.category_id,
+        Some(None) => None,
+        Some(Some(cat_id)) => Some(cat_id),
+    };
+
+    let mut tx = state.pool.begin().await?;
+
+    if let Some(Some(cat_id)) = requested_category_id {
+        let valid_cat = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM channel_categories WHERE id = $1 AND server_id = $2 FOR KEY SHARE",
+        )
+        .bind(cat_id)
+        .bind(existing.server_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if valid_cat.is_none() {
+            return Err(AppError::BadRequest(
+                "Danh mục kênh không tồn tại hoặc không thuộc máy chủ này.".to_string(),
+            ));
+        }
+    }
+
     let mut updated = sqlx::query_as::<_, Channel>(
         r#"
         UPDATE channels
         SET name = $2,
             topic = $3,
+            category_id = $4,
             updated_at = NOW()
         WHERE id = $1
-        RETURNING id, server_id, name, kind, topic, position, created_at, updated_at
+        RETURNING id, server_id, category_id, name, kind, topic, position, created_at, updated_at
         "#,
     )
     .bind(channel_id)
     .bind(&next_name)
     .bind(&next_topic)
-    .fetch_one(&state.pool)
+    .bind(next_category_id)
+    .fetch_one(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     updated.is_private = existing.is_private;
 
@@ -498,6 +579,8 @@ pub async fn update_channel(
                 "new_name": updated.name,
                 "old_topic": old_topic,
                 "new_topic": updated.topic,
+                "old_category_id": old_category_id,
+                "new_category_id": updated.category_id,
                 "kind": updated.kind,
             }),
         },
@@ -868,4 +951,778 @@ pub async fn create_screen_token(
         token,
         url: state.config.livekit_url.clone(),
     }))
+}
+
+fn validate_category_name(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim().to_string();
+    let char_len = trimmed.chars().count();
+    if !(1..=64).contains(&char_len) {
+        return Err(AppError::BadRequest(
+            "Tên danh mục kênh phải từ 1 đến 64 ký tự.".to_string(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+pub async fn list_categories(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> AppResult<Json<Vec<CategoryResponse>>> {
+    let _ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+
+    let categories = sqlx::query_as::<_, CategoryResponse>(
+        r#"
+        SELECT id, server_id, name, position, created_at
+        FROM channel_categories
+        WHERE server_id = $1
+        ORDER BY position ASC, created_at ASC
+        "#,
+    )
+    .bind(server_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(categories))
+}
+
+pub async fn create_category(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(payload): Json<CreateCategoryRequest>,
+) -> AppResult<(StatusCode, Json<CategoryResponse>)> {
+    let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
+    ctx.ensure_base_perm(
+        perm::MANAGE_CHANNELS,
+        "Bạn không có quyền quản lý danh mục kênh trong máy chủ này.",
+    )?;
+
+    let name = validate_category_name(&payload.name)?;
+
+    let mut tx = state.pool.begin().await?;
+
+    sqlx::query("SELECT 1 FROM servers WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(server_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM channel_categories WHERE server_id = $1",
+    )
+    .bind(server_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if count >= MAX_CATEGORIES_PER_SERVER {
+        return Err(AppError::BadRequest(format!(
+            "Máy chủ đã đạt giới hạn tối đa {MAX_CATEGORIES_PER_SERVER} danh mục kênh."
+        )));
+    }
+
+    let category = sqlx::query_as::<_, CategoryResponse>(
+        r#"
+        INSERT INTO channel_categories (server_id, name, position)
+        VALUES (
+            $1,
+            $2,
+            COALESCE((SELECT MAX(position) + 1 FROM channel_categories WHERE server_id = $1), 0)
+        )
+        RETURNING id, server_id, name, position, created_at
+        "#,
+    )
+    .bind(server_id)
+    .bind(&name)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        ServerWsEvent::CategoryCreated {
+            server_id,
+            category: category.clone(),
+        },
+    );
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "category.create",
+            target_type: "category",
+            target_id: Some(category.id.to_string()),
+            target_name: Some(category.name.clone()),
+            reason: None,
+            metadata: serde_json::json!({
+                "position": category.position,
+            }),
+        },
+    )
+    .await;
+
+    Ok((StatusCode::CREATED, Json(category)))
+}
+
+pub async fn update_category(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((server_id, category_id)): Path<(Uuid, Uuid)>,
+    Json(payload): Json<UpdateCategoryRequest>,
+) -> AppResult<Json<CategoryResponse>> {
+    let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
+    ctx.ensure_base_perm(
+        perm::MANAGE_CHANNELS,
+        "Bạn không có quyền quản lý danh mục kênh trong máy chủ này.",
+    )?;
+
+    let name = validate_category_name(&payload.name)?;
+
+    let existing = sqlx::query_as::<_, CategoryResponse>(
+        r#"
+        SELECT id, server_id, name, position, created_at
+        FROM channel_categories
+        WHERE id = $1 AND server_id = $2
+        "#,
+    )
+    .bind(category_id)
+    .bind(server_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound("Không tìm thấy danh mục kênh trong máy chủ này.".to_string())
+    })?;
+
+    let updated = sqlx::query_as::<_, CategoryResponse>(
+        r#"
+        UPDATE channel_categories
+        SET name = $3
+        WHERE id = $1 AND server_id = $2
+        RETURNING id, server_id, name, position, created_at
+        "#,
+    )
+    .bind(category_id)
+    .bind(server_id)
+    .bind(&name)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound("Không tìm thấy danh mục kênh trong máy chủ này.".to_string())
+    })?;
+
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        ServerWsEvent::CategoryUpdated {
+            server_id,
+            category: updated.clone(),
+        },
+    );
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "category.update",
+            target_type: "category",
+            target_id: Some(updated.id.to_string()),
+            target_name: Some(updated.name.clone()),
+            reason: None,
+            metadata: serde_json::json!({
+                "old_name": existing.name,
+                "new_name": updated.name,
+            }),
+        },
+    )
+    .await;
+
+    Ok(Json(updated))
+}
+
+pub async fn delete_category(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((server_id, category_id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<serde_json::Value>> {
+    let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
+    ctx.ensure_base_perm(
+        perm::MANAGE_CHANNELS,
+        "Bạn không có quyền quản lý danh mục kênh trong máy chủ này.",
+    )?;
+
+    let deleted = sqlx::query_as::<_, CategoryResponse>(
+        r#"
+        DELETE FROM channel_categories
+        WHERE id = $1 AND server_id = $2
+        RETURNING id, server_id, name, position, created_at
+        "#,
+    )
+    .bind(category_id)
+    .bind(server_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy danh mục kênh cần xóa.".to_string()))?;
+
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        ServerWsEvent::CategoryDeleted {
+            server_id,
+            category_id,
+        },
+    );
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "category.delete",
+            target_type: "category",
+            target_id: Some(category_id.to_string()),
+            target_name: Some(deleted.name),
+            reason: None,
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "deleted": true,
+        "id": category_id,
+    })))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ReorderMemberRoleRow {
+    user_id: Uuid,
+    role_id: Uuid,
+}
+
+fn build_reorder_broadcast_groups(
+    owner_id: Uuid,
+    online_members: &[Uuid],
+    server_roles: &[Role],
+    roles_by_user: &HashMap<Uuid, Vec<Uuid>>,
+    overwrites_by_channel: &HashMap<Uuid, Vec<ChannelPermissionOverwrite>>,
+    channels: &[ChannelReorderItem],
+) -> Vec<(Vec<Uuid>, Vec<ChannelReorderItem>)> {
+    let default_role_id = server_roles.iter().find(|r| r.is_default).map(|r| r.id);
+    let mut groups: HashMap<Vec<bool>, Vec<Uuid>> = HashMap::new();
+
+    for &uid in online_members {
+        let is_owner = uid == owner_id;
+        let user_roles = roles_by_user.get(&uid).map(Vec::as_slice).unwrap_or(&[]);
+        let base_perms = compute_base_permissions(is_owner, server_roles, user_roles);
+        let mask: Vec<bool> = channels
+            .iter()
+            .map(|ch| {
+                let ch_ows = overwrites_by_channel
+                    .get(&ch.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let ch_perms = compute_channel_permissions(
+                    is_owner,
+                    base_perms,
+                    default_role_id,
+                    user_roles,
+                    ch_ows,
+                );
+                has_permission(ch_perms, perm::VIEW_CHANNEL)
+            })
+            .collect();
+
+        groups.entry(mask).or_default().push(uid);
+    }
+
+    groups
+        .into_iter()
+        .map(|(mask, recipients)| {
+            let visible_channels = channels
+                .iter()
+                .zip(mask)
+                .filter_map(|(ch, can_view)| can_view.then_some(ch.clone()))
+                .collect();
+            (recipients, visible_channels)
+        })
+        .collect()
+}
+
+fn spawn_channels_reordered_broadcast(
+    pool: PgPool,
+    ws_hub: Arc<WsHub>,
+    server_id: Uuid,
+    categories: Vec<CategoryPositionItem>,
+    channels: Vec<ChannelReorderItem>,
+) {
+    tokio::spawn(async move {
+        if channels.is_empty() {
+            match get_server_member_ids(&pool, server_id).await {
+                Ok(member_ids) => {
+                    let online: Vec<Uuid> = member_ids
+                        .into_iter()
+                        .filter(|uid| ws_hub.is_user_online(*uid))
+                        .collect();
+                    if !online.is_empty() {
+                        ws_hub.broadcast_to_users(
+                            &online,
+                            &ServerWsEvent::ChannelsReordered {
+                                server_id,
+                                categories,
+                                channels: Vec::new(),
+                            },
+                        );
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        server_id = %server_id,
+                        error = %err,
+                        "Async WS broadcast ChannelsReordered member lookup failed"
+                    );
+                }
+            }
+            return;
+        }
+
+        let channel_ids: Vec<Uuid> = channels.iter().map(|c| c.id).collect();
+        let query_res = tokio::try_join!(
+            async {
+                sqlx::query_scalar::<_, Uuid>("SELECT owner_id FROM servers WHERE id = $1")
+                    .bind(server_id)
+                    .fetch_optional(&pool)
+                    .await
+                    .map_err(AppError::from)
+            },
+            get_server_member_ids(&pool, server_id),
+            async {
+                sqlx::query_as::<_, Role>(
+                    r#"
+                    SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
+                    FROM roles
+                    WHERE server_id = $1
+                    "#,
+                )
+                .bind(server_id)
+                .fetch_all(&pool)
+                .await
+                .map_err(AppError::from)
+            },
+            async {
+                sqlx::query_as::<_, ReorderMemberRoleRow>(
+                    "SELECT user_id, role_id FROM member_roles WHERE server_id = $1",
+                )
+                .bind(server_id)
+                .fetch_all(&pool)
+                .await
+                .map_err(AppError::from)
+            },
+            async {
+                sqlx::query_as::<_, ChannelPermissionOverwrite>(
+                    r#"
+                    SELECT channel_id, role_id, allow_bits, deny_bits
+                    FROM channel_permission_overwrites
+                    WHERE channel_id = ANY($1)
+                    "#,
+                )
+                .bind(&channel_ids)
+                .fetch_all(&pool)
+                .await
+                .map_err(AppError::from)
+            },
+        );
+
+        let (Some(owner_id), member_ids, server_roles, role_pairs, overwrites) = (match query_res {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                tracing::warn!(
+                    server_id = %server_id,
+                    error = %err,
+                    "Async WS broadcast ChannelsReordered permission lookup failed"
+                );
+                return;
+            }
+        }) else {
+            return;
+        };
+
+        let online_members: Vec<Uuid> = member_ids
+            .into_iter()
+            .filter(|uid| ws_hub.is_user_online(*uid))
+            .collect();
+        if online_members.is_empty() {
+            return;
+        }
+
+        let mut roles_by_user: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for pair in role_pairs {
+            roles_by_user
+                .entry(pair.user_id)
+                .or_default()
+                .push(pair.role_id);
+        }
+
+        let mut overwrites_by_channel: HashMap<Uuid, Vec<ChannelPermissionOverwrite>> =
+            HashMap::new();
+        for ow in overwrites {
+            overwrites_by_channel
+                .entry(ow.channel_id)
+                .or_default()
+                .push(ow);
+        }
+
+        let groups = build_reorder_broadcast_groups(
+            owner_id,
+            &online_members,
+            &server_roles,
+            &roles_by_user,
+            &overwrites_by_channel,
+            &channels,
+        );
+
+        for (recipients, visible_channels) in groups {
+            if categories.is_empty() && visible_channels.is_empty() {
+                continue;
+            }
+            ws_hub.broadcast_to_users(
+                &recipients,
+                &ServerWsEvent::ChannelsReordered {
+                    server_id,
+                    categories: categories.clone(),
+                    channels: visible_channels,
+                },
+            );
+        }
+    });
+}
+
+pub async fn reorder_channels(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(payload): Json<ReorderChannelsRequest>,
+) -> AppResult<Json<ReorderChannelsResponse>> {
+    let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
+    ctx.ensure_base_perm(
+        perm::MANAGE_CHANNELS,
+        "Bạn không có quyền sắp xếp kênh trong máy chủ này.",
+    )?;
+
+    let categories = payload.categories.unwrap_or_default();
+    let channels = payload.channels.unwrap_or_default();
+
+    if categories.len() > MAX_REORDER_ITEMS || channels.len() > MAX_REORDER_ITEMS {
+        return Err(AppError::BadRequest(format!(
+            "Mỗi danh sách sắp xếp không được vượt quá {MAX_REORDER_ITEMS} mục."
+        )));
+    }
+
+    if categories.is_empty() && channels.is_empty() {
+        return Ok(Json(ReorderChannelsResponse {
+            ok: true,
+            categories,
+            channels,
+        }));
+    }
+
+    let mut seen_categories = HashSet::with_capacity(categories.len());
+    let mut required_cat_ids = HashSet::with_capacity(categories.len() + channels.len());
+    for item in &categories {
+        if !seen_categories.insert(item.id) {
+            return Err(AppError::BadRequest(
+                "Danh sách sắp xếp danh mục chứa mục bị trùng lặp.".to_string(),
+            ));
+        }
+        if !(0..=MAX_REORDER_POSITION).contains(&item.position) {
+            return Err(AppError::BadRequest(format!(
+                "Vị trí sắp xếp phải nằm trong khoảng từ 0 đến {MAX_REORDER_POSITION}."
+            )));
+        }
+        required_cat_ids.insert(item.id);
+    }
+
+    let mut seen_channels = HashSet::with_capacity(channels.len());
+    for item in &channels {
+        if !seen_channels.insert(item.id) {
+            return Err(AppError::BadRequest(
+                "Danh sách sắp xếp kênh chứa mục bị trùng lặp.".to_string(),
+            ));
+        }
+        if !(0..=MAX_REORDER_POSITION).contains(&item.position) {
+            return Err(AppError::BadRequest(format!(
+                "Vị trí sắp xếp phải nằm trong khoảng từ 0 đến {MAX_REORDER_POSITION}."
+            )));
+        }
+        if let Some(cat_id) = item.category_id {
+            required_cat_ids.insert(cat_id);
+        }
+    }
+
+    let mut tx = state.pool.begin().await?;
+
+    if !required_cat_ids.is_empty() {
+        let req_cat_vec: Vec<Uuid> = required_cat_ids.into_iter().collect();
+        let found_cats = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM channel_categories WHERE server_id = $1 AND id = ANY($2) FOR SHARE",
+        )
+        .bind(server_id)
+        .bind(&req_cat_vec)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        if found_cats.len() != req_cat_vec.len() {
+            return Err(AppError::BadRequest(
+                "Một hoặc nhiều danh mục kênh không tồn tại hoặc không thuộc máy chủ này."
+                    .to_string(),
+            ));
+        }
+    }
+
+    if !channels.is_empty() {
+        let req_ch_ids: Vec<Uuid> = channels.iter().map(|c| c.id).collect();
+        let found_chs = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM channels WHERE server_id = $1 AND id = ANY($2) FOR NO KEY UPDATE",
+        )
+        .bind(server_id)
+        .bind(&req_ch_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        if found_chs.len() != req_ch_ids.len() {
+            return Err(AppError::BadRequest(
+                "Một hoặc nhiều kênh không tồn tại hoặc không thuộc máy chủ này.".to_string(),
+            ));
+        }
+
+        if !ctx.is_owner() && !has_permission(ctx.base_permissions, perm::ADMINISTRATOR) {
+            let overwrites = sqlx::query_as::<_, ChannelPermissionOverwrite>(
+                r#"
+                SELECT channel_id, role_id, allow_bits, deny_bits
+                FROM channel_permission_overwrites
+                WHERE channel_id = ANY($1)
+                "#,
+            )
+            .bind(&req_ch_ids)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            let mut ow_by_channel: HashMap<Uuid, Vec<ChannelPermissionOverwrite>> = HashMap::new();
+            for ow in overwrites {
+                ow_by_channel.entry(ow.channel_id).or_default().push(ow);
+            }
+
+            for ch_id in &req_ch_ids {
+                let ch_ows = ow_by_channel.get(ch_id).map(Vec::as_slice).unwrap_or(&[]);
+                let ch_perms = compute_channel_permissions(
+                    false,
+                    ctx.base_permissions,
+                    ctx.default_role_id,
+                    &ctx.member_role_ids,
+                    ch_ows,
+                );
+                if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
+                    return Err(AppError::Forbidden(
+                        "Bạn không có quyền di chuyển kênh riêng tư mà bạn không được phép xem."
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    if !categories.is_empty() {
+        let cat_ids: Vec<Uuid> = categories.iter().map(|c| c.id).collect();
+        let cat_positions: Vec<i32> = categories.iter().map(|c| c.position).collect();
+        sqlx::query(
+            r#"
+            UPDATE channel_categories AS cc
+            SET position = v.pos
+            FROM UNNEST($1::uuid[], $2::int4[]) AS v(id, pos)
+            WHERE cc.id = v.id AND cc.server_id = $3
+            "#,
+        )
+        .bind(&cat_ids)
+        .bind(&cat_positions)
+        .bind(server_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    if !channels.is_empty() {
+        let ch_ids: Vec<Uuid> = channels.iter().map(|c| c.id).collect();
+        let ch_positions: Vec<i32> = channels.iter().map(|c| c.position).collect();
+        let ch_categories: Vec<Option<Uuid>> = channels.iter().map(|c| c.category_id).collect();
+        sqlx::query(
+            r#"
+            UPDATE channels AS c
+            SET position = v.pos,
+                category_id = v.cat_id,
+                updated_at = NOW()
+            FROM UNNEST($1::uuid[], $2::int4[], $3::uuid[]) AS v(id, pos, cat_id)
+            WHERE c.id = v.id AND c.server_id = $4
+            "#,
+        )
+        .bind(&ch_ids)
+        .bind(&ch_positions)
+        .bind(&ch_categories)
+        .bind(server_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    spawn_channels_reordered_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        server_id,
+        categories.clone(),
+        channels.clone(),
+    );
+
+    Ok(Json(ReorderChannelsResponse {
+        ok: true,
+        categories,
+        channels,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reorder_broadcast_filters_out_private_channels_for_unauthorized_members() {
+        let server_id = Uuid::new_v4();
+        let owner_id = Uuid::new_v4();
+        let mod_user_id = Uuid::new_v4();
+        let regular_user_id = Uuid::new_v4();
+
+        let everyone_role_id = Uuid::new_v4();
+        let vip_role_id = Uuid::new_v4();
+
+        let roles = vec![
+            Role {
+                id: everyone_role_id,
+                server_id,
+                name: "@everyone".to_string(),
+                color: None,
+                permissions: perm::DEFAULT_EVERYONE,
+                position: 0,
+                is_default: true,
+                hoist: false,
+                created_at: Utc::now(),
+            },
+            Role {
+                id: vip_role_id,
+                server_id,
+                name: "VIP".to_string(),
+                color: None,
+                permissions: 0,
+                position: 1,
+                is_default: false,
+                hoist: false,
+                created_at: Utc::now(),
+            },
+        ];
+
+        let public_ch = ChannelReorderItem {
+            id: Uuid::new_v4(),
+            position: 0,
+            category_id: None,
+        };
+        let vip_private_ch = ChannelReorderItem {
+            id: Uuid::new_v4(),
+            position: 1,
+            category_id: Some(Uuid::new_v4()),
+        };
+        let owner_only_ch = ChannelReorderItem {
+            id: Uuid::new_v4(),
+            position: 2,
+            category_id: None,
+        };
+
+        let mut roles_by_user = HashMap::new();
+        roles_by_user.insert(mod_user_id, vec![vip_role_id]);
+
+        let mut overwrites_by_channel = HashMap::new();
+        overwrites_by_channel.insert(
+            vip_private_ch.id,
+            vec![
+                ChannelPermissionOverwrite {
+                    channel_id: vip_private_ch.id,
+                    role_id: everyone_role_id,
+                    allow_bits: 0,
+                    deny_bits: perm::VIEW_CHANNEL,
+                },
+                ChannelPermissionOverwrite {
+                    channel_id: vip_private_ch.id,
+                    role_id: vip_role_id,
+                    allow_bits: perm::VIEW_CHANNEL,
+                    deny_bits: 0,
+                },
+            ],
+        );
+        overwrites_by_channel.insert(
+            owner_only_ch.id,
+            vec![ChannelPermissionOverwrite {
+                channel_id: owner_only_ch.id,
+                role_id: everyone_role_id,
+                allow_bits: 0,
+                deny_bits: perm::VIEW_CHANNEL,
+            }],
+        );
+
+        let all_channels = vec![
+            public_ch.clone(),
+            vip_private_ch.clone(),
+            owner_only_ch.clone(),
+        ];
+        let groups = build_reorder_broadcast_groups(
+            owner_id,
+            &[owner_id, mod_user_id, regular_user_id],
+            &roles,
+            &roles_by_user,
+            &overwrites_by_channel,
+            &all_channels,
+        );
+
+        let find_for = |uid: Uuid| -> Vec<ChannelReorderItem> {
+            groups
+                .iter()
+                .find(|(users, _)| users.contains(&uid))
+                .map(|(_, chs)| chs.clone())
+                .unwrap_or_default()
+        };
+
+        assert_eq!(find_for(owner_id), all_channels);
+        assert_eq!(find_for(mod_user_id), vec![public_ch.clone(), vip_private_ch]);
+        assert_eq!(find_for(regular_user_id), vec![public_ch]);
+    }
+
+    #[test]
+    fn update_channel_category_double_option_deserializes_cleanly() {
+        let omitted: UpdateChannelRequest = serde_json::from_str(r#"{"name":"general"}"#).unwrap();
+        assert_eq!(omitted.category_id, None);
+
+        let explicit_null: UpdateChannelRequest =
+            serde_json::from_str(r#"{"category_id":null}"#).unwrap();
+        assert_eq!(explicit_null.category_id, Some(None));
+
+        let cat_id = Uuid::new_v4();
+        let assigned: UpdateChannelRequest =
+            serde_json::from_str(&format!(r#"{{"category_id":"{cat_id}"}}"#)).unwrap();
+        assert_eq!(assigned.category_id, Some(Some(cat_id)));
+    }
 }

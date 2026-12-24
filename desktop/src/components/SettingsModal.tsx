@@ -36,10 +36,13 @@ import { isTauriRuntime, updateGlobalShortcuts } from "../lib/tauriBridge";
 import { ACCENT_PRESETS, type AccentColorKey } from "../lib/theme";
 import {
   deleteWallpaperBlob,
-  loadWallpaperBlob,
+  loadWallpaperRecord,
   MAX_WALLPAPER_BYTES,
+  MAX_WALLPAPER_VIDEO_BYTES,
   optimizeWallpaperBlob,
-  saveWallpaperBlob,
+  prepareVideoWallpaper,
+  saveWallpaperRecord,
+  type WallpaperKind,
 } from "../lib/wallpaperDb";
 import { useAuthStore } from "../stores/authStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
@@ -133,6 +136,10 @@ export function SettingsModal({
   const customAccentHex = useSettingsStore((s) => s.customAccentHex);
   const customBackgroundUrl = useSettingsStore((s) => s.customBackgroundUrl);
   const hasLocalWallpaper = useSettingsStore((s) => s.hasLocalWallpaper);
+  const localWallpaperKind = useSettingsStore((s) => s.localWallpaperKind);
+  const localWallpaperTrimEndSec = useSettingsStore(
+    (s) => s.localWallpaperTrimEndSec,
+  );
   const wallpaperVersion = useSettingsStore((s) => s.wallpaperVersion);
   const backgroundDimming = useSettingsStore((s) => s.backgroundDimming);
   const backgroundBlur = useSettingsStore((s) => s.backgroundBlur);
@@ -170,8 +177,14 @@ export function SettingsModal({
     { type: "close" } | { type: "tab"; tab: UserSettingsTab } | null
   >(null);
   const [themeBgError, setThemeBgError] = useState<string | null>(null);
+  const [themeBgNotice, setThemeBgNotice] = useState<string | null>(null);
   const [wallpaperBusy, setWallpaperBusy] = useState(false);
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
+  const [localPreviewKind, setLocalPreviewKind] =
+    useState<WallpaperKind>("image");
+  const [localPreviewTrimEndSec, setLocalPreviewTrimEndSec] = useState<
+    number | null
+  >(null);
 
   const [capturingTarget, setCapturingTarget] = useState<ShortcutTarget>(null);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
@@ -289,13 +302,23 @@ export function SettingsModal({
     let objUrl: string | null = null;
     if (!isOpen || activeTab !== "theme" || !hasLocalWallpaper) {
       setLocalPreviewUrl(null);
+      setLocalPreviewKind("image");
+      setLocalPreviewTrimEndSec(null);
       return;
     }
-    void loadWallpaperBlob()
-      .then((blob) => {
-        if (!active || !blob) return;
-        objUrl = URL.createObjectURL(blob);
-        setLocalPreviewUrl(objUrl);
+    void loadWallpaperRecord()
+      .then((record) => {
+        if (!active || !record) return;
+        setLocalPreviewKind(record.kind);
+        setLocalPreviewTrimEndSec(record.trimEndSec ?? null);
+        const previewBlob =
+          record.kind === "video" ? record.posterBlob : record.blob;
+        if (previewBlob) {
+          objUrl = URL.createObjectURL(previewBlob);
+          setLocalPreviewUrl(objUrl);
+        } else {
+          setLocalPreviewUrl(null);
+        }
       })
       .catch(() => {});
     return () => {
@@ -558,6 +581,9 @@ export function SettingsModal({
     Math.min(100, Math.round(((voiceThresholdDb + 90) / 90) * 100)),
   );
 
+  const isVideoWallpaper =
+    hasLocalWallpaper &&
+    (localWallpaperKind === "video" || localPreviewKind === "video");
   const previewWallpaperSrc = hasLocalWallpaper
     ? localPreviewUrl
     : customBackgroundUrl.trim() || null;
@@ -1401,7 +1427,7 @@ export function SettingsModal({
                           Ảnh nền tùy chỉnh
                         </div>
                         <p className="mt-0.5 text-[11px] text-[#949ba4]">
-                          Dán liên kết ảnh hoặc chọn ảnh từ máy (tối đa 20MB, tự tối ưu kích thước mượt mà).
+                          Hỗ trợ ảnh tĩnh, GIF động hoặc video MP4/WebM (tối đa 20 MB, Full HD; video dài hơn 12 giây sẽ tự cắt còn 12 giây đầu).
                         </p>
                       </div>
 
@@ -1410,9 +1436,12 @@ export function SettingsModal({
                           type="button"
                           onClick={() => {
                             setThemeBgError(null);
+                            setThemeBgNotice(null);
                             void deleteWallpaperBlob().catch(() => {});
                             updateSettings({
                               hasLocalWallpaper: false,
+                              localWallpaperKind: "image",
+                              localWallpaperTrimEndSec: null,
                               customBackgroundUrl: "",
                             });
                             bumpWallpaperVersion();
@@ -1431,29 +1460,55 @@ export function SettingsModal({
                         </div>
                       )}
 
-                    {previewWallpaperSrc && (
+                    {(previewWallpaperSrc || isVideoWallpaper) && (
                       <div className="relative h-32 w-full overflow-hidden rounded-xl border border-[#1e1f22] bg-[#1e1f22]">
-                        <img
-                          src={previewWallpaperSrc}
-                          alt="Xem trước ảnh nền"
-                          className="h-full w-full object-cover"
-                          style={{
-                            filter:
-                              backgroundBlur > 0
-                                ? `blur(${backgroundBlur}px)`
-                                : undefined,
-                            transform:
-                              backgroundBlur > 0 ? "scale(1.04)" : undefined,
-                          }}
-                        />
+                        {previewWallpaperSrc ? (
+                          <img
+                            src={previewWallpaperSrc}
+                            alt="Xem trước ảnh nền"
+                            className="h-full w-full object-cover"
+                            style={
+                              isVideoWallpaper
+                                ? undefined
+                                : {
+                                    filter:
+                                      backgroundBlur > 0
+                                        ? `blur(${backgroundBlur}px)`
+                                        : undefined,
+                                    transform:
+                                      backgroundBlur > 0
+                                        ? "scale(1.04)"
+                                        : undefined,
+                                  }
+                            }
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center bg-[#18191c] text-xs text-[#949ba4]">
+                            Hình nền video đang hoạt động
+                          </div>
+                        )}
                         <div
                           className="absolute inset-0 bg-[#1c152b]"
                           style={{ opacity: backgroundDimming / 100 }}
                         />
+                        {isVideoWallpaper && (
+                          <div className="absolute top-2 left-2.5 rounded bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-white">
+                            {(localPreviewTrimEndSec ?? localWallpaperTrimEndSec)
+                              ? `Video · ${localPreviewTrimEndSec ?? localWallpaperTrimEndSec}s`
+                              : "Video"}
+                          </div>
+                        )}
                         <div className="absolute right-3 bottom-2 rounded bg-black/60 px-2 py-0.5 text-[10px] text-[#ede9fe]">
-                          Xem trước lớp phủ {backgroundDimming}% • Làm mờ{" "}
-                          {backgroundBlur}px
+                          {isVideoWallpaper
+                            ? `Xem trước lớp phủ ${backgroundDimming}%`
+                            : `Xem trước lớp phủ ${backgroundDimming}% • Làm mờ ${backgroundBlur}px`}
                         </div>
+                      </div>
+                    )}
+
+                    {themeBgNotice && (
+                      <div className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-200">
+                        {themeBgNotice}
                       </div>
                     )}
 
@@ -1473,12 +1528,15 @@ export function SettingsModal({
                         }
                         onChange={(e) => {
                           setThemeBgError(null);
+                          setThemeBgNotice(null);
                           const val = e.target.value;
                           if (val.trim()) {
                             void deleteWallpaperBlob().catch(() => {});
                             updateSettings({
                               customBackgroundUrl: val,
                               hasLocalWallpaper: false,
+                              localWallpaperKind: "image",
+                              localWallpaperTrimEndSec: null,
                             });
                           } else {
                             updateSettings({ customBackgroundUrl: val });
@@ -1491,19 +1549,27 @@ export function SettingsModal({
                       <input
                         ref={wallpaperInputRef}
                         type="file"
-                        accept="image/png,image/jpeg,image/webp,image/gif,image/*"
+                        accept="image/png,image/jpeg,image/webp,image/gif,image/*,video/mp4,video/webm"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           e.target.value = "";
                           if (!file) return;
                           setThemeBgError(null);
-                          if (!file.type.startsWith("image/")) {
+                          setThemeBgNotice(null);
+                          const isVideo =
+                            file.type === "video/mp4" ||
+                            file.type === "video/webm";
+                          if (!isVideo && !file.type.startsWith("image/")) {
                             setThemeBgError(
-                              "Vui lòng chọn tệp hình ảnh (PNG, JPG, WebP, GIF).",
+                              "Vui lòng chọn tệp ảnh (PNG, JPG, WebP, GIF) hoặc video (MP4, WebM).",
                             );
                             return;
                           }
-                          if (file.size > MAX_WALLPAPER_BYTES) {
+                          if (isVideo && file.size > MAX_WALLPAPER_VIDEO_BYTES) {
+                            setThemeBgError("Video hình nền tối đa 20 MB.");
+                            return;
+                          }
+                          if (!isVideo && file.size > MAX_WALLPAPER_BYTES) {
                             setThemeBgError(
                               "Ảnh nền cục bộ không được vượt quá 20MB.",
                             );
@@ -1511,12 +1577,35 @@ export function SettingsModal({
                           }
                           setWallpaperBusy(true);
                           try {
-                            const optimized = await optimizeWallpaperBlob(file);
-                            await saveWallpaperBlob(optimized);
-                            updateSettings({
-                              hasLocalWallpaper: true,
-                              customBackgroundUrl: "",
-                            });
+                            if (isVideo) {
+                              const { record, trimNotice } =
+                                await prepareVideoWallpaper(file);
+                              await saveWallpaperRecord(record);
+                              setThemeBgNotice(trimNotice);
+                              updateSettings({
+                                hasLocalWallpaper: true,
+                                localWallpaperKind: "video",
+                                localWallpaperTrimEndSec:
+                                  record.trimEndSec ?? null,
+                                customBackgroundUrl: "",
+                              });
+                            } else {
+                              const optimized =
+                                await optimizeWallpaperBlob(file);
+                              const kind: WallpaperKind =
+                                file.type === "image/gif" ? "gif" : "image";
+                              await saveWallpaperRecord({
+                                kind,
+                                blob: optimized,
+                              });
+                              setThemeBgNotice(null);
+                              updateSettings({
+                                hasLocalWallpaper: true,
+                                localWallpaperKind: kind,
+                                localWallpaperTrimEndSec: null,
+                                customBackgroundUrl: "",
+                              });
+                            }
                             bumpWallpaperVersion();
                           } catch (err) {
                             setThemeBgError(
@@ -1541,7 +1630,7 @@ export function SettingsModal({
                         {wallpaperBusy && (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         )}
-                        Chọn ảnh từ máy
+                        Chọn ảnh / video
                       </button>
                     </div>
 
@@ -1567,11 +1656,13 @@ export function SettingsModal({
                         />
                       </div>
 
-                      <div className="space-y-1">
+                      <div
+                        className={`space-y-1 ${isVideoWallpaper ? "opacity-60" : ""}`}
+                      >
                         <div className="flex items-center justify-between text-[11px] text-[#c4b5fd]">
                           <span>Độ mờ ảnh nền</span>
                           <strong className="text-white">
-                            {backgroundBlur}px
+                            {isVideoWallpaper ? "Tắt" : `${backgroundBlur}px`}
                           </strong>
                         </div>
                         <ZephordSlider
@@ -1579,6 +1670,7 @@ export function SettingsModal({
                           max={20}
                           step={1}
                           value={backgroundBlur}
+                          disabled={isVideoWallpaper}
                           onChange={(val) =>
                             updateSettings({
                               backgroundBlur: val,
@@ -1586,6 +1678,11 @@ export function SettingsModal({
                           }
                           ariaLabel="Độ mờ ảnh nền"
                         />
+                        {isVideoWallpaper && (
+                          <p className="text-[10px] text-[#949ba4]">
+                            Tự tắt với hình nền video để tối ưu GPU
+                          </p>
+                        )}
                       </div>
                     </div>
                   </section>

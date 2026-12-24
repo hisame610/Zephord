@@ -1,27 +1,37 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Hash, Lock, Volume2, X } from "lucide-react";
+import { AlertTriangle, Folder, Hash, Lock, Volume2, X } from "lucide-react";
 import { hasPermission, PERM } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
-import type { ChannelKind, Role, ServerMember } from "../types/api";
+import type {
+  ChannelCategory,
+  ChannelKind,
+  Role,
+  ServerMember,
+} from "../types/api";
+import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
 
 interface CreateChannelModalProps {
   serverId: string | null;
   defaultKind?: ChannelKind;
+  initialCategoryId?: string | null;
   onClose: () => void;
 }
 
 const EMPTY_ROLES: Role[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
+const EMPTY_CATEGORIES: ChannelCategory[] = [];
 
 export function CreateChannelModal({
   serverId,
   defaultKind = "text",
+  initialCategoryId = null,
   onClose,
 }: CreateChannelModalProps) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ChannelKind>(defaultKind);
   const [topic, setTopic] = useState("");
+  const [categoryId, setCategoryId] = useState<string>(initialCategoryId ?? "");
   const [isPrivate, setIsPrivate] = useState(false);
   const [allowedRoleIds, setAllowedRoleIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +41,11 @@ export function CreateChannelModal({
   const currentUser = useAuthStore((s) => s.user);
   const server = useChatStore((s) =>
     serverId ? (s.servers.find((sv) => sv.id === serverId) ?? null) : null,
+  );
+  const categories = useChatStore((s) =>
+    serverId
+      ? (s.categoriesByServer[serverId] ?? EMPTY_CATEGORIES)
+      : EMPTY_CATEGORIES,
   );
   const roles = useChatStore((s) =>
     serverId ? (s.rolesByServer[serverId] ?? EMPTY_ROLES) : EMPTY_ROLES,
@@ -116,6 +131,22 @@ export function CreateChannelModal({
     }
   }, [isPrivate, isOwnerOrAdmin, allowedRoleIds.length, myPreferredRoleIds]);
 
+  useEffect(() => {
+    setCategoryId(initialCategoryId ?? "");
+  }, [initialCategoryId, serverId]);
+
+  const categoryOptions = useMemo<ZephordSelectOption[]>(
+    () => [
+      { value: "", label: "Không thuộc danh mục" },
+      ...categories.map((cat) => ({
+        value: cat.id,
+        label: cat.name,
+        icon: <Folder className="h-3.5 w-3.5 text-[#949ba4]" />,
+      })),
+    ],
+    [categories],
+  );
+
   if (!serverId) return null;
 
   const willLockSelfOut =
@@ -176,6 +207,7 @@ export function CreateChannelModal({
       name: trimmed,
       kind,
       ...(kind === "text" && trimmedTopic ? { topic: trimmedTopic } : {}),
+      category_id: categoryId || null,
       is_private: isPrivate,
       ...(isPrivate ? { allowed_role_ids: allowedRoleIds } : {}),
     }).catch(() => {
@@ -271,6 +303,19 @@ export function CreateChannelModal({
                   ? "ring-rose-500/80 focus:ring-rose-500"
                   : "ring-transparent focus:ring-[#5865f2]"
               }`}
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[#b5bac1]">
+              Danh mục
+            </label>
+            <ZephordSelect
+              value={categoryId}
+              options={categoryOptions}
+              onChange={setCategoryId}
+              ariaLabel="Chọn danh mục kênh"
+              className="w-full"
             />
           </div>
 

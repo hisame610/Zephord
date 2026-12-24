@@ -93,6 +93,7 @@ export type ChannelKind = "text" | "voice";
 export interface Channel {
   id: string;
   server_id: string;
+  category_id?: string | null;
   name: string;
   kind: ChannelKind;
   topic?: string | null;
@@ -103,6 +104,25 @@ export interface Channel {
   unread_count: number;
   muted: boolean;
   my_permissions: number;
+}
+
+export interface ChannelCategory {
+  id: string;
+  server_id: string;
+  name: string;
+  position: number;
+  created_at: string;
+}
+
+export interface CategoryPositionItem {
+  id: string;
+  position: number;
+}
+
+export interface ChannelReorderItem {
+  id: string;
+  position: number;
+  category_id: string | null;
 }
 
 export interface ChannelReadStateResponse {
@@ -490,6 +510,27 @@ export type ServerWsEvent =
       type: "channel_deleted";
       server_id: string;
       channel_id: string;
+    }
+  | {
+      type: "category_created";
+      server_id: string;
+      category: ChannelCategory;
+    }
+  | {
+      type: "category_updated";
+      server_id: string;
+      category: ChannelCategory;
+    }
+  | {
+      type: "category_deleted";
+      server_id: string;
+      category_id: string;
+    }
+  | {
+      type: "channels_reordered";
+      server_id: string;
+      categories: CategoryPositionItem[];
+      channels: ChannelReorderItem[];
     }
   | {
       type: "channel_permissions_updated";

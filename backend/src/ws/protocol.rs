@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::models::{
-    channel::Channel,
+    channel::{CategoryPositionItem, CategoryResponse, Channel, ChannelReorderItem},
     dm::{DmChannelResponse, DmMessageResponse, FriendshipItemResponse},
     message::{MessageReactionSummary, MessageResponse},
     notification::NotificationActor,
@@ -180,6 +180,23 @@ pub enum ServerWsEvent {
     ChannelDeleted {
         server_id: Uuid,
         channel_id: Uuid,
+    },
+    CategoryCreated {
+        server_id: Uuid,
+        category: CategoryResponse,
+    },
+    CategoryUpdated {
+        server_id: Uuid,
+        category: CategoryResponse,
+    },
+    CategoryDeleted {
+        server_id: Uuid,
+        category_id: Uuid,
+    },
+    ChannelsReordered {
+        server_id: Uuid,
+        categories: Vec<CategoryPositionItem>,
+        channels: Vec<ChannelReorderItem>,
     },
     ChannelPermissionsUpdated {
         server_id: Uuid,

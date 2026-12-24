@@ -1,10 +1,13 @@
-import { FormEvent, useEffect, useState } from "react";
-import { Hash, Loader2, Shield, Trash2, Volume2, X } from "lucide-react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import { Folder, Hash, Loader2, Shield, Trash2, Volume2, X } from "lucide-react";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
-import type { Channel } from "../types/api";
+import type { Channel, ChannelCategory } from "../types/api";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
+import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
+
+const EMPTY_CATEGORIES: ChannelCategory[] = [];
 
 interface EditChannelModalProps {
   channel: Channel | null;
@@ -21,41 +24,82 @@ export function EditChannelModal({
   const updateChannel = useChatStore((s) => s.updateChannel);
   const deleteChannel = useChatStore((s) => s.deleteChannel);
 
+  const categories = useChatStore((s) =>
+    channel
+      ? (s.categoriesByServer[channel.server_id] ?? EMPTY_CATEGORIES)
+      : EMPTY_CATEGORIES,
+  );
+
   const [name, setName] = useState("");
   const [topic, setTopic] = useState("");
+  const [categoryId, setCategoryId] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<{
+    onConfirm: () => void;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!channel) return;
     setName(channel.name);
     setTopic(channel.topic ?? "");
+    setCategoryId(channel.category_id ?? "");
     setError(null);
     setSaving(false);
     setDeleting(false);
     setConfirmDeleteOpen(false);
+    setPendingDiscardAction(null);
   }, [channel]);
+
+  const categoryOptions = useMemo<ZephordSelectOption[]>(
+    () => [
+      { value: "", label: "Không thuộc danh mục" },
+      ...categories.map((cat) => ({
+        value: cat.id,
+        label: cat.name,
+        icon: <Folder className="h-3.5 w-3.5 text-[#949ba4]" />,
+      })),
+    ],
+    [categories],
+  );
+
+  const isTextChannel = channel?.kind === "text";
+  const initialCategoryId = channel?.category_id ?? "";
+  const isDirty = Boolean(
+    channel &&
+      (name.trim() !== channel.name ||
+        (isTextChannel && topic.trim() !== (channel.topic ?? "")) ||
+        categoryId !== initialCategoryId),
+  );
+
+  const requestClose = (onConfirmed?: () => void) => {
+    if (saving || deleting) return;
+    if (isDirty) {
+      setPendingDiscardAction({ onConfirm: onConfirmed ?? onClose });
+      return;
+    }
+    (onConfirmed ?? onClose)();
+  };
 
   useEffect(() => {
     if (!channel || confirmDeleteOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        if (saving || deleting || pendingDiscardAction) return;
+        requestClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [channel, confirmDeleteOpen, onClose]);
+  }, [channel, confirmDeleteOpen, saving, deleting, pendingDiscardAction, isDirty, onClose]);
 
   if (!channel) return null;
 
-  const isTextChannel = channel.kind === "text";
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!token) return;
+    if (!token || !isDirty) return;
 
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -79,6 +123,9 @@ export function EditChannelModal({
       await updateChannel(token, channel.id, {
         name: trimmedName,
         ...(isTextChannel ? { topic: trimmedTopic || null } : {}),
+        ...(categoryId !== initialCategoryId
+          ? { category_id: categoryId || null }
+          : {}),
       });
       onClose();
     } catch (err) {
@@ -108,9 +155,7 @@ export function EditChannelModal({
     <>
       <div
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-        onClick={() => {
-          if (!saving && !deleting) onClose();
-        }}
+        onClick={() => requestClose()}
       >
         <div
           className="w-full max-w-lg rounded-2xl border border-[#1e1f22] bg-[#313338] p-6 shadow-2xl"
@@ -129,7 +174,7 @@ export function EditChannelModal({
             </div>
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => requestClose()}
               disabled={saving || deleting}
               className="rounded-lg p-1 text-[#949ba4] transition hover:bg-[#404249] hover:text-white disabled:opacity-50"
             >
@@ -158,6 +203,19 @@ export function EditChannelModal({
                 }}
                 placeholder={isTextChannel ? "tên-kênh" : "Tên phòng thoại"}
                 className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[#5865f2]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-[#b5bac1]">
+                Danh mục
+              </label>
+              <ZephordSelect
+                value={categoryId}
+                options={categoryOptions}
+                onChange={setCategoryId}
+                ariaLabel="Chọn danh mục kênh"
+                className="w-full"
               />
             </div>
 
@@ -202,8 +260,10 @@ export function EditChannelModal({
                 type="button"
                 onClick={() => {
                   const target = channel;
-                  onClose();
-                  onOpenPermissions(target);
+                  requestClose(() => {
+                    onClose();
+                    onOpenPermissions(target);
+                  });
                 }}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#b545f0]/45 bg-[#b545f0]/15 px-3 py-1.5 text-xs font-semibold text-[#f0abfc] transition hover:bg-[#b545f0]/25"
               >
@@ -227,14 +287,14 @@ export function EditChannelModal({
                 <button
                   type="button"
                   disabled={saving || deleting}
-                  onClick={onClose}
+                  onClick={() => requestClose()}
                   className="rounded-lg px-4 py-2 text-xs font-semibold text-[#dbdee1] hover:underline disabled:opacity-50"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  disabled={saving || deleting}
+                  disabled={saving || deleting || !isDirty}
                   className="btn-accent-gradient inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-60"
                 >
                   {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -259,6 +319,21 @@ export function EditChannelModal({
         onConfirm={() => void handleConfirmDelete()}
         onCancel={() => {
           if (!deleting) setConfirmDeleteOpen(false);
+        }}
+      />
+
+      <ZephordConfirmModal
+        open={pendingDiscardAction !== null}
+        variant="danger"
+        title="Thay đổi chưa lưu"
+        description="Bạn có thay đổi chưa lưu, bỏ qua và thoát?"
+        confirmLabel="Bỏ qua và tiếp tục"
+        cancelLabel="Ở lại chỉnh sửa"
+        onCancel={() => setPendingDiscardAction(null)}
+        onConfirm={() => {
+          const action = pendingDiscardAction;
+          setPendingDiscardAction(null);
+          action?.onConfirm();
         }}
       />
     </>

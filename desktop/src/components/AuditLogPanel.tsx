@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Ban,
   ClipboardList,
+  Folder,
   Hash,
   Link2,
   Loader2,
@@ -66,6 +67,12 @@ function getActionBadge(actionType: string) {
     return {
       icon: Hash,
       className: "border-sky-500/35 bg-sky-500/15 text-sky-300",
+    };
+  }
+  if (actionType.startsWith("category.")) {
+    return {
+      icon: Folder,
+      className: "border-fuchsia-500/35 bg-fuchsia-500/15 text-fuchsia-300",
     };
   }
   if (actionType.startsWith("role.")) {
@@ -147,6 +154,27 @@ function renderActionDescription(log: AuditLogItem) {
         <>
           đã cập nhật quyền truy cập kênh{" "}
           <span className="font-semibold text-white">#{target}</span>
+        </>
+      );
+    case "category.create":
+      return (
+        <>
+          đã tạo danh mục{" "}
+          <span className="font-semibold text-white">{target}</span>
+        </>
+      );
+    case "category.update":
+      return (
+        <>
+          đã cập nhật danh mục{" "}
+          <span className="font-semibold text-white">{target}</span>
+        </>
+      );
+    case "category.delete":
+      return (
+        <>
+          đã xóa danh mục{" "}
+          <span className="font-semibold text-rose-300">{target}</span>
         </>
       );
     case "role.create":
@@ -297,6 +325,12 @@ function buildMetadataDetails(log: AuditLogItem): string[] {
           ? `Chủ đề mới: "${newTopic}"`
           : "Đã xóa chủ đề kênh",
       );
+    }
+  } else if (log.action_type === "category.update") {
+    const oldName = typeof m.old_name === "string" ? m.old_name : null;
+    const newName = typeof m.new_name === "string" ? m.new_name : null;
+    if (oldName && newName && oldName !== newName) {
+      details.push(`Đổi tên: "${oldName}" -> "${newName}"`);
     }
   } else if (log.action_type === "channel.overwrite_update") {
     if (typeof m.role_name === "string" && m.role_name.trim()) {

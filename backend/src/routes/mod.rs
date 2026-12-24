@@ -174,6 +174,18 @@ pub fn router() -> Router<AppState> {
             post(servers::create_channel),
         )
         .route(
+            "/api/v1/servers/{id}/channels/reorder",
+            put(channels::reorder_channels),
+        )
+        .route(
+            "/api/v1/servers/{id}/categories",
+            get(channels::list_categories).post(channels::create_category),
+        )
+        .route(
+            "/api/v1/servers/{id}/categories/{category_id}",
+            patch(channels::update_category).delete(channels::delete_category),
+        )
+        .route(
             "/api/v1/servers/{id}/roles",
             get(roles::list_roles).post(roles::create_role),
         )

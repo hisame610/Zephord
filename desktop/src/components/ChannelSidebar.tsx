@@ -5,7 +5,9 @@ import {
   BellOff,
   CheckCheck,
   ChevronDown,
+  ChevronRight,
   Eye,
+  FolderPlus,
   Hash,
   HeadphoneOff,
   Lock,
@@ -35,27 +37,31 @@ import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
   Channel,
+  ChannelCategory,
   ChannelKind,
   ChannelPermissionOverwrite,
+  ChannelReorderItem,
   Role,
   ServerMember,
   VoiceParticipantState,
   VoicePresenceState,
 } from "../types/api";
 import { Avatar } from "./Avatar";
+import { CategoryModal } from "./CategoryModal";
 import { EditChannelModal } from "./EditChannelModal";
 import { GamingModePill } from "./GamingModePill";
 import { UserPanel } from "./UserPanel";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 
 interface ChannelSidebarProps {
-  onOpenCreateChannel: (kind: ChannelKind) => void;
+  onOpenCreateChannel: (kind: ChannelKind, categoryId?: string | null) => void;
   onOpenInvite: () => void;
   onOpenServerSettings: () => void;
   onOpenChannelPermissions: (channel: Channel) => void;
   onOpenGamingSettings: () => void;
 }
 
+const EMPTY_CATEGORIES: ChannelCategory[] = [];
 const EMPTY_ROLES: Role[] = [];
 const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
@@ -63,6 +69,44 @@ const EMPTY_VOICE_PRESENCE: VoicePresenceState[] = [];
 const EMPTY_WATCHED_IDS: string[] = [];
 const EMPTY_VOICE_PARTICIPANTS: VoiceParticipantState[] = [];
 const EMPTY_LK_MAP = new Map<string, VoiceParticipantState>();
+
+function getCollapsedStorageKey(userId: string | null): string {
+  return `zephord_collapsed_categories_${userId ?? "anon"}`;
+}
+
+function loadCollapsedCategories(userId: string | null): Set<string> {
+  try {
+    const raw = localStorage.getItem(getCollapsedStorageKey(userId));
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((x): x is string => typeof x === "string"))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsedCategories(userId: string | null, set: Set<string>): void {
+  try {
+    localStorage.setItem(
+      getCollapsedStorageKey(userId),
+      JSON.stringify(Array.from(set)),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+type DragItem =
+  | { kind: "channel"; channel: Channel }
+  | { kind: "category"; categoryId: string };
+
+type DropTarget =
+  | { kind: "channel"; channelId: string; position: "before" | "after" }
+  | { kind: "category-header"; categoryId: string; position: "before" | "after" }
+  | { kind: "category-body"; categoryId: string }
+  | { kind: "uncategorized" };
 
 interface MergedVoiceMember {
   userId: string;
@@ -622,6 +666,11 @@ export function ChannelSidebar({
       ? (s.membersByServer[s.activeServerId] ?? EMPTY_MEMBERS)
       : EMPTY_MEMBERS,
   );
+  const activeCategories = useChatStore((s) =>
+    s.activeServerId
+      ? (s.categoriesByServer[s.activeServerId] ?? EMPTY_CATEGORIES)
+      : EMPTY_CATEGORIES,
+  );
   const activeRoles = useChatStore((s) =>
     s.activeServerId
       ? (s.rolesByServer[s.activeServerId] ?? EMPTY_ROLES)
@@ -642,6 +691,8 @@ export function ChannelSidebar({
   const toggleChannelMute = useChatStore((s) => s.toggleChannelMute);
   const leaveServer = useChatStore((s) => s.leaveServer);
   const deleteChannel = useChatStore((s) => s.deleteChannel);
+  const deleteCategory = useChatStore((s) => s.deleteCategory);
+  const reorderServerChannels = useChatStore((s) => s.reorderServerChannels);
   const openProfilePopout = useChatStore((s) => s.openProfilePopout);
   const openVoiceContextMenu = useChatStore((s) => s.openVoiceContextMenu);
 
@@ -655,11 +706,18 @@ export function ChannelSidebar({
   const toggleWatchStream = useVoiceStore((s) => s.toggleWatchStream);
   const userVolumes = useSettingsStore((s) => s.userVolumes);
   const localMutedUsers = useSettingsStore((s) => s.localMutedUsers);
+  const unreadByChannel = useNotificationStore((s) => s.unreadByChannel);
+  const mentionsByChannel = useNotificationStore((s) => s.mentionsByChannel);
   const mutedChannelIds = useNotificationStore((s) => s.mutedChannelIds);
   const markChannelRead = useNotificationStore((s) => s.markChannelRead);
 
   const [channelContextMenu, setChannelContextMenu] = useState<{
     channel: Channel;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [categoryContextMenu, setCategoryContextMenu] = useState<{
+    category: ChannelCategory;
     x: number;
     y: number;
   } | null>(null);
@@ -670,12 +728,33 @@ export function ChannelSidebar({
   const [deletingContextChannel, setDeletingContextChannel] =
     useState<Channel | null>(null);
   const [deletingChannelLoading, setDeletingChannelLoading] = useState(false);
+  const [categoryModalState, setCategoryModalState] = useState<{
+    open: boolean;
+    category: ChannelCategory | null;
+  }>({ open: false, category: null });
+  const [deletingCategory, setDeletingCategory] =
+    useState<ChannelCategory | null>(null);
+  const [deletingCategoryLoading, setDeletingCategoryLoading] = useState(false);
+  const [collapsedCategoryIds, setCollapsedCategoryIds] = useState<Set<string>>(
+    () => loadCollapsedCategories(currentUserId),
+  );
+  const [draggedItem, setDraggedItem] = useState<DragItem | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+
+  useEffect(() => {
+    setCollapsedCategoryIds(loadCollapsedCategories(currentUserId));
+  }, [currentUserId]);
 
   useEffect(() => {
     setServerMenuOpen(false);
     setConfirmLeaveOpen(false);
     setEditingChannel(null);
     setDeletingContextChannel(null);
+    setCategoryContextMenu(null);
+    setCategoryModalState({ open: false, category: null });
+    setDeletingCategory(null);
+    setDraggedItem(null);
+    setDropTarget(null);
   }, [activeServerId]);
 
   useEffect(() => {
@@ -693,10 +772,16 @@ export function ChannelSidebar({
   }, [serverMenuOpen]);
 
   useEffect(() => {
-    if (!channelContextMenu) return;
-    const handleClose = () => setChannelContextMenu(null);
+    if (!channelContextMenu && !categoryContextMenu) return;
+    const handleClose = () => {
+      setChannelContextMenu(null);
+      setCategoryContextMenu(null);
+    };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setChannelContextMenu(null);
+      if (e.key === "Escape") {
+        setChannelContextMenu(null);
+        setCategoryContextMenu(null);
+      }
     };
     window.addEventListener("click", handleClose);
     window.addEventListener("keydown", handleKeyDown);
@@ -704,15 +789,42 @@ export function ChannelSidebar({
       window.removeEventListener("click", handleClose);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [channelContextMenu]);
+  }, [channelContextMenu, categoryContextMenu]);
 
   const handleOpenChannelContextMenu = useCallback(
     (channel: Channel, clientX: number, clientY: number) => {
       const x = Math.min(clientX, window.innerWidth - 220);
       const y = Math.min(clientY, window.innerHeight - 210);
+      setCategoryContextMenu(null);
       setChannelContextMenu({ channel, x, y });
     },
     [],
+  );
+
+  const handleOpenCategoryContextMenu = useCallback(
+    (category: ChannelCategory, clientX: number, clientY: number) => {
+      const x = Math.min(clientX, window.innerWidth - 210);
+      const y = Math.min(clientY, window.innerHeight - 140);
+      setChannelContextMenu(null);
+      setCategoryContextMenu({ category, x, y });
+    },
+    [],
+  );
+
+  const toggleCategoryCollapse = useCallback(
+    (categoryId: string) => {
+      setCollapsedCategoryIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(categoryId)) {
+          next.delete(categoryId);
+        } else {
+          next.add(categoryId);
+        }
+        saveCollapsedCategories(currentUserId, next);
+        return next;
+      });
+    },
+    [currentUserId],
   );
 
   const activeServer = useMemo(
@@ -752,18 +864,38 @@ export function ChannelSidebar({
     return map;
   }, [activeServer, currentUserId, activeRoles, activeOverwrites, rolePreview]);
 
-  const { textChannels, voiceChannels } = useMemo(() => {
+  const { visibleChannels, textChannels, voiceChannels } = useMemo(() => {
     const visible =
       activeServer?.channels.filter((ch) => {
         if (isOwner) return true;
         const perms = channelPermMap.get(ch.id) ?? ch.my_permissions;
         return hasPermission(perms, PERM.VIEW_CHANNEL);
       }) ?? [];
+    const sorted = [...visible].sort(
+      (a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at),
+    );
     return {
-      textChannels: visible.filter((c) => c.kind === "text"),
-      voiceChannels: visible.filter((c) => c.kind === "voice"),
+      visibleChannels: sorted,
+      textChannels: sorted.filter((c) => c.kind === "text"),
+      voiceChannels: sorted.filter((c) => c.kind === "voice"),
     };
   }, [activeServer, isOwner, channelPermMap]);
+
+  const { uncategorizedChannels, channelsByCategoryId } = useMemo(() => {
+    const uncategorized: Channel[] = [];
+    const byCat = new Map<string, Channel[]>();
+    for (const cat of activeCategories) {
+      byCat.set(cat.id, []);
+    }
+    for (const ch of visibleChannels) {
+      if (ch.category_id && byCat.has(ch.category_id)) {
+        byCat.get(ch.category_id)!.push(ch);
+      } else {
+        uncategorized.push(ch);
+      }
+    }
+    return { uncategorizedChannels: uncategorized, channelsByCategoryId: byCat };
+  }, [visibleChannels, activeCategories]);
 
   const privateChannelIds = useMemo(() => {
     const set = new Set<string>();
@@ -816,6 +948,7 @@ export function ChannelSidebar({
 
   const myMember = currentUserId ? serverMemberMap.get(currentUserId) : undefined;
   const selfTimedOut = isTimedOut(myMember?.timeout_until);
+  const canManageLayout = canManageChannels && !selfTimedOut;
 
   const handleQuickToggleStream = useCallback(
     (streamId: string) => {
@@ -927,6 +1060,337 @@ export function ChannelSidebar({
     }
   };
 
+  const handleConfirmDeleteCategory = async () => {
+    if (!token || !activeServer || !deletingCategory) return;
+    setDeletingCategoryLoading(true);
+    try {
+      await deleteCategory(token, activeServer.id, deletingCategory.id);
+      setDeletingCategory(null);
+    } catch {
+      setDeletingCategory(null);
+    } finally {
+      setDeletingCategoryLoading(false);
+    }
+  };
+
+  const clearDragState = useCallback(() => {
+    setDraggedItem(null);
+    setDropTarget(null);
+  }, []);
+
+  const commitChannelMove = useCallback(
+    (
+      draggedChannel: Channel,
+      targetCategoryId: string | null,
+      insertIndex: number,
+    ) => {
+      if (!token || !activeServer || !canManageLayout) return;
+      const isFlatMode = activeCategories.length === 0;
+
+      if (isFlatMode) {
+        const list = (
+          draggedChannel.kind === "text" ? textChannels : voiceChannels
+        ).filter((c) => c.id !== draggedChannel.id);
+        const clamped = Math.max(0, Math.min(insertIndex, list.length));
+        list.splice(clamped, 0, draggedChannel);
+        const updates: ChannelReorderItem[] = list.map((ch, idx) => ({
+          id: ch.id,
+          position: idx,
+          category_id: ch.category_id ?? null,
+        }));
+        const prevById = new Map(activeServer.channels.map((ch) => [ch.id, ch]));
+        const hasChange = updates.some((u) => {
+          const prev = prevById.get(u.id);
+          return (
+            !prev ||
+            prev.position !== u.position ||
+            (prev.category_id ?? null) !== (u.category_id ?? null)
+          );
+        });
+        if (!hasChange) return;
+        void reorderServerChannels(token, activeServer.id, {
+          channels: updates,
+        }).catch(() => {});
+        return;
+      }
+
+      const sourceCategoryId = draggedChannel.category_id ?? null;
+      const getGroupList = (catId: string | null) =>
+        catId === null
+          ? [...uncategorizedChannels]
+          : [...(channelsByCategoryId.get(catId) ?? [])];
+
+      const targetList = getGroupList(targetCategoryId).filter(
+        (c) => c.id !== draggedChannel.id,
+      );
+      const clamped = Math.max(0, Math.min(insertIndex, targetList.length));
+      targetList.splice(clamped, 0, {
+        ...draggedChannel,
+        category_id: targetCategoryId,
+      });
+
+      const updates: ChannelReorderItem[] = targetList.map((ch, idx) => ({
+        id: ch.id,
+        position: idx,
+        category_id: targetCategoryId,
+      }));
+
+      if (sourceCategoryId !== targetCategoryId) {
+        const sourceList = getGroupList(sourceCategoryId).filter(
+          (c) => c.id !== draggedChannel.id,
+        );
+        sourceList.forEach((ch, idx) => {
+          updates.push({
+            id: ch.id,
+            position: idx,
+            category_id: sourceCategoryId,
+          });
+        });
+      }
+
+      if (updates.length > 0) {
+        const prevById = new Map(activeServer.channels.map((ch) => [ch.id, ch]));
+        const hasChange = updates.some((u) => {
+          const prev = prevById.get(u.id);
+          return (
+            !prev ||
+            prev.position !== u.position ||
+            (prev.category_id ?? null) !== (u.category_id ?? null)
+          );
+        });
+        if (!hasChange) return;
+        void reorderServerChannels(token, activeServer.id, {
+          channels: updates,
+        }).catch(() => {});
+      }
+    },
+    [
+      token,
+      activeServer,
+      canManageLayout,
+      activeCategories.length,
+      textChannels,
+      voiceChannels,
+      uncategorizedChannels,
+      channelsByCategoryId,
+      reorderServerChannels,
+    ],
+  );
+
+  const commitCategoryMove = useCallback(
+    (draggedCatId: string, targetCatId: string, position: "before" | "after") => {
+      if (!token || !activeServer || !canManageLayout) return;
+      if (draggedCatId === targetCatId) return;
+      const list = activeCategories.filter((c) => c.id !== draggedCatId);
+      const draggedCat = activeCategories.find((c) => c.id === draggedCatId);
+      if (!draggedCat) return;
+      const targetIdx = list.findIndex((c) => c.id === targetCatId);
+      if (targetIdx === -1) return;
+      const insertIdx = position === "before" ? targetIdx : targetIdx + 1;
+      list.splice(insertIdx, 0, draggedCat);
+      const updates = list.map((cat, idx) => ({ id: cat.id, position: idx }));
+      const prevPosById = new Map(
+        activeCategories.map((cat) => [cat.id, cat.position]),
+      );
+      if (!updates.some((u) => prevPosById.get(u.id) !== u.position)) return;
+      void reorderServerChannels(token, activeServer.id, {
+        categories: updates,
+      }).catch(() => {});
+    },
+    [token, activeServer, canManageLayout, activeCategories, reorderServerChannels],
+  );
+
+  const shouldShowWhenCollapsed = useCallback(
+    (channel: Channel) => {
+      if (channel.id === activeChannelId) return true;
+      const isMuted = Boolean(
+        channel.muted || mutedChannelIds.includes(channel.id),
+      );
+      const hasMention =
+        (mentionCountByChannel[channel.id] ?? 0) > 0 ||
+        (mentionsByChannel[channel.id] ?? 0) > 0;
+      const hasUnread =
+        !isMuted &&
+        (Boolean(unreadByChannel[channel.id]) || channel.unread_count > 0);
+      if (hasMention || hasUnread) return true;
+      if (channel.kind === "voice") {
+        const hasUsers = (voicePresenceByChannel[channel.id]?.length ?? 0) > 0;
+        const isConnected =
+          voiceChannelId === channel.id &&
+          voiceConnectionState !== "disconnected";
+        if (hasUsers || isConnected) return true;
+      }
+      return false;
+    },
+    [
+      activeChannelId,
+      mutedChannelIds,
+      mentionCountByChannel,
+      mentionsByChannel,
+      unreadByChannel,
+      voicePresenceByChannel,
+      voiceChannelId,
+      voiceConnectionState,
+    ],
+  );
+
+  const renderChannelRow = (channel: Channel) => {
+    const isDropBefore =
+      dropTarget?.kind === "channel" &&
+      dropTarget.channelId === channel.id &&
+      dropTarget.position === "before";
+    const isDropAfter =
+      dropTarget?.kind === "channel" &&
+      dropTarget.channelId === channel.id &&
+      dropTarget.position === "after";
+
+    const isConnectedHere =
+      voiceChannelId === channel.id && voiceConnectionState !== "disconnected";
+    const effChannelPerms =
+      channelPermMap.get(channel.id) ?? channel.my_permissions;
+    const canConnectVoice =
+      !selfTimedOut &&
+      (isOwner || hasPermission(effChannelPerms, PERM.CONNECT_VOICE));
+    const canSpeakVoice =
+      isOwner || hasPermission(effChannelPerms, PERM.SPEAK_VOICE);
+    const canStreamVideo =
+      isOwner || hasPermission(effChannelPerms, PERM.STREAM_VIDEO);
+    const canUseSoundboard =
+      isOwner || hasPermission(effChannelPerms, PERM.USE_SOUNDBOARD);
+
+    return (
+      <div
+        key={channel.id}
+        draggable={canManageLayout}
+        onDragStart={(e) => {
+          if (!canManageLayout) return;
+          e.stopPropagation();
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", channel.id);
+          setDraggedItem({ kind: "channel", channel });
+        }}
+        onDragOver={(e) => {
+          if (!canManageLayout || !draggedItem || draggedItem.kind !== "channel") {
+            return;
+          }
+          if (draggedItem.channel.id === channel.id) {
+            e.stopPropagation();
+            return;
+          }
+          if (
+            activeCategories.length === 0 &&
+            draggedItem.channel.kind !== channel.kind
+          ) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const pos =
+            e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+          if (
+            dropTarget?.kind !== "channel" ||
+            dropTarget.channelId !== channel.id ||
+            dropTarget.position !== pos
+          ) {
+            setDropTarget({ kind: "channel", channelId: channel.id, position: pos });
+          }
+        }}
+        onDrop={(e) => {
+          if (!canManageLayout || !draggedItem || draggedItem.kind !== "channel") {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const pos =
+            e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+          const targetCatId = channel.category_id ?? null;
+          const groupList =
+            activeCategories.length === 0
+              ? (channel.kind === "text" ? textChannels : voiceChannels).filter(
+                  (c) => c.id !== draggedItem.channel.id,
+                )
+              : (targetCatId === null
+                  ? uncategorizedChannels
+                  : channelsByCategoryId.get(targetCatId) ?? []
+                ).filter((c) => c.id !== draggedItem.channel.id);
+          const idx = groupList.findIndex((c) => c.id === channel.id);
+          const insertIdx =
+            idx === -1 ? groupList.length : pos === "before" ? idx : idx + 1;
+          commitChannelMove(draggedItem.channel, targetCatId, insertIdx);
+          clearDragState();
+        }}
+        onDragEnd={clearDragState}
+        className="relative"
+      >
+        {isDropBefore && (
+          <div className="pointer-events-none absolute -top-0.5 right-1 left-1 z-20 h-0.5 rounded-full bg-[#e879f9] shadow-[0_0_8px_#e879f9]" />
+        )}
+        {channel.kind === "text" ? (
+          <TextChannelRow
+            channel={channel}
+            isActive={channel.id === activeChannelId}
+            isPrivate={privateChannelIds.has(channel.id)}
+            mentionCount={mentionCountByChannel[channel.id] ?? 0}
+            canManageChannels={canManageChannels}
+            canManageChannelPerms={canManageChannelPerms}
+            onSelectTextChannel={handleSelectTextChannel}
+            onOpenEditChannel={handleOpenEditChannel}
+            onOpenChannelPermissions={onOpenChannelPermissions}
+            onToggleMute={handleToggleChannelMute}
+            onOpenContextMenu={handleOpenChannelContextMenu}
+          />
+        ) : (
+          <VoiceChannelRow
+            channel={channel}
+            isConnectedHere={isConnectedHere}
+            isChatActive={channel.id === activeChannelId}
+            isPrivate={privateChannelIds.has(channel.id)}
+            canConnectVoice={canConnectVoice}
+            canSpeakVoice={canSpeakVoice}
+            canStreamVideo={canStreamVideo}
+            canUseSoundboard={canUseSoundboard}
+            canManageChannels={canManageChannels}
+            canManageChannelPerms={canManageChannelPerms}
+            selfTimedOut={selfTimedOut}
+            mentionCount={mentionCountByChannel[channel.id] ?? 0}
+            voiceVideoCount={isConnectedHere ? voiceVideoCount : 0}
+            currentUserId={currentUserId}
+            currentUserAvatarUrl={currentUserAvatarUrl}
+            wsPresence={
+              voicePresenceByChannel[channel.id] ?? EMPTY_VOICE_PRESENCE
+            }
+            voiceParticipants={
+              isConnectedHere ? voiceParticipants : EMPTY_VOICE_PARTICIPANTS
+            }
+            livekitByIdentity={
+              isConnectedHere ? livekitByIdentity : EMPTY_LK_MAP
+            }
+            serverMemberMap={serverMemberMap}
+            localMutedUsers={localMutedUsers}
+            userVolumes={userVolumes}
+            watchedStreamIds={
+              isConnectedHere ? watchedStreamIds : EMPTY_WATCHED_IDS
+            }
+            onJoinVoice={handleJoinVoice}
+            onOpenVoiceStage={handleOpenVoiceStage}
+            onOpenChannelChat={handleOpenChannelChat}
+            onOpenEditChannel={handleOpenEditChannel}
+            onOpenChannelPermissions={onOpenChannelPermissions}
+            onOpenContextMenu={handleOpenChannelContextMenu}
+            onOpenProfilePopout={openProfilePopout}
+            onOpenVoiceContextMenu={openVoiceContextMenu}
+            onQuickToggleStream={handleQuickToggleStream}
+          />
+        )}
+        {isDropAfter && (
+          <div className="pointer-events-none absolute right-1 -bottom-0.5 left-1 z-20 h-0.5 rounded-full bg-[#e879f9] shadow-[0_0_8px_#e879f9]" />
+        )}
+      </div>
+    );
+  };
+
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col bg-[#2b2d31]">
       <div className="relative flex h-12 shrink-0 items-center justify-between border-b border-[#1e1f22] px-3">
@@ -1013,6 +1477,20 @@ export function ChannelSidebar({
               </button>
             )}
 
+            {canManageLayout && (
+              <button
+                type="button"
+                onClick={() => {
+                  setServerMenuOpen(false);
+                  setCategoryModalState({ open: true, category: null });
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+              >
+                <span>Tạo danh mục</span>
+                <FolderPlus className="h-3.5 w-3.5 text-[#b4a7d6]" />
+              </button>
+            )}
+
             {!isRealOwner && (
               <>
                 {(canCreateInvite ||
@@ -1051,7 +1529,7 @@ export function ChannelSidebar({
           <div className="px-2 py-6 text-center text-xs text-[#949ba4]">
             Chưa có Máy chủ nào. Bấm dấu + ở cột trái để tạo hoặc tham gia.
           </div>
-        ) : (
+        ) : activeCategories.length === 0 ? (
           <div className="space-y-5">
             {/* Text Channels */}
             <div>
@@ -1072,22 +1550,7 @@ export function ChannelSidebar({
               </div>
 
               <div className="space-y-0.5">
-                {textChannels.map((channel) => (
-                  <TextChannelRow
-                    key={channel.id}
-                    channel={channel}
-                    isActive={channel.id === activeChannelId}
-                    isPrivate={privateChannelIds.has(channel.id)}
-                    mentionCount={mentionCountByChannel[channel.id] ?? 0}
-                    canManageChannels={canManageChannels}
-                    canManageChannelPerms={canManageChannelPerms}
-                    onSelectTextChannel={handleSelectTextChannel}
-                    onOpenEditChannel={handleOpenEditChannel}
-                    onOpenChannelPermissions={onOpenChannelPermissions}
-                    onToggleMute={handleToggleChannelMute}
-                    onOpenContextMenu={handleOpenChannelContextMenu}
-                  />
-                ))}
+                {textChannels.map((channel) => renderChannelRow(channel))}
               </div>
             </div>
 
@@ -1110,76 +1573,233 @@ export function ChannelSidebar({
               </div>
 
               <div className="space-y-1">
-                {voiceChannels.map((channel) => {
-                  const isConnectedHere =
-                    voiceChannelId === channel.id &&
-                    voiceConnectionState !== "disconnected";
-                  const effChannelPerms =
-                    channelPermMap.get(channel.id) ?? channel.my_permissions;
-                  const canConnectVoice =
-                    !selfTimedOut &&
-                    (isOwner ||
-                      hasPermission(effChannelPerms, PERM.CONNECT_VOICE));
-                  const canSpeakVoice =
-                    isOwner ||
-                    hasPermission(effChannelPerms, PERM.SPEAK_VOICE);
-                  const canStreamVideo =
-                    isOwner ||
-                    hasPermission(effChannelPerms, PERM.STREAM_VIDEO);
-                  const canUseSoundboard =
-                    isOwner ||
-                    hasPermission(effChannelPerms, PERM.USE_SOUNDBOARD);
-
-                  return (
-                    <VoiceChannelRow
-                      key={channel.id}
-                      channel={channel}
-                      isConnectedHere={isConnectedHere}
-                      isChatActive={channel.id === activeChannelId}
-                      isPrivate={privateChannelIds.has(channel.id)}
-                      canConnectVoice={canConnectVoice}
-                      canSpeakVoice={canSpeakVoice}
-                      canStreamVideo={canStreamVideo}
-                      canUseSoundboard={canUseSoundboard}
-                      canManageChannels={canManageChannels}
-                      canManageChannelPerms={canManageChannelPerms}
-                      selfTimedOut={selfTimedOut}
-                      mentionCount={mentionCountByChannel[channel.id] ?? 0}
-                      voiceVideoCount={isConnectedHere ? voiceVideoCount : 0}
-                      currentUserId={currentUserId}
-                      currentUserAvatarUrl={currentUserAvatarUrl}
-                      wsPresence={
-                        voicePresenceByChannel[channel.id] ??
-                        EMPTY_VOICE_PRESENCE
-                      }
-                      voiceParticipants={
-                        isConnectedHere
-                          ? voiceParticipants
-                          : EMPTY_VOICE_PARTICIPANTS
-                      }
-                      livekitByIdentity={
-                        isConnectedHere ? livekitByIdentity : EMPTY_LK_MAP
-                      }
-                      serverMemberMap={serverMemberMap}
-                      localMutedUsers={localMutedUsers}
-                      userVolumes={userVolumes}
-                      watchedStreamIds={
-                        isConnectedHere ? watchedStreamIds : EMPTY_WATCHED_IDS
-                      }
-                      onJoinVoice={handleJoinVoice}
-                      onOpenVoiceStage={handleOpenVoiceStage}
-                      onOpenChannelChat={handleOpenChannelChat}
-                      onOpenEditChannel={handleOpenEditChannel}
-                      onOpenChannelPermissions={onOpenChannelPermissions}
-                      onOpenContextMenu={handleOpenChannelContextMenu}
-                      onOpenProfilePopout={openProfilePopout}
-                      onOpenVoiceContextMenu={openVoiceContextMenu}
-                      onQuickToggleStream={handleQuickToggleStream}
-                    />
-                  );
-                })}
+                {voiceChannels.map((channel) => renderChannelRow(channel))}
               </div>
             </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Uncategorized Channels / Drop Zone */}
+            {(uncategorizedChannels.length > 0 ||
+              (canManageLayout && draggedItem?.kind === "channel")) && (
+              <div
+                onDragOver={(e) => {
+                  if (
+                    !canManageLayout ||
+                    !draggedItem ||
+                    draggedItem.kind !== "channel"
+                  ) {
+                    return;
+                  }
+                  e.preventDefault();
+                  if (dropTarget?.kind !== "uncategorized") {
+                    setDropTarget({ kind: "uncategorized" });
+                  }
+                }}
+                onDrop={(e) => {
+                  if (
+                    !canManageLayout ||
+                    !draggedItem ||
+                    draggedItem.kind !== "channel"
+                  ) {
+                    return;
+                  }
+                  e.preventDefault();
+                  commitChannelMove(
+                    draggedItem.channel,
+                    null,
+                    uncategorizedChannels.length,
+                  );
+                  clearDragState();
+                }}
+                className={`space-y-0.5 rounded-lg transition ${
+                  dropTarget?.kind === "uncategorized"
+                    ? "bg-[#b545f0]/10 ring-1 ring-[#e879f9]/70"
+                    : ""
+                }`}
+              >
+                {uncategorizedChannels.length === 0 &&
+                canManageLayout &&
+                draggedItem?.kind === "channel" ? (
+                  <div className="px-2 py-2 text-center text-[11px] font-medium text-[#e879f9]">
+                    Thả vào đây để gỡ khỏi danh mục
+                  </div>
+                ) : (
+                  uncategorizedChannels.map((channel) =>
+                    renderChannelRow(channel),
+                  )
+                )}
+              </div>
+            )}
+
+            {/* Categorized Channels */}
+            {activeCategories.map((category) => {
+              const isCollapsed = collapsedCategoryIds.has(category.id);
+              const catChannels = channelsByCategoryId.get(category.id) ?? [];
+              const shownChannels = isCollapsed
+                ? catChannels.filter(shouldShowWhenCollapsed)
+                : catChannels;
+              const isCatDropBefore =
+                dropTarget?.kind === "category-header" &&
+                dropTarget.categoryId === category.id &&
+                dropTarget.position === "before";
+              const isCatDropAfter =
+                dropTarget?.kind === "category-header" &&
+                dropTarget.categoryId === category.id &&
+                dropTarget.position === "after";
+              const isCatBodyDrop =
+                dropTarget?.kind === "category-body" &&
+                dropTarget.categoryId === category.id;
+
+              return (
+                <div key={category.id} className="relative space-y-0.5">
+                  {isCatDropBefore && (
+                    <div className="pointer-events-none absolute -top-1 right-1 left-1 z-20 h-0.5 rounded-full bg-[#e879f9] shadow-[0_0_8px_#e879f9]" />
+                  )}
+                  <div
+                    draggable={canManageLayout}
+                    onDragStart={(e) => {
+                      if (!canManageLayout) return;
+                      e.stopPropagation();
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", category.id);
+                      setDraggedItem({
+                        kind: "category",
+                        categoryId: category.id,
+                      });
+                    }}
+                    onDragOver={(e) => {
+                      if (!canManageLayout || !draggedItem) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (draggedItem.kind === "channel") {
+                        if (
+                          dropTarget?.kind !== "category-body" ||
+                          dropTarget.categoryId !== category.id
+                        ) {
+                          setDropTarget({
+                            kind: "category-body",
+                            categoryId: category.id,
+                          });
+                        }
+                        return;
+                      }
+                      if (
+                        draggedItem.kind === "category" &&
+                        draggedItem.categoryId !== category.id
+                      ) {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pos =
+                          e.clientY < rect.top + rect.height / 2
+                            ? "before"
+                            : "after";
+                        if (
+                          dropTarget?.kind !== "category-header" ||
+                          dropTarget.categoryId !== category.id ||
+                          dropTarget.position !== pos
+                        ) {
+                          setDropTarget({
+                            kind: "category-header",
+                            categoryId: category.id,
+                            position: pos,
+                          });
+                        }
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!canManageLayout || !draggedItem) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (draggedItem.kind === "channel") {
+                        commitChannelMove(
+                          draggedItem.channel,
+                          category.id,
+                          catChannels.length,
+                        );
+                      } else if (draggedItem.kind === "category") {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pos =
+                          e.clientY < rect.top + rect.height / 2
+                            ? "before"
+                            : "after";
+                        commitCategoryMove(
+                          draggedItem.categoryId,
+                          category.id,
+                          pos,
+                        );
+                      }
+                      clearDragState();
+                    }}
+                    onDragEnd={clearDragState}
+                    onContextMenu={(e) => {
+                      if (!canManageLayout) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleOpenCategoryContextMenu(
+                        category,
+                        e.clientX,
+                        e.clientY,
+                      );
+                    }}
+                    className={`group flex items-center justify-between rounded-md px-1 py-1 transition ${
+                      isCatBodyDrop
+                        ? "bg-[#b545f0]/15 ring-1 ring-[#e879f9]/80"
+                        : "hover:bg-[#35373c]/60"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleCategoryCollapse(category.id)}
+                      className="flex min-w-0 flex-1 items-center gap-1 text-left text-[11px] font-bold uppercase tracking-wider text-[#949ba4] transition hover:text-[#dbdee1]"
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">{category.name}</span>
+                    </button>
+
+                    {canManageLayout && (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          title="Đổi tên danh mục"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCategoryModalState({ open: true, category });
+                          }}
+                          className="hidden rounded p-0.5 text-[#949ba4] hover:text-white group-hover:block"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Tạo kênh trong danh mục"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenCreateChannel("text", category.id);
+                          }}
+                          className="rounded p-0.5 text-[#949ba4] hover:text-white"
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {isCatDropAfter && (
+                    <div className="pointer-events-none absolute right-1 -bottom-1 left-1 z-20 h-0.5 rounded-full bg-[#e879f9] shadow-[0_0_8px_#e879f9]" />
+                  )}
+
+                  {shownChannels.length > 0 && (
+                    <div className="space-y-0.5">
+                      {shownChannels.map((channel) => renderChannelRow(channel))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -1288,10 +1908,75 @@ export function ChannelSidebar({
           document.body,
         )}
 
+      {categoryContextMenu &&
+        createPortal(
+          <div
+            data-zephord-contextmenu="category-popup"
+            style={{
+              left: categoryContextMenu.x,
+              top: categoryContextMenu.y,
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-48 rounded-lg border border-[#b545f0]/30 bg-[#160f26] p-1.5 shadow-xl"
+          >
+            <div className="truncate px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#9A8EC2]">
+              {categoryContextMenu.category.name}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const target = categoryContextMenu.category;
+                setCategoryContextMenu(null);
+                setCategoryModalState({ open: true, category: target });
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[#e879f9]" />
+              <span>Đổi tên danh mục</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const target = categoryContextMenu.category;
+                setCategoryContextMenu(null);
+                setDeletingCategory(target);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-semibold text-rose-400 transition hover:bg-rose-500/20 hover:text-rose-200"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Xóa danh mục</span>
+            </button>
+          </div>,
+          document.body,
+        )}
+
+      <CategoryModal
+        open={categoryModalState.open}
+        serverId={activeServer?.id ?? null}
+        category={categoryModalState.category}
+        onClose={() => setCategoryModalState({ open: false, category: null })}
+      />
+
       <EditChannelModal
         channel={editingChannel}
         onClose={() => setEditingChannel(null)}
         onOpenPermissions={onOpenChannelPermissions}
+      />
+
+      <ZephordConfirmModal
+        open={Boolean(deletingCategory)}
+        title="Xóa danh mục"
+        description={`Bạn có chắc chắn muốn xóa danh mục "${
+          deletingCategory?.name ?? ""
+        }" không? Các kênh bên trong sẽ không bị xóa mà được chuyển ra ngoài danh mục.`}
+        confirmLabel="Xóa danh mục"
+        cancelLabel="Hủy"
+        variant="danger"
+        loading={deletingCategoryLoading}
+        onConfirm={() => void handleConfirmDeleteCategory()}
+        onCancel={() => {
+          if (!deletingCategoryLoading) setDeletingCategory(null);
+        }}
       />
 
       <ZephordConfirmModal

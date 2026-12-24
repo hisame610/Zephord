@@ -3,10 +3,13 @@ import type {
   ActiveDmCall,
   Attachment,
   AuthResponse,
+  CategoryPositionItem,
   Channel,
+  ChannelCategory,
   ChannelKind,
   ChannelPermissionOverwrite,
   ChannelReadStateResponse,
+  ChannelReorderItem,
   ChannelUnreadStateItem,
   DmCallTokenResponse,
   DmChannel,
@@ -496,6 +499,7 @@ export const api = {
       name: string;
       kind: ChannelKind;
       topic?: string | null;
+      category_id?: string | null;
       is_private?: boolean;
       allowed_role_ids?: string[];
     },
@@ -513,7 +517,11 @@ export const api = {
   updateChannel(
     token: string,
     channelId: string,
-    payload: { name?: string; topic?: string | null },
+    payload: {
+      name?: string;
+      topic?: string | null;
+      category_id?: string | null;
+    },
   ): Promise<Channel> {
     return request<Channel>(
       `/api/v1/channels/${channelId}`,
@@ -532,6 +540,84 @@ export const api = {
     return request<{ deleted: boolean; id: string }>(
       `/api/v1/channels/${channelId}`,
       { method: "DELETE" },
+      token,
+    );
+  },
+
+  getCategories(
+    token: string,
+    serverId: string,
+  ): Promise<ChannelCategory[]> {
+    return request<ChannelCategory[]>(
+      `/api/v1/servers/${serverId}/categories`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  createCategory(
+    token: string,
+    serverId: string,
+    name: string,
+  ): Promise<ChannelCategory> {
+    return request<ChannelCategory>(
+      `/api/v1/servers/${serverId}/categories`,
+      {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      },
+      token,
+    );
+  },
+
+  updateCategory(
+    token: string,
+    serverId: string,
+    categoryId: string,
+    name: string,
+  ): Promise<ChannelCategory> {
+    return request<ChannelCategory>(
+      `/api/v1/servers/${serverId}/categories/${categoryId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      },
+      token,
+    );
+  },
+
+  deleteCategory(
+    token: string,
+    serverId: string,
+    categoryId: string,
+  ): Promise<{ deleted: boolean; id: string }> {
+    return request<{ deleted: boolean; id: string }>(
+      `/api/v1/servers/${serverId}/categories/${categoryId}`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
+  reorderChannels(
+    token: string,
+    serverId: string,
+    payload: {
+      categories?: CategoryPositionItem[];
+      channels?: ChannelReorderItem[];
+    },
+  ): Promise<{
+    categories: CategoryPositionItem[];
+    channels: ChannelReorderItem[];
+  }> {
+    return request<{
+      categories: CategoryPositionItem[];
+      channels: ChannelReorderItem[];
+    }>(
+      `/api/v1/servers/${serverId}/channels/reorder`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      },
       token,
     );
   },

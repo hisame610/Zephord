@@ -1,11 +1,13 @@
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Channel {
     pub id: Uuid,
     pub server_id: Uuid,
+    #[sqlx(default)]
+    pub category_id: Option<Uuid>,
     pub name: String,
     pub kind: String,
     pub topic: Option<String>,
@@ -20,6 +22,8 @@ pub struct Channel {
 pub struct ChannelWithMeta {
     pub id: Uuid,
     pub server_id: Uuid,
+    #[sqlx(default)]
+    pub category_id: Option<Uuid>,
     pub name: String,
     pub kind: String,
     pub topic: Option<String>,
@@ -39,6 +43,7 @@ impl From<Channel> for ChannelWithMeta {
         Self {
             id: channel.id,
             server_id: channel.server_id,
+            category_id: channel.category_id,
             name: channel.name,
             kind: channel.kind,
             topic: channel.topic,
@@ -51,6 +56,29 @@ impl From<Channel> for ChannelWithMeta {
             my_permissions: 0,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct CategoryResponse {
+    pub id: Uuid,
+    pub server_id: Uuid,
+    pub name: String,
+    pub position: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryPositionItem {
+    pub id: Uuid,
+    pub position: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelReorderItem {
+    pub id: Uuid,
+    pub position: i32,
+    #[serde(default)]
+    pub category_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

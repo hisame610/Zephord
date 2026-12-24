@@ -16,9 +16,12 @@ import { playNotificationPing } from "../lib/uiSounds";
 import { wsClient, type WsConnectionStatus } from "../lib/ws";
 import type {
   Attachment,
+  CategoryPositionItem,
   Channel,
+  ChannelCategory,
   ChannelKind,
   ChannelPermissionOverwrite,
+  ChannelReorderItem,
   Invite,
   Message,
   Role,
@@ -71,6 +74,7 @@ interface ChatState {
   currentToken: string | null;
   currentUser: ChatSessionUser | null;
   servers: ServerWithChannels[];
+  categoriesByServer: Record<string, ChannelCategory[]>;
   membersByServer: Record<string, ServerMember[]>;
   rolesByServer: Record<string, Role[]>;
   overwritesByServer: Record<string, ChannelPermissionOverwrite[]>;
@@ -133,6 +137,7 @@ interface ChatState {
   flushInactiveChannelCaches: () => number;
   loadServerMembers: (token: string, serverId: string) => Promise<void>;
   loadServerRoles: (token: string, serverId: string) => Promise<void>;
+  loadServerCategories: (token: string, serverId: string) => Promise<void>;
   loadServerOverwrites: (
     token: string,
     serverId: string,
@@ -185,6 +190,7 @@ interface ChatState {
       name: string;
       kind: ChannelKind;
       topic?: string | null;
+      category_id?: string | null;
       is_private?: boolean;
       allowed_role_ids?: string[];
     },
@@ -192,9 +198,37 @@ interface ChatState {
   updateChannel: (
     token: string,
     channelId: string,
-    payload: { name?: string; topic?: string | null },
+    payload: {
+      name?: string;
+      topic?: string | null;
+      category_id?: string | null;
+    },
   ) => Promise<Channel>;
   deleteChannel: (token: string, channelId: string) => Promise<void>;
+  createCategory: (
+    token: string,
+    serverId: string,
+    name: string,
+  ) => Promise<ChannelCategory>;
+  updateCategory: (
+    token: string,
+    serverId: string,
+    categoryId: string,
+    name: string,
+  ) => Promise<ChannelCategory>;
+  deleteCategory: (
+    token: string,
+    serverId: string,
+    categoryId: string,
+  ) => Promise<void>;
+  reorderServerChannels: (
+    token: string,
+    serverId: string,
+    payload: {
+      categories?: CategoryPositionItem[];
+      channels?: ChannelReorderItem[];
+    },
+  ) => Promise<void>;
   getServerInvite: (token: string, serverId: string) => Promise<Invite>;
   createInvite: (
     token: string,
@@ -282,6 +316,18 @@ function touchChannelLru(channelId: string): void {
   if (channelCacheLru.length > MAX_CACHED_CHANNELS * 2) {
     channelCacheLru = channelCacheLru.slice(-MAX_CACHED_CHANNELS);
   }
+}
+
+function sortCategories(list: ChannelCategory[]): ChannelCategory[] {
+  return [...list].sort(
+    (a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at),
+  );
+}
+
+function sortChannels(list: Channel[]): Channel[] {
+  return [...list].sort(
+    (a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at),
+  );
 }
 
 function trimMessageList(list: Message[]): Message[] {
@@ -432,6 +478,7 @@ function purgeServerFromChatState(
   const channelIds = new Set(removedServer?.channels.map((c) => c.id) ?? []);
   const remainingServers = state.servers.filter((s) => s.id !== serverId);
 
+  const { [serverId]: _cat, ...restCategories } = state.categoriesByServer;
   const { [serverId]: _m, ...restMembers } = state.membersByServer;
   const { [serverId]: _r, ...restRoles } = state.rolesByServer;
   const { [serverId]: _ow, ...restOverwrites } = state.overwritesByServer;
@@ -481,6 +528,7 @@ function purgeServerFromChatState(
 
   return {
     servers: remainingServers,
+    categoriesByServer: restCategories,
     membersByServer: restMembers,
     rolesByServer: restRoles,
     overwritesByServer: restOverwrites,
@@ -519,6 +567,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   currentToken: null,
   currentUser: null,
   servers: [],
+  categoriesByServer: {},
   membersByServer: {},
   rolesByServer: {},
   overwritesByServer: {},
@@ -598,6 +647,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       currentToken: null,
       currentUser: null,
       servers: [],
+      categoriesByServer: {},
       membersByServer: {},
       rolesByServer: {},
       overwritesByServer: {},
@@ -758,6 +808,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (validServer) {
         void get().loadServerMembers(token, validServer.id);
         void get().loadServerRoles(token, validServer.id);
+        void get().loadServerCategories(token, validServer.id);
       }
 
       if (nextChannelId && !isHomeActive) {
@@ -921,6 +972,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         };
       });
 
+      if (validServer) {
+        void get().loadServerCategories(token, validServer.id);
+      }
+
       if (!isHomeActive) {
         if (wasActiveChannelRevoked && nextChannelId) {
           await get().selectChannel(token, nextChannelId);
@@ -930,6 +985,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
     } catch (err) {
       console.warn("Failed to sync servers and permissions:", err);
+    }
+  },
+
+  loadServerCategories: async (token, serverId) => {
+    try {
+      const categories = await api.getCategories(token, serverId);
+      set((state) => ({
+        categoriesByServer: {
+          ...state.categoriesByServer,
+          [serverId]: sortCategories(categories),
+        },
+      }));
+    } catch (err) {
+      console.warn("Failed to load categories:", err);
     }
   },
 
@@ -1148,6 +1217,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
     void get().loadServerMembers(token, serverId);
     void get().loadServerRoles(token, serverId);
+    void get().loadServerCategories(token, serverId);
     if (!useEmojiStore.getState().loadedServerIds[serverId]) {
       void useEmojiStore.getState().fetchServerEmojis(serverId, token);
     }
@@ -1378,6 +1448,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       activeServerId: server.id,
       activeChannelId: nextChannelId,
     }));
+    void get().loadServerCategories(token, server.id);
     void get().loadServerMembers(token, server.id);
     void get().loadServerRoles(token, server.id);
     if (nextChannelId) {
@@ -1412,6 +1483,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     useNotificationStore.getState().syncChannelToServer(nextState.servers);
     if (wasActive) {
       if (nextState.activeServerId) {
+        void get().loadServerCategories(token, nextState.activeServerId);
         void get().loadServerMembers(token, nextState.activeServerId);
         void get().loadServerRoles(token, nextState.activeServerId);
         if (nextState.activeChannelId) {
@@ -1431,6 +1503,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     useNotificationStore.getState().syncChannelToServer(nextState.servers);
     if (wasActive) {
       if (nextState.activeServerId) {
+        void get().loadServerCategories(token, nextState.activeServerId);
         void get().loadServerMembers(token, nextState.activeServerId);
         void get().loadServerRoles(token, nextState.activeServerId);
         if (nextState.activeChannelId) {
@@ -1455,6 +1528,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         activeChannelId: nextChannelId,
       };
     });
+    void get().loadServerCategories(token, server.id);
     void get().loadServerMembers(token, server.id);
     void get().loadServerRoles(token, server.id);
     if (nextChannelId) {
@@ -1475,6 +1549,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const optimisticChannel: Channel = {
       id: tempChannelId,
       server_id: serverId,
+      category_id: payload.category_id ?? null,
       name: payload.name,
       kind: payload.kind,
       topic: payload.topic ?? null,
@@ -1492,9 +1567,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         server.id === serverId
           ? {
               ...server,
-              channels: [...server.channels, optimisticChannel].sort(
-                (a, b) => a.position - b.position,
-              ),
+              channels: sortChannels([...server.channels, optimisticChannel]),
             }
           : server,
       ),
@@ -1524,7 +1597,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               );
           return {
             ...server,
-            channels: mergedChannels.sort((a, b) => a.position - b.position),
+            channels: sortChannels(mergedChannels),
           };
         });
 
@@ -1593,19 +1666,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
         srv.id === updated.server_id
           ? {
               ...srv,
-              channels: srv.channels.map((ch) =>
-                ch.id === channelId
-                  ? {
-                      ...ch,
-                      name: updated.name,
-                      topic: updated.topic ?? null,
-                      position: updated.position,
-                      ...(updated.is_private !== undefined
-                        ? { is_private: updated.is_private }
-                        : {}),
-                      updated_at: updated.updated_at,
-                    }
-                  : ch,
+              channels: sortChannels(
+                srv.channels.map((ch) =>
+                  ch.id === channelId
+                    ? {
+                        ...ch,
+                        category_id: updated.category_id ?? null,
+                        name: updated.name,
+                        topic: updated.topic ?? null,
+                        position: updated.position,
+                        ...(updated.is_private !== undefined
+                          ? { is_private: updated.is_private }
+                          : {}),
+                        updated_at: updated.updated_at,
+                      }
+                    : ch,
+                ),
               ),
             }
           : srv,
@@ -1678,6 +1754,219 @@ export const useChatStore = create<ChatState>((set, get) => ({
     useNotificationStore.getState().syncChannelToServer(get().servers);
     if (nextChannelToSelect) {
       await get().selectChannel(token, nextChannelToSelect);
+    }
+  },
+
+  createCategory: async (token, serverId, name) => {
+    const prevCategories = get().categoriesByServer[serverId] ?? [];
+    const maxPos = prevCategories.reduce(
+      (acc, c) => Math.max(acc, c.position),
+      -1,
+    );
+    const tempId = `temp-cat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const optimistic: ChannelCategory = {
+      id: tempId,
+      server_id: serverId,
+      name,
+      position: maxPos + 1,
+      created_at: new Date().toISOString(),
+    };
+
+    set((state) => ({
+      categoriesByServer: {
+        ...state.categoriesByServer,
+        [serverId]: sortCategories([...prevCategories, optimistic]),
+      },
+    }));
+
+    try {
+      const created = await api.createCategory(token, serverId, name);
+      set((state) => {
+        const current = state.categoriesByServer[serverId] ?? [];
+        const hasReal = current.some((c) => c.id === created.id);
+        const next = hasReal
+          ? current
+              .filter((c) => c.id !== tempId)
+              .map((c) => (c.id === created.id ? created : c))
+          : current.map((c) => (c.id === tempId ? created : c));
+        return {
+          categoriesByServer: {
+            ...state.categoriesByServer,
+            [serverId]: sortCategories(next),
+          },
+        };
+      });
+      return created;
+    } catch (err) {
+      set((state) => ({
+        categoriesByServer: {
+          ...state.categoriesByServer,
+          [serverId]: prevCategories,
+        },
+        wsError: formatVietnameseError(err, "Không thể tạo danh mục."),
+      }));
+      throw err;
+    }
+  },
+
+  updateCategory: async (token, serverId, categoryId, name) => {
+    const prevCategories = get().categoriesByServer[serverId] ?? [];
+    set((state) => ({
+      categoriesByServer: {
+        ...state.categoriesByServer,
+        [serverId]: sortCategories(
+          (state.categoriesByServer[serverId] ?? []).map((c) =>
+            c.id === categoryId ? { ...c, name } : c,
+          ),
+        ),
+      },
+    }));
+
+    try {
+      const updated = await api.updateCategory(token, serverId, categoryId, name);
+      set((state) => ({
+        categoriesByServer: {
+          ...state.categoriesByServer,
+          [serverId]: sortCategories(
+            (state.categoriesByServer[serverId] ?? []).map((c) =>
+              c.id === categoryId ? updated : c,
+            ),
+          ),
+        },
+      }));
+      return updated;
+    } catch (err) {
+      set((state) => ({
+        categoriesByServer: {
+          ...state.categoriesByServer,
+          [serverId]: prevCategories,
+        },
+        wsError: formatVietnameseError(err, "Không thể cập nhật danh mục."),
+      }));
+      throw err;
+    }
+  },
+
+  deleteCategory: async (token, serverId, categoryId) => {
+    const prevCategories = get().categoriesByServer[serverId] ?? [];
+    const prevServers = get().servers;
+
+    set((state) => ({
+      categoriesByServer: {
+        ...state.categoriesByServer,
+        [serverId]: (state.categoriesByServer[serverId] ?? []).filter(
+          (c) => c.id !== categoryId,
+        ),
+      },
+      servers: state.servers.map((srv) =>
+        srv.id === serverId
+          ? {
+              ...srv,
+              channels: srv.channels.map((ch) =>
+                ch.category_id === categoryId ? { ...ch, category_id: null } : ch,
+              ),
+            }
+          : srv,
+      ),
+    }));
+
+    try {
+      await api.deleteCategory(token, serverId, categoryId);
+    } catch (err) {
+      set((state) => ({
+        categoriesByServer: {
+          ...state.categoriesByServer,
+          [serverId]: prevCategories,
+        },
+        servers: prevServers,
+        wsError: formatVietnameseError(err, "Không thể xóa danh mục."),
+      }));
+      throw err;
+    }
+  },
+
+  reorderServerChannels: async (token, serverId, payload) => {
+    const prevCatPosMap = new Map(
+      (get().categoriesByServer[serverId] ?? []).map((c) => [c.id, c.position]),
+    );
+    const prevChMap = new Map(
+      (get().servers.find((s) => s.id === serverId)?.channels ?? []).map(
+        (ch) => [ch.id, { position: ch.position, category_id: ch.category_id ?? null }],
+      ),
+    );
+    const catPosMap = new Map(
+      (payload.categories ?? []).map((c) => [c.id, c.position]),
+    );
+    const chMap = new Map(
+      (payload.channels ?? []).map((c) => [c.id, c]),
+    );
+
+    set((state) => ({
+      categoriesByServer: {
+        ...state.categoriesByServer,
+        [serverId]: sortCategories(
+          (state.categoriesByServer[serverId] ?? []).map((cat) => {
+            const nextPos = catPosMap.get(cat.id);
+            return nextPos !== undefined ? { ...cat, position: nextPos } : cat;
+          }),
+        ),
+      },
+      servers: state.servers.map((srv) =>
+        srv.id === serverId
+          ? {
+              ...srv,
+              channels: sortChannels(
+                srv.channels.map((ch) => {
+                  const update = chMap.get(ch.id);
+                  return update
+                    ? {
+                        ...ch,
+                        position: update.position,
+                        category_id: update.category_id,
+                      }
+                    : ch;
+                }),
+              ),
+            }
+          : srv,
+      ),
+    }));
+
+    try {
+      await api.reorderChannels(token, serverId, payload);
+    } catch (err) {
+      set((state) => ({
+        categoriesByServer: {
+          ...state.categoriesByServer,
+          [serverId]: sortCategories(
+            (state.categoriesByServer[serverId] ?? []).map((cat) => {
+              const prevPos = prevCatPosMap.get(cat.id);
+              return prevPos !== undefined ? { ...cat, position: prevPos } : cat;
+            }),
+          ),
+        },
+        servers: state.servers.map((srv) =>
+          srv.id === serverId
+            ? {
+                ...srv,
+                channels: sortChannels(
+                  srv.channels.map((ch) => {
+                    const prevCh = prevChMap.get(ch.id);
+                    return prevCh
+                      ? {
+                          ...ch,
+                          position: prevCh.position,
+                          category_id: prevCh.category_id,
+                        }
+                      : ch;
+                  }),
+                ),
+              }
+            : srv,
+        ),
+        wsError: formatVietnameseError(err, "Không thể sắp xếp lại kênh."),
+      }));
+      throw err;
     }
   },
 
@@ -2700,6 +2989,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           useNotificationStore.getState().syncChannelToServer(nextState.servers);
           if (wasActiveServer) {
             if (currentToken && nextState.activeServerId) {
+              void get().loadServerCategories(currentToken, nextState.activeServerId);
               void get().loadServerMembers(currentToken, nextState.activeServerId);
               void get().loadServerRoles(currentToken, nextState.activeServerId);
               if (nextState.activeChannelId) {
@@ -2804,9 +3094,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             };
             return {
               ...server,
-              channels: [...server.channels, nextCh].sort(
-                (a, b) => a.position - b.position,
-              ),
+              channels: sortChannels([...server.channels, nextCh]),
             };
           }),
         }));
@@ -2833,11 +3121,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (server.id !== event.server_id) return server;
             return {
               ...server,
-              channels: server.channels
-                .map((ch) =>
+              channels: sortChannels(
+                server.channels.map((ch) =>
                   ch.id === incoming.id
                     ? {
                         ...ch,
+                        category_id: incoming.category_id ?? null,
                         name: incoming.name,
                         topic: incoming.topic ?? null,
                         position: incoming.position,
@@ -2847,10 +3136,108 @@ export const useChatStore = create<ChatState>((set, get) => ({
                         updated_at: incoming.updated_at,
                       }
                     : ch,
-                )
-                .sort((a, b) => a.position - b.position),
+                ),
+              ),
             };
           }),
+        }));
+        break;
+      }
+
+      case "category_created": {
+        const incoming = event.category;
+        set((state) => {
+          const existing = state.categoriesByServer[event.server_id] ?? [];
+          const hasIt = existing.some((c) => c.id === incoming.id);
+          const next = hasIt
+            ? existing.map((c) => (c.id === incoming.id ? incoming : c))
+            : [...existing, incoming];
+          return {
+            categoriesByServer: {
+              ...state.categoriesByServer,
+              [event.server_id]: sortCategories(next),
+            },
+          };
+        });
+        break;
+      }
+
+      case "category_updated": {
+        const incoming = event.category;
+        set((state) => {
+          const existing = state.categoriesByServer[event.server_id] ?? [];
+          const hasIt = existing.some((c) => c.id === incoming.id);
+          const next = hasIt
+            ? existing.map((c) => (c.id === incoming.id ? incoming : c))
+            : [...existing, incoming];
+          return {
+            categoriesByServer: {
+              ...state.categoriesByServer,
+              [event.server_id]: sortCategories(next),
+            },
+          };
+        });
+        break;
+      }
+
+      case "category_deleted": {
+        set((state) => ({
+          categoriesByServer: {
+            ...state.categoriesByServer,
+            [event.server_id]: (
+              state.categoriesByServer[event.server_id] ?? []
+            ).filter((c) => c.id !== event.category_id),
+          },
+          servers: state.servers.map((srv) =>
+            srv.id === event.server_id
+              ? {
+                  ...srv,
+                  channels: srv.channels.map((ch) =>
+                    ch.category_id === event.category_id
+                      ? { ...ch, category_id: null }
+                      : ch,
+                  ),
+                }
+              : srv,
+          ),
+        }));
+        break;
+      }
+
+      case "channels_reordered": {
+        const catPosMap = new Map(
+          event.categories.map((c) => [c.id, c.position]),
+        );
+        const chMap = new Map(event.channels.map((c) => [c.id, c]));
+        set((state) => ({
+          categoriesByServer: {
+            ...state.categoriesByServer,
+            [event.server_id]: sortCategories(
+              (state.categoriesByServer[event.server_id] ?? []).map((cat) => {
+                const pos = catPosMap.get(cat.id);
+                return pos !== undefined ? { ...cat, position: pos } : cat;
+              }),
+            ),
+          },
+          servers: state.servers.map((srv) =>
+            srv.id === event.server_id
+              ? {
+                  ...srv,
+                  channels: sortChannels(
+                    srv.channels.map((ch) => {
+                      const update = chMap.get(ch.id);
+                      return update
+                        ? {
+                            ...ch,
+                            position: update.position,
+                            category_id: update.category_id,
+                          }
+                        : ch;
+                    }),
+                  ),
+                }
+              : srv,
+          ),
         }));
         break;
       }
@@ -2962,6 +3349,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const nextState = get();
         if (wasActiveServer) {
           if (currentToken && nextState.activeServerId) {
+            void get().loadServerCategories(
+              currentToken,
+              nextState.activeServerId,
+            );
             void get().loadServerMembers(
               currentToken,
               nextState.activeServerId,

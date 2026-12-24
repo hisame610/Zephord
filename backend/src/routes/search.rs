@@ -128,7 +128,7 @@ pub async fn search_server_messages(
     let (channels, overwrites) = tokio::try_join!(
         sqlx::query_as::<_, Channel>(
             r#"
-            SELECT id, server_id, name, kind, topic, position, created_at, updated_at
+            SELECT id, server_id, category_id, name, kind, topic, position, created_at, updated_at
             FROM channels
             WHERE server_id = $1
             ORDER BY position ASC, created_at ASC

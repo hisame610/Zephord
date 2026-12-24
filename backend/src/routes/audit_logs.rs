@@ -124,7 +124,10 @@ pub async fn list_audit_logs(
     let (prefix1, prefix2): (Option<String>, Option<String>) = match filter_key.as_deref() {
         None => (None, None),
         Some("server") => (Some("server.%".to_string()), None),
-        Some("channel") => (Some("channel.%".to_string()), None),
+        Some("channel") => (
+            Some("channel.%".to_string()),
+            Some("category.%".to_string()),
+        ),
         Some("role") => (Some("role.%".to_string()), None),
         Some("member") => (Some("member.%".to_string()), None),
         Some("resource") => (

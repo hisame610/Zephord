@@ -134,6 +134,7 @@ struct ServerMembershipRow {
 struct ChannelMembershipRow {
     id: Uuid,
     server_id: Uuid,
+    category_id: Option<Uuid>,
     name: String,
     kind: String,
     topic: Option<String>,
@@ -346,6 +347,7 @@ pub async fn load_channel_perm_context(
         SELECT
             c.id,
             c.server_id,
+            c.category_id,
             c.name,
             c.kind,
             c.topic,
@@ -429,6 +431,7 @@ pub async fn load_channel_perm_context(
     let channel = Channel {
         id: cm.id,
         server_id: cm.server_id,
+        category_id: cm.category_id,
         name: cm.name,
         kind: cm.kind,
         topic: cm.topic,

@@ -68,6 +68,7 @@ pub struct CreateChannelRequest {
     #[serde(default = "default_channel_kind")]
     pub kind: String,
     pub topic: Option<String>,
+    pub category_id: Option<Uuid>,
     pub is_private: Option<bool>,
     pub allowed_role_ids: Option<Vec<Uuid>>,
 }
@@ -121,6 +122,7 @@ async fn fetch_channels_with_meta(
             SELECT
                 c.id,
                 c.server_id,
+                c.category_id,
                 c.name,
                 c.kind,
                 c.topic,
@@ -139,6 +141,7 @@ async fn fetch_channels_with_meta(
         SELECT
             tc.id,
             tc.server_id,
+            tc.category_id,
             tc.name,
             tc.kind,
             tc.topic,
@@ -156,6 +159,7 @@ async fn fetch_channels_with_meta(
         GROUP BY
             tc.id,
             tc.server_id,
+            tc.category_id,
             tc.name,
             tc.kind,
             tc.topic,
@@ -397,7 +401,7 @@ pub async fn create_server(
         r#"
         INSERT INTO channels (server_id, name, kind, position)
         VALUES ($1, 'general', 'text', 0)
-        RETURNING id, server_id, name, kind, topic, position, created_at, updated_at
+        RETURNING id, server_id, category_id, name, kind, topic, position, created_at, updated_at
         "#,
     )
     .bind(server.id)
@@ -408,7 +412,7 @@ pub async fn create_server(
         r#"
         INSERT INTO channels (server_id, name, kind, position)
         VALUES ($1, 'Lounge', 'voice', 1)
-        RETURNING id, server_id, name, kind, topic, position, created_at, updated_at
+        RETURNING id, server_id, category_id, name, kind, topic, position, created_at, updated_at
         "#,
     )
     .bind(server.id)
@@ -936,19 +940,37 @@ pub async fn create_channel(
 
     let mut tx = state.pool.begin().await?;
 
+    if let Some(cat_id) = payload.category_id {
+        let valid_cat = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM channel_categories WHERE id = $1 AND server_id = $2 FOR KEY SHARE",
+        )
+        .bind(cat_id)
+        .bind(server_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if valid_cat.is_none() {
+            return Err(AppError::BadRequest(
+                "Danh mục kênh không tồn tại hoặc không thuộc máy chủ này.".to_string(),
+            ));
+        }
+    }
+
     let mut channel = sqlx::query_as::<_, Channel>(
         r#"
-        INSERT INTO channels (server_id, name, kind, topic, position)
+        INSERT INTO channels (server_id, category_id, name, kind, topic, position)
         SELECT
             $1,
             $2,
             $3,
             $4,
+            $5,
             COALESCE((SELECT MAX(position) + 1 FROM channels WHERE server_id = $1), 0)
-        RETURNING id, server_id, name, kind, topic, position, created_at, updated_at
+        RETURNING id, server_id, category_id, name, kind, topic, position, created_at, updated_at
         "#,
     )
     .bind(server_id)
+    .bind(payload.category_id)
     .bind(&name)
     .bind(&kind)
     .bind(&topic)
@@ -1062,6 +1084,7 @@ pub async fn create_channel(
             metadata: serde_json::json!({
                 "kind": meta.kind,
                 "is_private": meta.is_private,
+                "category_id": meta.category_id,
             }),
         },
     )
