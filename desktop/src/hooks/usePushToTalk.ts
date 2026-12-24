@@ -6,7 +6,6 @@ import {
   TAURI_EVENTS,
   updateGlobalShortcuts,
 } from "../lib/tauriBridge";
-import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
 
@@ -57,7 +56,7 @@ export function keyboardEventToShortcut(event: KeyboardEvent): string | null {
   if (event.ctrlKey) parts.push("Ctrl");
   if (event.shiftKey) parts.push("Shift");
   if (event.altKey) parts.push("Alt");
-  if (event.metaKey) parts.push("Super");
+  if (event.metaKey) parts.push("Win");
   parts.push(event.code);
   return parts.join("+");
 }
@@ -78,7 +77,7 @@ function matchesShortcut(event: KeyboardEvent, shortcut: string): boolean {
     if (lower === "ctrl" || lower === "control") wantCtrl = true;
     else if (lower === "shift") wantShift = true;
     else if (lower === "alt") wantAlt = true;
-    else if (lower === "super" || lower === "meta") wantMeta = true;
+    else if (lower === "super" || lower === "win" || lower === "meta") wantMeta = true;
     else targetKey = token;
   }
 
@@ -154,16 +153,6 @@ export function usePushToTalk(): void {
         }),
         listenTauri(TAURI_EVENTS.GLOBAL_TOGGLE_DEAFEN, () => {
           void useVoiceStore.getState().toggleDeafen();
-        }),
-        listenTauri(TAURI_EVENTS.TRAY_TOGGLE_MUTE, () => {
-          void useVoiceStore.getState().toggleMute();
-        }),
-        listenTauri(TAURI_EVENTS.TRAY_TOGGLE_DEAFEN, () => {
-          void useVoiceStore.getState().toggleDeafen();
-        }),
-        listenTauri(TAURI_EVENTS.WINDOW_HIDDEN_TO_TRAY, () => {
-          document.body.classList.add("gaming-mode");
-          useChatStore.getState().pruneInactiveChannelCaches();
         }),
       ]);
 

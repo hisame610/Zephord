@@ -78,6 +78,7 @@ export function VoiceStage({
   const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
   const canStream = useVoiceStore((s) => s.canStream);
   const nativeScreenStats = useVoiceStore((s) => s.nativeScreenStats);
+  const streamNotice = useVoiceStore((s) => s.streamNotice);
 
   const watchStream = useVoiceStore((s) => s.watchStream);
   const unwatchStream = useVoiceStore((s) => s.unwatchStream);
@@ -91,6 +92,7 @@ export function VoiceStage({
   const toggleDeafen = useVoiceStore((s) => s.toggleDeafen);
   const stopScreenShare = useVoiceStore((s) => s.stopScreenShare);
   const resubscribeStream = useVoiceStore((s) => s.resubscribeStream);
+  const clearStreamNotice = useVoiceStore((s) => s.clearStreamNotice);
 
   const gamingMode = useSettingsStore((s) => s.gamingMode);
   const localMutedUsers = useSettingsStore((s) => s.localMutedUsers);
@@ -388,6 +390,20 @@ export function VoiceStage({
         </div>
       </div>
 
+      {streamNotice && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
+          <span className="min-w-0 truncate">{streamNotice}</span>
+          <button
+            type="button"
+            onClick={clearStreamNotice}
+            title="Đóng thông báo"
+            className="shrink-0 rounded p-0.5 text-amber-200/80 transition hover:bg-amber-500/20 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Quick-select TRỰC TIẾP stream bar (only shown when >= 1 screen share is active) */}
       {screenTracks.length >= 1 && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-purple-500/20 bg-[#151022] px-3 py-1.5">
@@ -523,7 +539,7 @@ export function VoiceStage({
                       }}
                       className={`relative flex flex-col items-center justify-center gap-3 rounded-2xl border bg-[#1B142B] p-5 transition ${
                         member.isSpeaking
-                          ? "border-[#EC4899] ring-1 ring-[#D946EF]/50"
+                          ? "zp-speaking-ring border-[#23a55a]"
                           : "border-purple-500/20 hover:border-purple-400/45"
                       }`}
                     >
@@ -726,7 +742,7 @@ export function VoiceStage({
                 title="Chuột phải để chỉnh âm lượng & tùy chọn"
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition ${
                   member.isSpeaking
-                    ? "border-[#EC4899] bg-[#2B1B42] text-white"
+                    ? "zp-speaking-ring border-[#23a55a] bg-[#1b2b24] text-white"
                     : "border-purple-500/20 bg-[#1D162D] text-[#C4B5FD] hover:border-purple-400/50 hover:text-white"
                 }`}
               >

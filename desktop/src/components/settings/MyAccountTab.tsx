@@ -19,6 +19,7 @@ import { formatJoinDateVi } from "../UserProfileCard";
 
 interface MyAccountTabProps {
   onSwitchToProfile: () => void;
+  onCloseSettings?: () => void;
 }
 
 function maskEmail(email: string): string {
@@ -77,7 +78,10 @@ function evaluatePasswordStrength(pw: string): {
   };
 }
 
-export function MyAccountTab({ onSwitchToProfile }: MyAccountTabProps) {
+export function MyAccountTab({
+  onSwitchToProfile,
+  onCloseSettings,
+}: MyAccountTabProps) {
   const user = useAuthStore((s) => s.user);
   const changePassword = useAuthStore((s) => s.changePassword);
   const changeUsername = useAuthStore((s) => s.changeUsername);
@@ -91,6 +95,7 @@ export function MyAccountTab({ onSwitchToProfile }: MyAccountTabProps) {
   const [usernameModalOpen, setUsernameModalOpen] = useState(false);
   const [newUsername, setNewUsername] = useState("");
   const [usernamePassword, setUsernamePassword] = useState("");
+  const [showUsernamePassword, setShowUsernamePassword] = useState(false);
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [savingUsername, setSavingUsername] = useState(false);
 
@@ -98,12 +103,16 @@ export function MyAccountTab({ onSwitchToProfile }: MyAccountTabProps) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [savingPassword, setSavingPassword] = useState(false);
 
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteUsernameInput, setDeleteUsernameInput] = useState("");
   const [deletePasswordInput, setDeletePasswordInput] = useState("");
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
 
@@ -191,6 +200,9 @@ export function MyAccountTab({ onSwitchToProfile }: MyAccountTabProps) {
     setCurrentPassword("");
     setNewPassword("");
     setConfirmPassword("");
+    setShowCurrentPassword(false);
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
     setPasswordError(null);
     setPasswordModalOpen(true);
   };
@@ -255,6 +267,9 @@ export function MyAccountTab({ onSwitchToProfile }: MyAccountTabProps) {
         confirm_username: deleteUsernameInput.trim(),
       });
       setDeleteModalOpen(false);
+      setUsernameModalOpen(false);
+      setPasswordModalOpen(false);
+      onCloseSettings?.();
     } catch (err) {
       setDeleteError(
         formatVietnameseError(
@@ -538,13 +553,29 @@ export function MyAccountTab({ onSwitchToProfile }: MyAccountTabProps) {
               <label className="mb-1.5 block text-[11px] font-bold tracking-wider text-[#c4b5fd] uppercase">
                 Mật khẩu hiện tại
               </label>
-              <input
-                type="password"
-                value={usernamePassword}
-                onChange={(e) => setUsernamePassword(e.target.value)}
-                placeholder="Nhập mật khẩu để xác nhận"
-                className="w-full rounded-xl border border-purple-500/20 bg-[#120d1d] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#d946ef]"
-              />
+              <div className="relative">
+                <input
+                  type={showUsernamePassword ? "text" : "password"}
+                  value={usernamePassword}
+                  onChange={(e) => setUsernamePassword(e.target.value)}
+                  placeholder="Nhập mật khẩu để xác nhận"
+                  className="w-full rounded-xl border border-purple-500/20 bg-[#120d1d] py-2.5 pr-10 pl-3.5 text-sm text-white outline-none focus:border-[#d946ef]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowUsernamePassword((prev) => !prev)}
+                  aria-label={
+                    showUsernamePassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"
+                  }
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-[#9a8ec2] transition hover:text-white"
+                >
+                  {showUsernamePassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -601,26 +632,56 @@ export function MyAccountTab({ onSwitchToProfile }: MyAccountTabProps) {
               <label className="mb-1.5 block text-[11px] font-bold tracking-wider text-[#c4b5fd] uppercase">
                 Mật khẩu hiện tại
               </label>
-              <input
-                type="password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Nhập mật khẩu hiện tại"
-                className="w-full rounded-xl border border-purple-500/20 bg-[#120d1d] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#d946ef]"
-              />
+              <div className="relative">
+                <input
+                  type={showCurrentPassword ? "text" : "password"}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Nhập mật khẩu hiện tại"
+                  className="w-full rounded-xl border border-purple-500/20 bg-[#120d1d] py-2.5 pr-10 pl-3.5 text-sm text-white outline-none focus:border-[#d946ef]"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setShowCurrentPassword((prev) => !prev)}
+                  title={showCurrentPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-[#9a8ec2] transition hover:text-white"
+                >
+                  {showCurrentPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <div>
               <label className="mb-1.5 block text-[11px] font-bold tracking-wider text-[#c4b5fd] uppercase">
                 Mật khẩu mới
               </label>
-              <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Tối thiểu 8 ký tự"
-                className="w-full rounded-xl border border-purple-500/20 bg-[#120d1d] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#d946ef]"
-              />
+              <div className="relative">
+                <input
+                  type={showNewPassword ? "text" : "password"}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Tối thiểu 8 ký tự"
+                  className="w-full rounded-xl border border-purple-500/20 bg-[#120d1d] py-2.5 pr-10 pl-3.5 text-sm text-white outline-none focus:border-[#d946ef]"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setShowNewPassword((prev) => !prev)}
+                  title={showNewPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-[#9a8ec2] transition hover:text-white"
+                >
+                  {showNewPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
               {newPassword.length > 0 && (
                 <div className="mt-2 space-y-1">
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#251c38]">
@@ -643,13 +704,28 @@ export function MyAccountTab({ onSwitchToProfile }: MyAccountTabProps) {
               <label className="mb-1.5 block text-[11px] font-bold tracking-wider text-[#c4b5fd] uppercase">
                 Xác nhận mật khẩu mới
               </label>
-              <input
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Nhập lại mật khẩu mới"
-                className="w-full rounded-xl border border-purple-500/20 bg-[#120d1d] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#d946ef]"
-              />
+              <div className="relative">
+                <input
+                  type={showConfirmPassword ? "text" : "password"}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Nhập lại mật khẩu mới"
+                  className="w-full rounded-xl border border-purple-500/20 bg-[#120d1d] py-2.5 pr-10 pl-3.5 text-sm text-white outline-none focus:border-[#d946ef]"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  title={showConfirmPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-[#9a8ec2] transition hover:text-white"
+                >
+                  {showConfirmPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -729,13 +805,29 @@ export function MyAccountTab({ onSwitchToProfile }: MyAccountTabProps) {
               <label className="mb-1.5 block text-[11px] font-bold tracking-wider text-[#c4b5fd] uppercase">
                 Mật khẩu hiện tại
               </label>
-              <input
-                type="password"
-                value={deletePasswordInput}
-                onChange={(e) => setDeletePasswordInput(e.target.value)}
-                placeholder="Nhập mật khẩu để xác nhận xóa"
-                className="w-full rounded-xl border border-rose-500/30 bg-[#120d1d] px-3.5 py-2.5 text-sm text-white outline-none focus:border-rose-500"
-              />
+              <div className="relative">
+                <input
+                  type={showDeletePassword ? "text" : "password"}
+                  value={deletePasswordInput}
+                  onChange={(e) => setDeletePasswordInput(e.target.value)}
+                  placeholder="Nhập mật khẩu để xác nhận xóa"
+                  className="w-full rounded-xl border border-rose-500/30 bg-[#120d1d] py-2.5 pr-10 pl-3.5 text-sm text-white outline-none focus:border-rose-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowDeletePassword((prev) => !prev)}
+                  aria-label={
+                    showDeletePassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"
+                  }
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-[#9a8ec2] transition hover:text-white"
+                >
+                  {showDeletePassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

@@ -8,7 +8,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Plus, Search, X } from "lucide-react";
-import { hasPermission, PERM } from "../lib/permissions";
+import {
+  hasPermission,
+  PERM,
+  resolveEffectiveServerPermissions,
+} from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import {
@@ -18,7 +22,7 @@ import {
   useEmojiStore,
 } from "../stores/emojiStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
-import type { ServerEmoji } from "../types/api";
+import type { Role, ServerEmoji } from "../types/api";
 import { GifPickerTab } from "./GifPickerTab";
 
 interface EmojiEntry {
@@ -34,6 +38,7 @@ interface EmojiCategory {
 }
 
 const RECENT_EMOJIS_KEY = "zephord_recent_emojis_v1";
+const EMPTY_ROLES: Role[] = [];
 const DEFAULT_RECENTS = [
   "👍",
   "❤️",
@@ -519,17 +524,26 @@ export function EmojiGifPicker({
   const currentUserId = useAuthStore((s) => s.user?.id);
 
   const resolvedServerId = serverIdProp !== undefined ? serverIdProp : activeServerId;
+  const rolePreview = useChatStore((s) => s.rolePreview);
+  const currentServerRoles = useChatStore((s) =>
+    resolvedServerId
+      ? (s.rolesByServer[resolvedServerId] ?? EMPTY_ROLES)
+      : EMPTY_ROLES,
+  );
   const currentServer = useMemo(
     () => servers.find((s) => s.id === resolvedServerId) ?? null,
     [servers, resolvedServerId],
   );
   const canManageServerEmojis = useMemo(() => {
     if (!currentServer || !currentUserId) return false;
-    return (
-      currentServer.owner_id === currentUserId ||
-      hasPermission(currentServer.my_permissions, PERM.MANAGE_SERVER)
+    const { isEffectiveOwner, basePerms } = resolveEffectiveServerPermissions(
+      currentServer,
+      currentUserId,
+      currentServerRoles,
+      rolePreview,
     );
-  }, [currentServer, currentUserId]);
+    return isEffectiveOwner || hasPermission(basePerms, PERM.MANAGE_SERVER);
+  }, [currentServer, currentUserId, currentServerRoles, rolePreview]);
 
   const currentServerEmojis = useMemo(() => {
     if (!resolvedServerId) return EMPTY_SERVER_EMOJIS;

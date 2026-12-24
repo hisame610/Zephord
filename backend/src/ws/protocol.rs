@@ -7,7 +7,7 @@ use crate::models::{
     dm::{DmChannelResponse, DmMessageResponse, FriendshipItemResponse},
     message::{MessageReactionSummary, MessageResponse},
     notification::NotificationActor,
-    server::ServerMemberResponse,
+    server::{Server, ServerMemberResponse},
     user::PublicUserProfile,
 };
 
@@ -173,9 +173,24 @@ pub enum ServerWsEvent {
         server_id: Uuid,
         channel: Channel,
     },
+    ChannelUpdated {
+        server_id: Uuid,
+        channel: Channel,
+    },
+    ChannelDeleted {
+        server_id: Uuid,
+        channel_id: Uuid,
+    },
     ChannelPermissionsUpdated {
         server_id: Uuid,
         channel_id: Uuid,
+    },
+    ServerUpdated {
+        server_id: Uuid,
+        server: Server,
+    },
+    ServerDeleted {
+        server_id: Uuid,
     },
     RolesUpdated {
         server_id: Uuid,

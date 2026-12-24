@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import type { GifItem } from "../types/api";
 
-const FAVORITE_GIFS_KEY = "zephord_favorite_gifs_v1";
+const LEGACY_FAVORITE_GIFS_KEY = "zephord_favorite_gifs_v1";
+const FAVORITE_GIFS_KEY_PREFIX = "zephord_favorite_gifs_v1:";
 const MAX_FAVORITE_GIFS = 80;
 
 export interface FavoriteGif {
@@ -14,11 +15,13 @@ export interface FavoriteGif {
   savedAt: number;
 }
 
-function readFavoriteGifs(): FavoriteGif[] {
-  if (typeof window === "undefined") return [];
+function getScopedFavoriteGifsKey(userId: string): string {
+  return `${FAVORITE_GIFS_KEY_PREFIX}${userId}`;
+}
+
+function parseFavoriteGifArray(raw: string | null): FavoriteGif[] {
+  if (!raw) return [];
   try {
-    const raw = localStorage.getItem(FAVORITE_GIFS_KEY);
-    if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
@@ -34,17 +37,51 @@ function readFavoriteGifs(): FavoriteGif[] {
   }
 }
 
-function writeFavoriteGifs(items: FavoriteGif[]): void {
-  if (typeof window === "undefined") return;
+function readFavoriteGifsForUser(userId: string | null): FavoriteGif[] {
+  if (!userId || typeof window === "undefined") return [];
+  const scopedKey = getScopedFavoriteGifsKey(userId);
   try {
-    localStorage.setItem(FAVORITE_GIFS_KEY, JSON.stringify(items));
+    const scopedRaw = localStorage.getItem(scopedKey);
+    if (scopedRaw !== null) {
+      return parseFavoriteGifArray(scopedRaw);
+    }
+    const legacyRaw = localStorage.getItem(LEGACY_FAVORITE_GIFS_KEY);
+    if (legacyRaw !== null) {
+      const migrated = parseFavoriteGifArray(legacyRaw);
+      if (migrated.length > 0) {
+        localStorage.setItem(scopedKey, JSON.stringify(migrated));
+      }
+      localStorage.removeItem(LEGACY_FAVORITE_GIFS_KEY);
+      return migrated;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+function writeFavoriteGifsForUser(
+  userId: string | null,
+  items: FavoriteGif[],
+): void {
+  if (!userId || typeof window === "undefined") return;
+  try {
+    localStorage.setItem(
+      getScopedFavoriteGifsKey(userId),
+      JSON.stringify(items),
+    );
+    localStorage.removeItem(LEGACY_FAVORITE_GIFS_KEY);
   } catch {
     // Ignore localStorage quota errors
   }
 }
 
 interface GifFavoritesState {
+  activeUserId: string | null;
   favorites: FavoriteGif[];
+  setActiveUser: (userId: string | null) => void;
+  clearUserStorage: (userId: string) => void;
+  reset: () => void;
   isFavorite: (url: string) => boolean;
   toggleFavorite: (gif: {
     id?: string;
@@ -57,7 +94,33 @@ interface GifFavoritesState {
 }
 
 export const useGifFavoritesStore = create<GifFavoritesState>((set, get) => ({
-  favorites: readFavoriteGifs(),
+  activeUserId: null,
+  favorites: [],
+
+  setActiveUser: (userId) => {
+    if (!userId) {
+      set({ activeUserId: null, favorites: [] });
+      return;
+    }
+    set({
+      activeUserId: userId,
+      favorites: readFavoriteGifsForUser(userId),
+    });
+  },
+
+  clearUserStorage: (userId) => {
+    if (typeof window === "undefined" || !userId) return;
+    try {
+      localStorage.removeItem(getScopedFavoriteGifsKey(userId));
+      localStorage.removeItem(LEGACY_FAVORITE_GIFS_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  },
+
+  reset: () => {
+    set({ activeUserId: null, favorites: [] });
+  },
 
   isFavorite: (url: string) => {
     const normalized = url.trim();
@@ -100,7 +163,7 @@ export const useGifFavoritesStore = create<GifFavoritesState>((set, get) => ({
       added = true;
     }
 
-    writeFavoriteGifs(next);
+    writeFavoriteGifsForUser(get().activeUserId, next);
     set({ favorites: next });
     return added;
   },

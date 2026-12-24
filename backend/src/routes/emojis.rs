@@ -1,4 +1,3 @@
-use anyhow::{anyhow, Context};
 use axum::{
     extract::{Multipart, Path, State},
     http::StatusCode,
@@ -11,7 +10,13 @@ use crate::{
     error::{AppError, AppResult},
     models::emoji::{MyServerEmoji, ServerEmoji},
     permissions::{has_permission, load_member_perm_context, perm},
-    routes::permissions::get_server_member_ids,
+    routes::{
+        permissions::get_server_member_ids,
+        uploads::{
+            spawn_delete_supabase_object_if_owned, upload_object_to_supabase,
+            validate_strict_image_bytes,
+        },
+    },
     state::AppState,
     ws::protocol::ServerWsEvent,
 };
@@ -35,57 +40,6 @@ fn validate_emoji_name(raw: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
-fn validate_emoji_image_format(
-    filename: &str,
-    raw_content_type: &str,
-) -> AppResult<(String, &'static str, bool)> {
-    let lower_name = filename.to_ascii_lowercase();
-    let lower_ct = raw_content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-
-    if lower_ct == "image/gif" || (lower_ct.is_empty() && lower_name.ends_with(".gif")) {
-        return Ok(("image/gif".to_string(), "gif", true));
-    }
-    if lower_ct == "image/png" || (lower_ct.is_empty() && lower_name.ends_with(".png")) {
-        return Ok(("image/png".to_string(), "png", false));
-    }
-    if lower_ct == "image/webp" || (lower_ct.is_empty() && lower_name.ends_with(".webp")) {
-        return Ok(("image/webp".to_string(), "webp", false));
-    }
-    if lower_ct == "image/jpeg"
-        || lower_ct == "image/jpg"
-        || (lower_ct.is_empty()
-            && (lower_name.ends_with(".jpg") || lower_name.ends_with(".jpeg")))
-    {
-        return Ok(("image/jpeg".to_string(), "jpg", false));
-    }
-
-    // Fallback: if browser sends application/octet-stream, allow by extension
-    if lower_ct == "application/octet-stream" {
-        if lower_name.ends_with(".gif") {
-            return Ok(("image/gif".to_string(), "gif", true));
-        }
-        if lower_name.ends_with(".png") {
-            return Ok(("image/png".to_string(), "png", false));
-        }
-        if lower_name.ends_with(".webp") {
-            return Ok(("image/webp".to_string(), "webp", false));
-        }
-        if lower_name.ends_with(".jpg") || lower_name.ends_with(".jpeg") {
-            return Ok(("image/jpeg".to_string(), "jpg", false));
-        }
-    }
-
-    Err(AppError::BadRequest(
-        "Định dạng ảnh emoji không được hỗ trợ. Chỉ chấp nhận PNG, WebP, GIF hoặc JPEG."
-            .to_string(),
-    ))
-}
-
 pub async fn list_my_emojis(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -106,6 +60,7 @@ pub async fn list_my_emojis(
         INNER JOIN servers s ON s.id = e.server_id
         INNER JOIN server_members sm ON sm.server_id = e.server_id AND sm.user_id = $1
         ORDER BY s.name ASC, e.created_at DESC
+        LIMIT 500
         "#,
     )
     .bind(auth_user.user_id)
@@ -150,17 +105,6 @@ pub async fn create_server_emoji(
             "Bạn không có quyền quản lý emoji của máy chủ này.".to_string(),
         ));
     }
-
-    let supabase_url = state
-        .config
-        .supabase_url
-        .as_deref()
-        .ok_or_else(|| AppError::Internal(anyhow!("SUPABASE_URL is not configured")))?;
-    let service_key = state
-        .config
-        .supabase_service_key
-        .as_deref()
-        .ok_or_else(|| AppError::Internal(anyhow!("SUPABASE_SERVICE_KEY is not configured")))?;
 
     let existing_count =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM server_emojis WHERE server_id = $1")
@@ -236,7 +180,7 @@ pub async fn create_server_emoji(
     }
 
     let (content_type, ext, is_animated) =
-        validate_emoji_image_format(&original_name, &raw_content_type)?;
+        validate_strict_image_bytes(&bytes, &original_name, &raw_content_type, "Ảnh emoji")?;
 
     let object_path = format!(
         "emojis/{}/{}_{}.{}",
@@ -245,30 +189,8 @@ pub async fn create_server_emoji(
         clean_name,
         ext
     );
-    let bucket = &state.config.supabase_bucket;
-    let upload_url = format!("{supabase_url}/storage/v1/object/{bucket}/{object_path}");
-    let public_url = format!("{supabase_url}/storage/v1/object/public/{bucket}/{object_path}");
-
-    let response = state
-        .http_client
-        .post(&upload_url)
-        .header("apikey", service_key)
-        .header("Authorization", format!("Bearer {service_key}"))
-        .header("Content-Type", &content_type)
-        .header("x-upsert", "true")
-        .body(bytes)
-        .send()
-        .await
-        .context("Failed to connect to Supabase Storage")?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        tracing::error!(status = %status, body = %body, "Supabase Storage emoji upload failed");
-        return Err(AppError::Internal(anyhow!(
-            "Không thể tải ảnh emoji lên hệ thống lưu trữ (mã {status})"
-        )));
-    }
+    let public_url =
+        upload_object_to_supabase(&state, &object_path, content_type, bytes).await?;
 
     let emoji = sqlx::query_as::<_, ServerEmoji>(
         r#"
@@ -290,6 +212,23 @@ pub async fn create_server_emoji(
         .ws_hub
         .broadcast_to_users(&member_ids, &ServerWsEvent::ServerEmojiUpdated { server_id });
 
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "emoji.create",
+            target_type: "emoji",
+            target_id: Some(emoji.id.to_string()),
+            target_name: Some(emoji.name.clone()),
+            reason: None,
+            metadata: serde_json::json!({
+                "is_animated": emoji.is_animated,
+            }),
+        },
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(emoji)))
 }
 
@@ -306,24 +245,43 @@ pub async fn delete_server_emoji(
         ));
     }
 
-    let deleted = sqlx::query(
-        "DELETE FROM server_emojis WHERE id = $1 AND server_id = $2",
+    #[derive(sqlx::FromRow)]
+    struct DeletedEmojiRow {
+        name: String,
+        image_url: String,
+    }
+
+    let deleted = sqlx::query_as::<_, DeletedEmojiRow>(
+        "DELETE FROM server_emojis WHERE id = $1 AND server_id = $2 RETURNING name, image_url",
     )
     .bind(emoji_id)
     .bind(server_id)
-    .execute(&state.pool)
-    .await?;
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy emoji cần xóa.".to_string()))?;
 
-    if deleted.rows_affected() == 0 {
-        return Err(AppError::NotFound(
-            "Không tìm thấy emoji cần xóa.".to_string(),
-        ));
-    }
+    let emoji_prefix = format!("emojis/{server_id}/");
+    spawn_delete_supabase_object_if_owned(&state, &deleted.image_url, &[&emoji_prefix]);
 
     let member_ids = get_server_member_ids(&state.pool, server_id).await?;
     state
         .ws_hub
         .broadcast_to_users(&member_ids, &ServerWsEvent::ServerEmojiUpdated { server_id });
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "emoji.delete",
+            target_type: "emoji",
+            target_id: Some(emoji_id.to_string()),
+            target_name: Some(deleted.name),
+            reason: None,
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "deleted": true,

@@ -29,12 +29,19 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
+import {
+  hasPermission,
+  PERM,
+  resolveEffectiveChannelPermissions,
+} from "../lib/permissions";
 import { useChatStore, type TypingUser } from "../stores/chatStore";
-import { useSettingsStore } from "../stores/settingsStore";
+import { useGamingModeStore } from "../stores/gamingModeStore";
 import type {
   Attachment,
   ChannelKind,
+  ChannelPermissionOverwrite,
   Message,
+  Role,
   ServerMember,
 } from "../types/api";
 import { Avatar } from "./Avatar";
@@ -50,6 +57,8 @@ import { formatFileSize } from "./MessageAttachments";
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
 const MAX_FILES_PER_MESSAGE = 10;
 const EMPTY_MEMBERS: ServerMember[] = [];
+const EMPTY_ROLES: Role[] = [];
+const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 const EMPTY_TYPING: TypingUser[] = [];
 
 interface PendingUploadFile {
@@ -103,7 +112,7 @@ function TypingIndicator({
   channelId: string;
   currentUserId: string | null;
 }) {
-  const gamingMode = useSettingsStore((s) => s.gamingMode);
+  const gamingMode = useGamingModeStore((s) => s.isActive);
   const typingRaw = useChatStore(
     (s) => s.typingByChannel[channelId] ?? EMPTY_TYPING,
   );
@@ -151,6 +160,34 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     const wsStatus = useChatStore((s) => s.wsStatus);
     const serverMembers = useChatStore((s) =>
       serverId ? (s.membersByServer[serverId] ?? EMPTY_MEMBERS) : EMPTY_MEMBERS,
+    );
+    const activeServer = useChatStore((s) =>
+      serverId ? (s.servers.find((srv) => srv.id === serverId) ?? null) : null,
+    );
+    const activeChannel =
+      activeServer?.channels.find((c) => c.id === channelId) ?? null;
+    const activeRoles = useChatStore((s) =>
+      serverId ? (s.rolesByServer[serverId] ?? EMPTY_ROLES) : EMPTY_ROLES,
+    );
+    const activeOverwrites = useChatStore((s) =>
+      serverId
+        ? (s.overwritesByServer[serverId] ?? EMPTY_OVERWRITES)
+        : EMPTY_OVERWRITES,
+    );
+    const rolePreview = useChatStore((s) => s.rolePreview);
+    const { isEffectiveOwner, channelPerms } =
+      resolveEffectiveChannelPermissions(
+        activeServer,
+        activeChannel,
+        currentUserId,
+        activeRoles,
+        activeOverwrites,
+        rolePreview,
+      );
+    const canMentionEveryone = Boolean(
+      isEffectiveOwner ||
+        hasPermission(channelPerms, PERM.ADMINISTRATOR) ||
+        hasPermission(channelPerms, PERM.MENTION_EVERYONE),
     );
     const sendMessage = useChatStore((s) => s.sendMessage);
     const sendTyping = useChatStore((s) => s.sendTyping);
@@ -257,19 +294,21 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       }
     };
 
+    const addPendingFilesRef = useRef(addPendingFiles);
+    addPendingFilesRef.current = addPendingFiles;
+
     useImperativeHandle(
       ref,
       () => ({
         focus: () => textareaRef.current?.focus(),
-        addFiles: addPendingFiles,
+        addFiles: (files: FileList | File[]) => addPendingFilesRef.current(files),
       }),
-      // eslint-disable-next-line react-hooks/exhaustive-deps
       [],
     );
 
     const activeMentionMatch = useMemo(() => {
       const beforeCursor = draft.slice(0, cursorPos);
-      const match = /(?:^|\s)@([a-zA-Z0-9_]*)$/.exec(beforeCursor);
+      const match = /(?:^|\s)@([a-zA-Z0-9_.]*)$/.exec(beforeCursor);
       if (!match) return null;
       const query = match[1].toLowerCase();
       const atIndex = beforeCursor.lastIndexOf("@");
@@ -279,12 +318,22 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     const mentionOptions = useMemo<MentionOption[]>(() => {
       if (!activeMentionMatch || !serverId) return [];
       const q = activeMentionMatch.query;
+      const specialMentions: MentionOption[] = canMentionEveryone
+        ? [
+            {
+              id: "everyone",
+              username: "everyone",
+              displayName: "everyone — Thông báo cả kênh",
+            },
+            {
+              id: "here",
+              username: "here",
+              displayName: "here — Thông báo thành viên đang trực tuyến",
+            },
+          ]
+        : [];
       const list: MentionOption[] = [
-        {
-          id: "everyone",
-          username: "everyone",
-          displayName: "everyone — Thông báo cả kênh",
-        },
+        ...specialMentions,
         ...serverMembers.map((m) => ({
           id: m.user_id,
           username: m.username,
@@ -303,7 +352,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
             opt.displayName.toLowerCase().includes(q),
         )
         .slice(0, 8);
-    }, [activeMentionMatch, serverId, serverMembers]);
+    }, [activeMentionMatch, serverId, serverMembers, canMentionEveryone]);
 
     useEffect(() => {
       setMentionIndex(0);
@@ -587,6 +636,23 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
         }
       }
 
+      if (e.key === "ArrowUp" && draft.length === 0 && currentUserId) {
+        const channelMessages =
+          useChatStore.getState().messagesByChannel[channelId] ?? [];
+        for (let i = channelMessages.length - 1; i >= 0; i -= 1) {
+          const candidate = channelMessages[i];
+          if (
+            candidate.author_id === currentUserId &&
+            !candidate.optimistic &&
+            !candidate.sendFailed
+          ) {
+            e.preventDefault();
+            useChatStore.getState().setEditingMessageId(candidate.id);
+            return;
+          }
+        }
+      }
+
       if (e.key === "Escape" && replyTo) {
         e.preventDefault();
         onCancelReply();
@@ -710,7 +776,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  {opt.id !== "everyone" && (
+                  {opt.id !== "everyone" && opt.id !== "here" && (
                     <Avatar
                       name={opt.displayName}
                       avatarUrl={opt.avatarUrl}

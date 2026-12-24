@@ -15,7 +15,10 @@ import { PersistentStreamVideo } from "./components/PersistentStreamVideo";
 import { QrConfirmScreen } from "./components/QrConfirmScreen";
 import { RolePreviewBanner } from "./components/RolePreviewBanner";
 import { ServerActionModal } from "./components/ServerActionModal";
-import { ServerSettingsModal } from "./components/ServerSettingsModal";
+import {
+  ServerSettingsModal,
+  type SettingsTab as ServerSettingsTab,
+} from "./components/ServerSettingsModal";
 import { ServerSidebar } from "./components/ServerSidebar";
 import { SettingsModal, type UserSettingsTab } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -133,7 +136,7 @@ export function App() {
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
   const [serverSettingsInitialTab, setServerSettingsInitialTab] = useState<
-    "roles" | "emojis" | "bans" | undefined
+    ServerSettingsTab | undefined
   >(undefined);
 
   useEffect(() => {
@@ -237,6 +240,18 @@ export function App() {
       unlistenStats?.();
     };
   }, []);
+
+  const currentUserId = user?.id ?? null;
+
+  useEffect(() => {
+    setServerModalOpen(false);
+    setServerSettingsOpen(false);
+    setServerSettingsInitialTab(undefined);
+    setUserSettingsTab(null);
+    setPermChannel(null);
+    setChannelModalKind(null);
+    setInviteModalOpen(false);
+  }, [token, currentUserId]);
 
   useEffect(() => {
     if (!token || !user) {
@@ -461,7 +476,24 @@ export function App() {
 
   return (
     <div className="relative flex h-full w-full overflow-hidden bg-[#1e1f22] text-[#dbdee1]">
-      <UpdateBanner />
+      <div className="pointer-events-none fixed top-3 left-1/2 z-[9996] flex w-[min(92vw,540px)] -translate-x-1/2 flex-col items-center gap-2">
+        <UpdateBanner />
+        {moderationNotice && (
+          <div className="pointer-events-auto flex w-full max-w-lg items-center gap-3 rounded-lg border border-rose-500/40 bg-[#161122] px-4 py-2.5 text-xs font-medium text-rose-200 shadow-2xl">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span className="flex-1">{moderationNotice}</span>
+            <button
+              type="button"
+              onClick={clearModerationNotice}
+              title="Đóng thông báo"
+              aria-label="Đóng thông báo"
+              className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </div>
       {showCustomWallpaper && (
         <div
           aria-hidden="true"
@@ -477,19 +509,6 @@ export function App() {
       <div className="relative z-10 flex h-full w-full flex-col overflow-hidden">
         <RolePreviewBanner />
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
-      {moderationNotice && (
-        <div className="fixed top-3 left-1/2 z-50 flex max-w-lg -translate-x-1/2 items-center gap-3 rounded-lg border border-rose-500/40 bg-[#232428] px-4 py-2.5 text-xs font-medium text-rose-200 shadow-2xl">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-          <span className="flex-1">{moderationNotice}</span>
-          <button
-            type="button"
-            onClick={clearModerationNotice}
-            className="rounded p-0.5 text-[#949ba4] hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
 
       {streamNotice && (
         <div className="fixed bottom-5 left-1/2 z-50 flex max-w-md -translate-x-1/2 items-center gap-2.5 rounded-xl border border-purple-500/35 bg-[#161122] px-4 py-2.5 text-xs font-medium text-[#E9E3F5] shadow-lg">
@@ -506,51 +525,57 @@ export function App() {
         </div>
       )}
 
-      {dmCallNotice && (
-        <div className="fixed top-4 right-4 z-50 flex max-w-sm items-center gap-2.5 rounded-2xl border border-[#d946ef]/40 bg-[#160f26] px-4 py-3 text-xs font-medium text-[#ede9fe] shadow-2xl">
-          <button
-            type="button"
-            onClick={() => {
-              if (token) void selectDmChannel(token, dmCallNotice.dmChannelId);
-              clearDmCallNotice();
-            }}
-            className="flex-1 text-left hover:text-white"
-          >
-            {dmCallNotice.message}
-          </button>
-          <button
-            type="button"
-            onClick={clearDmCallNotice}
-            title="Đóng"
-            className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+      {(dmCallNotice || dmCallToast) && (
+        <div className="pointer-events-none fixed top-4 right-4 z-[9995] flex max-w-sm flex-col items-end gap-2">
+          {dmCallToast && (
+            <div className="pointer-events-auto flex w-full items-center gap-2.5 rounded-2xl border border-[#d946ef]/40 bg-[#160f26] px-4 py-3 text-xs font-medium text-[#ede9fe] shadow-2xl">
+              <button
+                type="button"
+                onClick={() => {
+                  if (token && dmCallToast.dmChannelId) {
+                    void selectDmChannel(token, dmCallToast.dmChannelId);
+                  }
+                  clearDmCallToast();
+                }}
+                className="flex-1 text-left hover:text-white"
+              >
+                {dmCallToast.message}
+              </button>
+              <button
+                type="button"
+                onClick={clearDmCallToast}
+                title="Đóng"
+                aria-label="Đóng"
+                className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
 
-      {dmCallToast && (
-        <div className="fixed top-4 right-4 z-[9995] flex max-w-sm items-center gap-2.5 rounded-2xl border border-[#d946ef]/40 bg-[#160f26] px-4 py-3 text-xs font-medium text-[#ede9fe] shadow-2xl">
-          <button
-            type="button"
-            onClick={() => {
-              if (token && dmCallToast.dmChannelId) {
-                void selectDmChannel(token, dmCallToast.dmChannelId);
-              }
-              clearDmCallToast();
-            }}
-            className="flex-1 text-left hover:text-white"
-          >
-            {dmCallToast.message}
-          </button>
-          <button
-            type="button"
-            onClick={clearDmCallToast}
-            title="Đóng"
-            className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {dmCallNotice && (
+            <div className="pointer-events-auto flex w-full items-center gap-2.5 rounded-2xl border border-[#d946ef]/40 bg-[#160f26] px-4 py-3 text-xs font-medium text-[#ede9fe] shadow-2xl">
+              <button
+                type="button"
+                onClick={() => {
+                  if (token) void selectDmChannel(token, dmCallNotice.dmChannelId);
+                  clearDmCallNotice();
+                }}
+                className="flex-1 text-left hover:text-white"
+              >
+                {dmCallNotice.message}
+              </button>
+              <button
+                type="button"
+                onClick={clearDmCallNotice}
+                title="Đóng"
+                aria-label="Đóng"
+                className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
         </div>
       )}
 

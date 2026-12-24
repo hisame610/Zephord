@@ -264,14 +264,18 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
     }
   };
 
+  const [starting, setStarting] = useState(false);
+
   const visibleSources = sourceTab === "windows" ? windows : screens;
   const selectedSource =
     [...windows, ...screens].find((item) => item.id === selectedSourceId) ??
     null;
 
-  const handleStart = () => {
+  const handleStart = async () => {
+    if (starting || loadingSources) return;
     setScreenShareQuality(quality);
     setScreenShareAudio(shareAudio);
+    setSourcesError(null);
 
     if (isDesktop) {
       const targetSource =
@@ -284,22 +288,40 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
         setSourcesError("Vui lòng chọn một màn hình hoặc ứng dụng để phát.");
         return;
       }
-      onClose();
-      void startNativeScreenShare(token, {
-        source: targetSource,
+      setStarting(true);
+      try {
+        await startNativeScreenShare(token, {
+          source: targetSource,
+          quality,
+          audio: shareAudio,
+          mode,
+        });
+        onClose();
+      } catch (err) {
+        setSourcesError(
+          formatVietnameseError(err, "Không thể bắt đầu phát trực tiếp."),
+        );
+      } finally {
+        setStarting(false);
+      }
+      return;
+    }
+
+    setStarting(true);
+    try {
+      await startScreenShare({
         quality,
         audio: shareAudio,
         mode,
       });
-      return;
+      onClose();
+    } catch (err) {
+      setSourcesError(
+        formatVietnameseError(err, "Không thể bắt đầu phát trực tiếp."),
+      );
+    } finally {
+      setStarting(false);
     }
-
-    onClose();
-    void startScreenShare({
-      quality,
-      audio: shareAudio,
-      mode,
-    });
   };
 
   return (
@@ -330,7 +352,10 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
                 <strong className="text-white">
                   {activeChannelName ?? "Kênh thoại"}
                 </strong>{" "}
-                · Mã hóa phần cứng H.264
+                ·{" "}
+                {mode === "fps"
+                  ? "Ưu tiên mượt (VP8)"
+                  : "Ưu tiên sắc nét (H.264)"}
               </p>
             </div>
           </div>
@@ -670,29 +695,41 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
                 </strong>
               </span>
             ) : (
-              <span>Sẵn sàng phát trực tiếp H.264</span>
+              <span>
+                {mode === "fps"
+                  ? "Sẵn sàng phát trực tiếp (VP8)"
+                  : "Sẵn sàng phát trực tiếp (H.264)"}
+              </span>
             )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2.5">
             <button
               type="button"
+              disabled={starting}
               onClick={onClose}
-              className="rounded-xl border border-purple-500/20 bg-[#251C38] px-4 py-2 text-xs font-semibold text-[#D8CEF0] transition hover:text-white"
+              className="rounded-xl border border-purple-500/20 bg-[#251C38] px-4 py-2 text-xs font-semibold text-[#D8CEF0] transition hover:text-white disabled:opacity-50"
             >
               Hủy
             </button>
             <button
               type="button"
-              onClick={handleStart}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-5 py-2 text-xs font-bold text-white shadow-lg shadow-fuchsia-500/25 transition hover:brightness-110"
+              disabled={loadingSources || starting}
+              onClick={() => void handleStart()}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-5 py-2 text-xs font-bold text-white shadow-lg shadow-fuchsia-500/25 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-55"
             >
-              <Monitor className="h-4 w-4" />
-              {isDesktop
-                ? isScreenSharing
-                  ? "Chuyển nguồn phát"
-                  : "Bắt đầu phát trực tiếp"
-                : "Chọn màn hình & Bắt đầu phát"}
+              {starting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Monitor className="h-4 w-4" />
+              )}
+              {starting
+                ? "Đang khởi tạo..."
+                : isDesktop
+                  ? isScreenSharing
+                    ? "Chuyển nguồn phát"
+                    : "Bắt đầu phát trực tiếp"
+                  : "Chọn màn hình & Bắt đầu phát"}
             </button>
           </div>
         </div>

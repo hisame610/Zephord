@@ -19,7 +19,7 @@ use crate::{
         has_permission, highest_role_color, load_channel_perm_context, load_member_perm_context,
         perm,
     },
-    routes::permissions::spawn_server_broadcast,
+    routes::permissions::{get_viewable_channel_ids_for_user, spawn_server_broadcast},
     state::AppState,
     ws::protocol::ServerWsEvent,
 };
@@ -128,6 +128,7 @@ pub async fn create_role(
     Json(payload): Json<CreateRoleRequest>,
 ) -> AppResult<(StatusCode, Json<Role>)> {
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
     ctx.ensure_base_perm(
         perm::MANAGE_ROLES,
         "Bạn không có quyền thực hiện thao tác này.",
@@ -195,6 +196,24 @@ pub async fn create_role(
         ServerWsEvent::RolesUpdated { server_id },
     );
 
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "role.create",
+            target_type: "role",
+            target_id: Some(role.id.to_string()),
+            target_name: Some(role.name.clone()),
+            reason: None,
+            metadata: serde_json::json!({
+                "color": role.color,
+                "hoist": role.hoist,
+            }),
+        },
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(role)))
 }
 
@@ -205,6 +224,7 @@ pub async fn update_role(
     Json(payload): Json<UpdateRoleRequest>,
 ) -> AppResult<Json<Role>> {
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
     ctx.ensure_base_perm(
         perm::MANAGE_ROLES,
         "Bạn không có quyền thực hiện thao tác này.",
@@ -288,6 +308,10 @@ pub async fn update_role(
         payload.hoist.unwrap_or(existing.hoist)
     };
 
+    let old_role_name = existing.name.clone();
+    let old_role_permissions = existing.permissions;
+    let old_role_color = existing.color.clone();
+
     let updated = sqlx::query_as::<_, Role>(
         r#"
         UPDATE roles
@@ -317,6 +341,26 @@ pub async fn update_role(
         ServerWsEvent::RolesUpdated { server_id },
     );
 
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "role.update",
+            target_type: "role",
+            target_id: Some(updated.id.to_string()),
+            target_name: Some(updated.name.clone()),
+            reason: None,
+            metadata: serde_json::json!({
+                "old_name": old_role_name,
+                "new_name": updated.name,
+                "permissions_changed": old_role_permissions != updated.permissions,
+                "color_changed": old_role_color != updated.color,
+            }),
+        },
+    )
+    .await;
+
     Ok(Json(updated))
 }
 
@@ -327,6 +371,7 @@ pub async fn reorder_roles(
     Json(payload): Json<ReorderRolesRequest>,
 ) -> AppResult<Json<Vec<Role>>> {
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
     ctx.ensure_base_perm(
         perm::MANAGE_ROLES,
         "Bạn không có quyền thực hiện thao tác này.",
@@ -427,6 +472,7 @@ pub async fn delete_role(
     Path((server_id, role_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<serde_json::Value>> {
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
     ctx.ensure_base_perm(
         perm::MANAGE_ROLES,
         "Bạn không có quyền thực hiện thao tác này.",
@@ -450,6 +496,8 @@ pub async fn delete_role(
         ));
     }
 
+    let deleted_role_name = existing.name.clone();
+
     sqlx::query("DELETE FROM roles WHERE id = $1 AND server_id = $2")
         .bind(role_id)
         .bind(server_id)
@@ -462,6 +510,21 @@ pub async fn delete_role(
         server_id,
         ServerWsEvent::RolesUpdated { server_id },
     );
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "role.delete",
+            target_type: "role",
+            target_id: Some(role_id.to_string()),
+            target_name: Some(deleted_role_name),
+            reason: None,
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "deleted": true,
@@ -481,6 +544,7 @@ pub async fn set_member_roles(
     )?;
     let server_roles = &actor.server_roles;
 
+    actor.ensure_not_timed_out()?;
     actor.ensure_base_perm(
         perm::MANAGE_ROLES,
         "Bạn không có quyền thực hiện thao tác này.",
@@ -499,6 +563,9 @@ pub async fn set_member_roles(
         }
     }
 
+    let is_admin_or_owner =
+        actor.is_owner() || has_permission(actor.base_permissions, perm::ADMINISTRATOR);
+
     let mut unique_role_ids: Vec<Uuid> = Vec::new();
     for rid in payload.role_ids {
         if !unique_role_ids.contains(&rid) {
@@ -510,27 +577,49 @@ pub async fn set_member_roles(
         let role = server_roles
             .iter()
             .find(|r| r.id == *rid)
-            .ok_or_else(|| AppError::BadRequest("Một hoặc nhiều vai trò không thuộc server này.".to_string()))?;
+            .ok_or_else(|| {
+                AppError::BadRequest("Một hoặc nhiều vai trò không thuộc server này.".to_string())
+            })?;
         if role.is_default {
             return Err(AppError::BadRequest(
                 "Không thể gán thủ công vai trò @everyone.".to_string(),
-            ));
-        }
-        if !actor.can_manage_position(role.position) {
-            return Err(AppError::Forbidden(
-                "Bạn không thể gán vai trò ngang hoặc cao hơn vai trò của bạn.".to_string(),
             ));
         }
     }
 
     let prev_set: HashSet<Uuid> = target.member_role_ids.iter().copied().collect();
     let next_set: HashSet<Uuid> = unique_role_ids.iter().copied().collect();
-    for removed_id in prev_set.difference(&next_set) {
-        if let Some(role) = server_roles.iter().find(|r| r.id == *removed_id) {
-            if !actor.can_manage_position(role.position) {
-                return Err(AppError::Forbidden(
-                    "Bạn không thể gỡ vai trò ngang hoặc cao hơn vai trò của bạn.".to_string(),
-                ));
+
+    if !is_admin_or_owner {
+        for added_id in next_set.difference(&prev_set) {
+            if let Some(role) = server_roles.iter().find(|r| r.id == *added_id) {
+                if !actor.can_manage_position(role.position) {
+                    return Err(AppError::Forbidden(
+                        "Bạn không thể gán vai trò ngang hoặc cao hơn vai trò của bạn.".to_string(),
+                    ));
+                }
+                if (role.permissions & !actor.base_permissions) != 0 {
+                    return Err(AppError::Forbidden(
+                        "Bạn không thể gán vai trò chứa quyền hạn mà chính bạn không sở hữu."
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+
+        for removed_id in prev_set.difference(&next_set) {
+            if let Some(role) = server_roles.iter().find(|r| r.id == *removed_id) {
+                if !actor.can_manage_position(role.position) {
+                    return Err(AppError::Forbidden(
+                        "Bạn không thể gỡ vai trò ngang hoặc cao hơn vai trò của bạn.".to_string(),
+                    ));
+                }
+                if (role.permissions & !actor.base_permissions) != 0 {
+                    return Err(AppError::Forbidden(
+                        "Bạn không thể gỡ vai trò chứa quyền hạn mà chính bạn không sở hữu."
+                            .to_string(),
+                    ));
+                }
             }
         }
     }
@@ -636,6 +725,40 @@ pub async fn set_member_roles(
         },
     );
 
+    let added_roles: Vec<String> = next_set
+        .difference(&prev_set)
+        .filter_map(|rid| server_roles.iter().find(|r| r.id == *rid).map(|r| r.name.clone()))
+        .collect();
+    let removed_roles: Vec<String> = prev_set
+        .difference(&next_set)
+        .filter_map(|rid| server_roles.iter().find(|r| r.id == *rid).map(|r| r.name.clone()))
+        .collect();
+    let target_label = member
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&member.username)
+        .to_string();
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "member.role_update",
+            target_type: "member",
+            target_id: Some(target_user_id.to_string()),
+            target_name: Some(target_label),
+            reason: None,
+            metadata: serde_json::json!({
+                "added_roles": added_roles,
+                "removed_roles": removed_roles,
+            }),
+        },
+    )
+    .await;
+
     Ok(Json(member))
 }
 
@@ -654,15 +777,27 @@ pub async fn list_server_overwrites(
         ));
     }
 
+    let viewable_ids: Vec<Uuid> =
+        get_viewable_channel_ids_for_user(&state.pool, auth_user.user_id, Some(server_id))
+            .await?
+            .into_iter()
+            .collect();
+
+    if viewable_ids.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+
     let overwrites = sqlx::query_as::<_, ChannelPermissionOverwrite>(
         r#"
         SELECT cpo.channel_id, cpo.role_id, cpo.allow_bits, cpo.deny_bits
         FROM channel_permission_overwrites cpo
         INNER JOIN channels c ON c.id = cpo.channel_id
         WHERE c.server_id = $1
+          AND cpo.channel_id = ANY($2)
         "#,
     )
     .bind(server_id)
+    .bind(&viewable_ids)
     .fetch_all(&state.pool)
     .await?;
 
@@ -704,6 +839,7 @@ pub async fn upsert_overwrite(
 ) -> AppResult<Json<ChannelPermissionOverwrite>> {
     let (channel, ctx, ch_perms) =
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
 
     let is_admin_or_owner =
         ctx.is_owner() || has_permission(ctx.base_permissions, perm::ADMINISTRATOR);
@@ -714,11 +850,10 @@ pub async fn upsert_overwrite(
         ));
     }
 
-    if !has_permission(ch_perms, perm::MANAGE_CHANNELS)
-        && !has_permission(ctx.base_permissions, perm::MANAGE_ROLES)
-    {
+    if !is_admin_or_owner && !has_permission(ctx.base_permissions, perm::MANAGE_ROLES) {
         return Err(AppError::Forbidden(
-            "Bạn không có quyền thực hiện thao tác này.".to_string(),
+            "Bạn cần quyền Quản lý vai trò để chỉnh sửa quyền ghi đè của vai trò trên kênh."
+                .to_string(),
         ));
     }
 
@@ -729,22 +864,62 @@ pub async fn upsert_overwrite(
         .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
     let allow_bits = payload.allow_bits & perm::ALL;
+    let deny_bits = (payload.deny_bits & perm::ALL) & !allow_bits;
+
     if !is_admin_or_owner {
-        if !ctx.can_manage_position(target_role.position) {
+        if !target_role.is_default && !ctx.can_manage_position(target_role.position) {
             return Err(AppError::Forbidden(
                 "Bạn không thể chỉnh sửa quyền cho vai trò có thứ bậc cao hơn hoặc bằng bạn."
                     .to_string(),
             ));
         }
 
-        if (allow_bits & !ch_perms) != 0 {
+        let existing_ow = sqlx::query_as::<_, ChannelPermissionOverwrite>(
+            r#"
+            SELECT channel_id, role_id, allow_bits, deny_bits
+            FROM channel_permission_overwrites
+            WHERE channel_id = $1 AND role_id = $2
+            "#,
+        )
+        .bind(channel_id)
+        .bind(role_id)
+        .fetch_optional(&state.pool)
+        .await?;
+
+        let old_allow = existing_ow.as_ref().map_or(0, |ow| ow.allow_bits & perm::ALL);
+        let old_deny = existing_ow.as_ref().map_or(0, |ow| ow.deny_bits & perm::ALL);
+
+        if target_role.is_default
+            && (old_deny & perm::VIEW_CHANNEL) != 0
+            && (deny_bits & perm::VIEW_CHANNEL) == 0
+        {
+            let can_manage_channels = has_permission(ctx.base_permissions, perm::MANAGE_CHANNELS)
+                || has_permission(ch_perms, perm::MANAGE_CHANNELS);
+            if !has_permission(ctx.base_permissions, perm::MANAGE_ROLES) || !can_manage_channels {
+                return Err(AppError::Forbidden(
+                    "Bạn cần đồng thời có quyền Quản lý vai trò và Quản lý kênh để gỡ hạn chế xem kênh riêng tư."
+                        .to_string(),
+                ));
+            }
+        }
+
+        let server_level_mask = perm::ADMINISTRATOR
+            | perm::MANAGE_SERVER
+            | perm::MANAGE_ROLES
+            | perm::KICK_MEMBERS
+            | perm::BAN_MEMBERS
+            | perm::TIMEOUT_MEMBERS;
+        let caller_owned_perms = ((ch_perms & !server_level_mask)
+            | (ch_perms & ctx.base_permissions & server_level_mask))
+            & !perm::ADMINISTRATOR;
+
+        let changed_bits = (allow_bits ^ old_allow) | (deny_bits ^ old_deny);
+        if (changed_bits & !caller_owned_perms) != 0 {
             return Err(AppError::Forbidden(
-                "Bạn không thể cấp quyền kênh mà chính bạn không sở hữu.".to_string(),
+                "Bạn không thể thay đổi quyền kênh mà chính bạn không sở hữu.".to_string(),
             ));
         }
     }
-
-    let deny_bits = (payload.deny_bits & perm::ALL) & !allow_bits;
 
     let overwrite = sqlx::query_as::<_, ChannelPermissionOverwrite>(
         r#"
@@ -771,6 +946,26 @@ pub async fn upsert_overwrite(
             channel_id,
         },
     );
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id: channel.server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "channel.overwrite_update",
+            target_type: "channel",
+            target_id: Some(channel_id.to_string()),
+            target_name: Some(channel.name),
+            reason: None,
+            metadata: serde_json::json!({
+                "role_id": role_id,
+                "role_name": target_role.name,
+                "allow_bits": allow_bits,
+                "deny_bits": deny_bits,
+            }),
+        },
+    )
+    .await;
 
     Ok(Json(overwrite))
 }

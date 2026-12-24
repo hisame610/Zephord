@@ -27,13 +27,21 @@ import { formatVietnameseError } from "../lib/errorMessages";
 import {
   getHighestRolePosition,
   hasPermission,
+  isTimedOut,
   PERM,
+  resolveEffectiveChannelPermissions,
+  resolveEffectiveServerPermissions,
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
-import type { Role, ServerMember, ServerWithChannels } from "../types/api";
+import type {
+  ChannelPermissionOverwrite,
+  Role,
+  ServerMember,
+  ServerWithChannels,
+} from "../types/api";
 import { Avatar } from "./Avatar";
 import { ZephordSlider } from "./ui/ZephordSlider";
 
@@ -44,6 +52,7 @@ interface VoiceUserContextMenuProps {
 
 const EMPTY_MEMBERS: ServerMember[] = [];
 const EMPTY_ROLES: Role[] = [];
+const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 
 export function VoiceUserContextMenu({
   server,
@@ -65,6 +74,12 @@ export function VoiceUserContextMenu({
   const serverRoles = useChatStore((s) =>
     server ? (s.rolesByServer[server.id] ?? EMPTY_ROLES) : EMPTY_ROLES,
   );
+  const serverOverwrites = useChatStore((s) =>
+    server
+      ? (s.overwritesByServer[server.id] ?? EMPTY_OVERWRITES)
+      : EMPTY_OVERWRITES,
+  );
+  const rolePreview = useChatStore((s) => s.rolePreview);
 
   const userVolumes = useSettingsStore((s) => s.userVolumes);
   const localMutedUsers = useSettingsStore((s) => s.localMutedUsers);
@@ -83,12 +98,14 @@ export function VoiceUserContextMenu({
     null,
   );
   const [showMoveChannels, setShowMoveChannels] = useState(false);
-  const [busyMod, setBusyMod] = useState(false);
+  const [busyAction, setBusyAction] = useState<
+    "mute" | "deafen" | "move" | null
+  >(null);
   const [modError, setModError] = useState<string | null>(null);
 
   useEffect(() => {
     setShowMoveChannels(false);
-    setBusyMod(false);
+    setBusyAction(null);
     setModError(null);
   }, [menu?.userId, menu?.x, menu?.y]);
 
@@ -202,60 +219,103 @@ export function VoiceUserContextMenu({
   const savedVolume = userVolumes[menu.userId] ?? 100;
   const displayVolume = isLocallyMuted ? 0 : savedVolume;
 
-  const isOwner = Boolean(server && currentUser?.id === server.owner_id);
+  const isSelf =
+    menu.isLocal || Boolean(currentUser && menu.userId === currentUser.id);
   const targetIsOwner = Boolean(server && menu.userId === server.owner_id);
-  const actorHighest = getHighestRolePosition(myMember?.role_ids, serverRoles);
+  const selfTimedOut = isTimedOut(myMember?.timeout_until);
+  const isPreviewingThisServer = Boolean(
+    server && rolePreview && rolePreview.serverId === server.id,
+  );
+
+  const { isEffectiveOwner, basePerms } = resolveEffectiveServerPermissions(
+    server,
+    currentUser?.id,
+    serverRoles,
+    rolePreview,
+  );
+  const targetVoiceChannel =
+    server && targetVoiceChannelId
+      ? (server.channels.find((c) => c.id === targetVoiceChannelId) ?? null)
+      : null;
+  const effectiveVoicePerms = targetVoiceChannel
+    ? resolveEffectiveChannelPermissions(
+        server,
+        targetVoiceChannel,
+        currentUser?.id,
+        serverRoles,
+        serverOverwrites,
+        rolePreview,
+      ).channelPerms
+    : basePerms;
+  const canAccessTargetVoiceChannel =
+    !targetVoiceChannel ||
+    isEffectiveOwner ||
+    hasPermission(basePerms, PERM.ADMINISTRATOR) ||
+    hasPermission(effectiveVoicePerms, PERM.VIEW_CHANNEL);
+
+  const actorHighest = isPreviewingThisServer
+    ? getHighestRolePosition([rolePreview!.roleId], serverRoles)
+    : getHighestRolePosition(myMember?.role_ids, serverRoles);
   const targetHighest = getHighestRolePosition(
     targetMember?.role_ids,
     serverRoles,
   );
   const outranksTarget =
-    isOwner || (!targetIsOwner && actorHighest > targetHighest);
+    isEffectiveOwner || (!targetIsOwner && actorHighest > targetHighest);
+
+  const canModerateVoiceTarget = Boolean(
+    server &&
+      !isSelf &&
+      !selfTimedOut &&
+      !targetIsOwner &&
+      targetMember &&
+      outranksTarget &&
+      canAccessTargetVoiceChannel,
+  );
 
   const canMuteMembers = Boolean(
-    server &&
-      !menu.isLocal &&
-      !targetIsOwner &&
-      targetMember &&
-      hasPermission(server.my_permissions, PERM.MUTE_MEMBERS),
+    canModerateVoiceTarget &&
+      (isEffectiveOwner ||
+        hasPermission(effectiveVoicePerms, PERM.MUTE_MEMBERS)),
   );
   const canDeafenMembers = Boolean(
-    server &&
-      !menu.isLocal &&
-      !targetIsOwner &&
-      targetMember &&
-      hasPermission(server.my_permissions, PERM.DEAFEN_MEMBERS),
+    canModerateVoiceTarget &&
+      (isEffectiveOwner ||
+        hasPermission(effectiveVoicePerms, PERM.DEAFEN_MEMBERS)),
   );
   const canMoveMembers = Boolean(
-    server &&
-      !menu.isLocal &&
-      !targetIsOwner &&
-      targetMember &&
+    canModerateVoiceTarget &&
       targetVoiceChannelId &&
       otherVoiceChannels.length > 0 &&
-      hasPermission(server.my_permissions, PERM.MOVE_MEMBERS),
+      (isEffectiveOwner ||
+        hasPermission(effectiveVoicePerms, PERM.MOVE_MEMBERS)),
   );
   const canOpenModModal = Boolean(
     server &&
-      !menu.isLocal &&
+      !isSelf &&
+      !selfTimedOut &&
       targetMember &&
       !targetIsOwner &&
       outranksTarget &&
-      (hasPermission(server.my_permissions, PERM.MANAGE_ROLES) ||
-        hasPermission(server.my_permissions, PERM.TIMEOUT_MEMBERS) ||
-        hasPermission(server.my_permissions, PERM.KICK_MEMBERS) ||
-        hasPermission(server.my_permissions, PERM.BAN_MEMBERS)),
+      (isEffectiveOwner ||
+        hasPermission(basePerms, PERM.MANAGE_ROLES) ||
+        hasPermission(basePerms, PERM.TIMEOUT_MEMBERS) ||
+        hasPermission(basePerms, PERM.KICK_MEMBERS) ||
+        hasPermission(basePerms, PERM.BAN_MEMBERS)),
   );
   const hasVoiceModSection =
     canMuteMembers || canDeafenMembers || canMoveMembers || canOpenModModal;
 
-  const runVoiceModeration = async (payload: {
-    server_muted?: boolean;
-    server_deafened?: boolean;
-    move_to_channel_id?: string | null;
-  }) => {
-    if (!token || !server || busyMod) return;
-    setBusyMod(true);
+  const runVoiceModeration = async (
+    action: "mute" | "deafen" | "move",
+    payload: {
+      server_muted?: boolean;
+      server_deafened?: boolean;
+      move_to_channel_id?: string | null;
+    },
+  ) => {
+    if (!token || !server || busyAction) return;
+    setBusyAction(action);
     setModError(null);
     try {
       await api.voiceModeration(token, server.id, menu.userId, payload);
@@ -268,7 +328,7 @@ export function VoiceUserContextMenu({
         formatVietnameseError(err, "Không thể thực hiện thao tác quản trị."),
       );
     } finally {
-      setBusyMod(false);
+      setBusyAction(null);
     }
   };
 
@@ -492,9 +552,9 @@ export function VoiceUserContextMenu({
           {canMuteMembers && (
             <button
               type="button"
-              disabled={busyMod}
+              disabled={busyAction !== null}
               onClick={() =>
-                void runVoiceModeration({
+                void runVoiceModeration("mute", {
                   server_muted: !targetMember.server_muted,
                 })
               }
@@ -512,33 +572,40 @@ export function VoiceUserContextMenu({
                     : "Tắt mic máy chủ"}
                 </span>
               </span>
-              {busyMod && <Loader2 className="h-3 w-3 animate-spin" />}
+              {busyAction === "mute" && (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              )}
             </button>
           )}
 
           {canDeafenMembers && (
             <button
               type="button"
-              disabled={busyMod}
+              disabled={busyAction !== null}
               onClick={() =>
-                void runVoiceModeration({
+                void runVoiceModeration("deafen", {
                   server_deafened: !targetMember.server_deafened,
                 })
               }
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#251c38] hover:text-white disabled:opacity-50"
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#251c38] hover:text-white disabled:opacity-50"
             >
-              <HeadphoneOff
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  targetMember.server_deafened
-                    ? "text-[#23a55a]"
-                    : "text-rose-400"
-                }`}
-              />
-              <span>
-                {targetMember.server_deafened
-                  ? "Bỏ tắt loa máy chủ"
-                  : "Tắt loa máy chủ"}
+              <span className="flex items-center gap-2">
+                <HeadphoneOff
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    targetMember.server_deafened
+                      ? "text-[#23a55a]"
+                      : "text-rose-400"
+                  }`}
+                />
+                <span>
+                  {targetMember.server_deafened
+                    ? "Bỏ tắt loa máy chủ"
+                    : "Tắt loa máy chủ"}
+                </span>
               </span>
+              {busyAction === "deafen" && (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              )}
             </button>
           )}
 
@@ -546,7 +613,7 @@ export function VoiceUserContextMenu({
             <div>
               <button
                 type="button"
-                disabled={busyMod}
+                disabled={busyAction !== null}
                 onClick={() => setShowMoveChannels((prev) => !prev)}
                 className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#251c38] hover:text-white disabled:opacity-50"
               >
@@ -554,11 +621,15 @@ export function VoiceUserContextMenu({
                   <MoveRight className="h-3.5 w-3.5 shrink-0 text-[#c4b5fd]" />
                   <span>Di chuyển kênh thoại</span>
                 </span>
-                <ChevronRight
-                  className={`h-3.5 w-3.5 text-[#9a8ec2] transition-transform ${
-                    showMoveChannels ? "rotate-90" : ""
-                  }`}
-                />
+                {busyAction === "move" ? (
+                  <Loader2 className="h-3 w-3 animate-spin text-[#9a8ec2]" />
+                ) : (
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 text-[#9a8ec2] transition-transform ${
+                      showMoveChannels ? "rotate-90" : ""
+                    }`}
+                  />
+                )}
               </button>
 
               {showMoveChannels && (
@@ -567,11 +638,13 @@ export function VoiceUserContextMenu({
                     <button
                       key={ch.id}
                       type="button"
-                      disabled={busyMod}
+                      disabled={busyAction !== null}
                       onClick={() =>
-                        void runVoiceModeration({ move_to_channel_id: ch.id })
+                        void runVoiceModeration("move", {
+                          move_to_channel_id: ch.id,
+                        })
                       }
-                      className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
+                      className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white disabled:opacity-50"
                     >
                       <Volume2 className="h-3 w-3 shrink-0" />
                       <span className="truncate">{ch.name}</span>

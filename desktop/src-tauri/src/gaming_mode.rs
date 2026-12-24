@@ -1,12 +1,11 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::RwLock;
 
 const SCAN_INTERVAL_SECS: u64 = 4;
 const RAM_STATS_INTERVAL_SECS: u64 = 5;
@@ -30,6 +29,8 @@ pub struct GamingModeConfigUpdate {
     pub custom_games: Option<Vec<String>>,
     pub ignored_exes: Option<Vec<String>>,
     pub is_screen_sharing: Option<bool>,
+    pub is_camera_on: Option<bool>,
+    pub is_in_voice: Option<bool>,
     pub settings_open: Option<bool>,
 }
 
@@ -67,6 +68,7 @@ pub struct GamingModeInner {
     pub ignored_exes: HashSet<String>,
     pub is_screen_sharing: bool,
     pub is_in_voice: bool,
+    pub is_camera_on: bool,
     pub settings_open: bool,
     pub active: bool,
     pub detected_game_name: Option<String>,
@@ -86,6 +88,7 @@ impl Default for GamingModeInner {
             ignored_exes: HashSet::new(),
             is_screen_sharing: false,
             is_in_voice: false,
+            is_camera_on: false,
             settings_open: false,
             active: false,
             detected_game_name: None,
@@ -101,7 +104,19 @@ impl Default for GamingModeInner {
 #[derive(Clone, Default)]
 pub struct GamingModeState(pub Arc<RwLock<GamingModeInner>>);
 
+fn read_inner(lock: &RwLock<GamingModeInner>) -> RwLockReadGuard<'_, GamingModeInner> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn write_inner(lock: &RwLock<GamingModeInner>) -> RwLockWriteGuard<'_, GamingModeInner> {
+    lock.write().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl GamingModeInner {
+    pub fn is_media_active(&self) -> bool {
+        self.is_screen_sharing || self.is_in_voice || self.is_camera_on
+    }
+
     fn to_status(&self, ram_mb: u64) -> GamingModeStatus {
         GamingModeStatus {
             active: self.active,
@@ -195,6 +210,9 @@ mod win32 {
         "beservice.exe",
         "vgtray.exe",
         "vgc.exe",
+        "sguard64.exe",
+        "sguardsvc64.exe",
+        "ace-tray.exe",
         "msedgewebview2.exe",
         "discord.exe",
         "obs64.exe",
@@ -508,6 +526,44 @@ mod win32 {
         }
     }
 
+    pub fn trim_zephord_working_set_if_hidden(app: &AppHandle) -> Option<RamTrimResult> {
+        if is_main_window_visible(app) {
+            return None;
+        }
+        let before_mb = get_app_ram_mb();
+        let processes = enumerate_processes();
+        let pids = collect_zephord_tree_pids(&processes);
+
+        if is_main_window_visible(app) {
+            return None;
+        }
+
+        for pid in pids {
+            if is_main_window_visible(app) {
+                return None;
+            }
+            let handle = unsafe {
+                OpenProcess(
+                    PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                )
+            };
+            let Some(guard) = HandleGuard::from_raw(handle) else {
+                continue;
+            };
+            unsafe {
+                let _ = SetProcessWorkingSetSizeEx(guard.raw(), usize::MAX, usize::MAX, 0);
+            }
+        }
+
+        let after_mb = get_app_ram_mb();
+        Some(RamTrimResult {
+            before_mb,
+            after_mb,
+        })
+    }
+
     pub fn sync_webview_low_memory(app: &AppHandle) {
         let Some(main_window) = app.get_webview_window("main") else {
             return;
@@ -517,12 +573,18 @@ mod win32 {
             let Some(state) = app_handle.try_state::<GamingModeState>() else {
                 return;
             };
-            let mut inner = state.0.blocking_write();
-            let desired_low = inner.active
-                || (!is_main_window_visible(&app_handle) && !inner.is_screen_sharing);
-            if desired_low == inner.last_webview_low {
-                return;
-            }
+            let window_visible = is_main_window_visible(&app_handle);
+            let desired_low = {
+                let inner = read_inner(&state.0);
+                let want_low = (inner.active || !window_visible)
+                    && !inner.is_screen_sharing
+                    && !inner.is_in_voice
+                    && !inner.is_camera_on;
+                if want_low == inner.last_webview_low {
+                    return;
+                }
+                want_low
+            };
 
             unsafe {
                 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -539,6 +601,7 @@ mod win32 {
                             COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
                         };
                         if core19.SetMemoryUsageTargetLevel(level).is_ok() {
+                            let mut inner = write_inner(&state.0);
                             inner.last_webview_low = desired_low;
                         }
                     }
@@ -824,11 +887,6 @@ mod win32 {
     use super::*;
 
     pub fn get_zephord_tree_pids() -> HashSet<u32> {
-        let processes = enumerate_processes();
-        collect_zephord_tree_pids(&processes).into_iter().collect()
-    }
-
-    pub fn get_zephord_tree_pids() -> HashSet<u32> {
         HashSet::new()
     }
 
@@ -841,6 +899,10 @@ mod win32 {
             before_mb: 0,
             after_mb: 0,
         }
+    }
+
+    pub fn trim_zephord_working_set_if_hidden(_app: &AppHandle) -> Option<RamTrimResult> {
+        None
     }
 
     pub fn sync_webview_low_memory(_app: &AppHandle) {}
@@ -893,7 +955,7 @@ async fn apply_transition(
         .unwrap_or(0);
 
     let (status_to_emit, should_auto_trim) = {
-        let mut inner = state.write().await;
+        let mut inner = write_inner(state);
         inner.last_ram_mb = measured_ram;
 
         let prev_active = inner.active;
@@ -928,8 +990,7 @@ async fn apply_transition(
             .unwrap_or(true);
         let auto_trim = !prev_active
             && new_active
-            && !inner.is_screen_sharing
-            && !inner.is_in_voice
+            && !inner.is_media_active()
             && cooldown_ok
             && is_main_window_unfocused_or_minimized(app);
         if auto_trim {
@@ -956,13 +1017,13 @@ async fn apply_transition(
             .await
             .ok();
         if let Some(res) = trim_res {
-            let mut inner = state.write().await;
+            let mut inner = write_inner(state);
             inner.last_ram_mb = res.after_mb;
         }
     }
 
     if let Some(mut status) = status_to_emit {
-        let latest_ram = state.read().await.last_ram_mb;
+        let latest_ram = read_inner(state).last_ram_mb;
         status.ram_mb = latest_ram;
         let _ = app.emit("gaming-mode-changed", status);
     }
@@ -978,9 +1039,9 @@ pub fn start_gaming_mode_monitor(app: AppHandle) {
             tokio::time::sleep(Duration::from_secs(1)).await;
             secs = secs.wrapping_add(1);
 
-            if secs % SCAN_INTERVAL_SECS == 0 {
+            if secs.is_multiple_of(SCAN_INTERVAL_SECS) {
                 let (auto_enabled, custom_games, ignored_exes) = {
-                    let inner = state.read().await;
+                    let inner = read_inner(&state);
                     (
                         inner.auto_enabled,
                         inner.custom_games.clone(),
@@ -999,9 +1060,9 @@ pub fn start_gaming_mode_monitor(app: AppHandle) {
                 }
             }
 
-            if secs % RAM_STATS_INTERVAL_SECS == 0 {
+            if secs.is_multiple_of(RAM_STATS_INTERVAL_SECS) {
                 let (settings_open, active, peak) = {
-                    let inner = state.read().await;
+                    let inner = read_inner(&state);
                     (
                         inner.settings_open,
                         inner.active,
@@ -1014,7 +1075,7 @@ pub fn start_gaming_mode_monitor(app: AppHandle) {
                         .await
                         .unwrap_or(0);
                     {
-                        let mut inner = state.write().await;
+                        let mut inner = write_inner(&state);
                         inner.last_ram_mb = ram_mb;
                     }
                     let _ = app.emit(
@@ -1038,7 +1099,7 @@ pub async fn get_gaming_mode_status(
     let ram_mb = tokio::task::spawn_blocking(win32::get_app_ram_mb)
         .await
         .unwrap_or(0);
-    let mut inner = state.0.write().await;
+    let mut inner = write_inner(&state.0);
     inner.last_ram_mb = ram_mb;
     Ok(inner.to_status(ram_mb))
 }
@@ -1050,7 +1111,7 @@ pub async fn update_gaming_mode_config(
     config: GamingModeConfigUpdate,
 ) -> Result<GamingModeStatus, String> {
     let (auto_enabled, custom_games, ignored_exes) = {
-        let mut inner = state.0.write().await;
+        let mut inner = write_inner(&state.0);
         if let Some(auto) = config.auto_enabled {
             inner.auto_enabled = auto;
         }
@@ -1065,6 +1126,12 @@ pub async fn update_gaming_mode_config(
         }
         if let Some(sharing) = config.is_screen_sharing {
             inner.is_screen_sharing = sharing;
+        }
+        if let Some(camera) = config.is_camera_on {
+            inner.is_camera_on = camera;
+        }
+        if let Some(in_voice) = config.is_in_voice {
+            inner.is_in_voice = in_voice;
         }
         if let Some(open) = config.settings_open {
             inner.settings_open = open;
@@ -1088,7 +1155,7 @@ pub async fn update_gaming_mode_config(
 
     apply_transition(&app, &state.0, detected).await;
 
-    let inner = state.0.read().await;
+    let inner = read_inner(&state.0);
     Ok(inner.to_status(inner.last_ram_mb))
 }
 
@@ -1108,7 +1175,7 @@ pub async fn trigger_ram_trim_now(
         .await
         .map_err(|err| format!("Không thể tối ưu RAM lúc này: {err}"))?;
 
-    let mut inner = state.0.write().await;
+    let mut inner = write_inner(&state.0);
     inner.last_ram_mb = result.after_mb;
     inner.last_trim_at = Some(Instant::now());
 
@@ -1126,23 +1193,28 @@ pub fn get_zephord_tree_pids() -> HashSet<u32> {
 }
 
 /// Hạ mức RAM WebView2 xuống `LOW` và xả nhẹ working set khi cửa sổ ẩn xuống khay hệ thống
-/// (chỉ áp dụng nếu không đang chia sẻ màn hình; bỏ qua trim working set khi đang gọi thoại).
+/// (chỉ áp dụng nếu không đang chia sẻ màn hình, gọi thoại hoặc bật webcam).
 pub fn apply_tray_hidden_memory_mode(app: AppHandle) {
     win32::sync_webview_low_memory(&app);
 
     let state = app.state::<GamingModeState>().0.clone();
     tauri::async_runtime::spawn(async move {
         let should_trim = {
-            let inner = state.read().await;
-            !inner.is_screen_sharing && !inner.is_in_voice && !is_main_window_visible(&app)
+            let inner = read_inner(&state);
+            !inner.is_media_active() && !is_main_window_visible(&app)
         };
 
         if !should_trim {
             return;
         }
 
-        if let Ok(res) = tokio::task::spawn_blocking(win32::trim_zephord_working_set).await {
-            let mut inner = state.write().await;
+        let app_for_trim = app.clone();
+        if let Ok(Some(res)) = tokio::task::spawn_blocking(move || {
+            win32::trim_zephord_working_set_if_hidden(&app_for_trim)
+        })
+        .await
+        {
+            let mut inner = write_inner(&state);
             inner.last_ram_mb = res.after_mb;
             inner.last_trim_at = Some(Instant::now());
         }

@@ -45,6 +45,7 @@ interface SocialState {
   loadingDms: boolean;
   activeDmChannelId: string | null;
   dmMessagesByChannel: Record<string, DmMessage[]>;
+  dmLoadedByChannel: Record<string, boolean>;
   dmHasMoreByChannel: Record<string, boolean>;
   loadingDmMessagesChannelId: string | null;
   dmTypingByChannel: Record<string, DmTypingIndicator | null>;
@@ -84,6 +85,7 @@ interface SocialState {
     dmChannelId: string,
     fallbackPeer?: DmPeerLike | null,
   ) => Promise<void>;
+  markDmReadIfNeeded: (token: string, dmChannelId: string) => void;
   loadDmMessages: (token: string, dmChannelId: string) => Promise<void>;
   loadOlderDmMessages: (token: string, dmChannelId: string) => Promise<void>;
   sendDmMessage: (
@@ -205,6 +207,54 @@ function upsertDmMessageList(
   return [...existing, incoming];
 }
 
+function mergeLoadedDmMessages(
+  fetched: DmMessage[],
+  existing: DmMessage[] | undefined,
+): DmMessage[] {
+  if (!existing || existing.length === 0) {
+    return fetched;
+  }
+  const hasFullPage = fetched.length >= 50;
+  const oldestFetchedTs =
+    hasFullPage && fetched.length > 0
+      ? Date.parse(fetched[0].created_at)
+      : Number.NEGATIVE_INFINITY;
+
+  const byId = new Map<string, DmMessage>();
+  for (const msg of fetched) {
+    byId.set(msg.id, msg);
+  }
+  for (const msg of existing) {
+    if (byId.has(msg.id)) {
+      const current = byId.get(msg.id)!;
+      const msgEdited = msg.edited_at ? Date.parse(msg.edited_at) : 0;
+      const curEdited = current.edited_at ? Date.parse(current.edited_at) : 0;
+      if (msgEdited > curEdited) {
+        byId.set(msg.id, msg);
+      }
+      continue;
+    }
+    const msgTs = Date.parse(msg.created_at);
+    if (
+      !hasFullPage ||
+      !Number.isFinite(oldestFetchedTs) ||
+      !Number.isFinite(msgTs) ||
+      msgTs >= oldestFetchedTs
+    ) {
+      byId.set(msg.id, msg);
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const ta = Date.parse(a.created_at);
+    const tb = Date.parse(b.created_at);
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) {
+      return ta - tb;
+    }
+    return a.id.localeCompare(b.id);
+  });
+}
+
 export const useSocialStore = create<SocialState>((set, get) => ({
   isHomeActive: false,
   activeHomeMode: "friends",
@@ -220,6 +270,7 @@ export const useSocialStore = create<SocialState>((set, get) => ({
   loadingDms: false,
   activeDmChannelId: null,
   dmMessagesByChannel: {},
+  dmLoadedByChannel: {},
   dmHasMoreByChannel: {},
   loadingDmMessagesChannelId: null,
   dmTypingByChannel: {},
@@ -464,13 +515,35 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         c.id === dmChannelId ? { ...c, unread_count: 0 } : c,
       ),
     }));
-    const existing = get().dmMessagesByChannel[dmChannelId];
-    if (!existing) {
+    const alreadyLoaded = Boolean(get().dmLoadedByChannel[dmChannelId]);
+    if (!alreadyLoaded) {
       await get().loadDmMessages(token, dmChannelId);
     }
-    if ((channel?.unread_count ?? 0) > 0 || !existing) {
+    if ((channel?.unread_count ?? 0) > 0 || !alreadyLoaded) {
       void api.markDmRead(token, dmChannelId).catch(() => {});
     }
+  },
+
+  markDmReadIfNeeded: (token, dmChannelId) => {
+    if (document.visibilityState !== "visible" || !document.hasFocus()) {
+      return;
+    }
+    const state = get();
+    const isViewingThisDm =
+      state.isHomeActive &&
+      state.activeHomeMode === "dm" &&
+      state.activeDmChannelId === dmChannelId;
+    if (!isViewingThisDm) return;
+
+    const channel = state.dmChannels.find((c) => c.id === dmChannelId);
+    if (!channel || channel.unread_count <= 0) return;
+
+    set((prev) => ({
+      dmChannels: prev.dmChannels.map((c) =>
+        c.id === dmChannelId ? { ...c, unread_count: 0 } : c,
+      ),
+    }));
+    void api.markDmRead(token, dmChannelId).catch(() => {});
   },
 
   loadDmMessages: async (token, dmChannelId) => {
@@ -482,7 +555,14 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       set((state) => ({
         dmMessagesByChannel: {
           ...state.dmMessagesByChannel,
-          [dmChannelId]: messages,
+          [dmChannelId]: mergeLoadedDmMessages(
+            messages,
+            state.dmMessagesByChannel[dmChannelId],
+          ),
+        },
+        dmLoadedByChannel: {
+          ...state.dmLoadedByChannel,
+          [dmChannelId]: true,
         },
         dmHasMoreByChannel: {
           ...state.dmHasMoreByChannel,
@@ -779,10 +859,13 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       case "dm_message_created": {
         const { dm_channel_id, message } = event;
         const state = get();
+        const isWindowFocusedAndVisible =
+          document.visibilityState === "visible" && document.hasFocus();
         const isViewingThisDm =
           state.isHomeActive &&
           state.activeHomeMode === "dm" &&
-          state.activeDmChannelId === dm_channel_id;
+          state.activeDmChannelId === dm_channel_id &&
+          isWindowFocusedAndVisible;
         const isFromOther =
           currentUserId !== null && message.sender_id !== currentUserId;
 
@@ -837,10 +920,7 @@ export const useSocialStore = create<SocialState>((set, get) => ({
           };
         });
 
-        if (
-          isFromOther &&
-          (!isViewingThisDm || document.hidden || !document.hasFocus())
-        ) {
+        if (isFromOther && !isViewingThisDm) {
           playNotificationPing();
           const peer =
             existingChannel?.peer ??
@@ -997,10 +1077,14 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       }
 
       const nextDmMessages: Record<string, DmMessage[]> = {};
+      const nextDmLoaded: Record<string, boolean> = {};
       const nextDmHasMore: Record<string, boolean> = {};
       if (keepId) {
         const activeList = state.dmMessagesByChannel[keepId];
         if (activeList !== undefined) {
+          if (state.dmLoadedByChannel[keepId]) {
+            nextDmLoaded[keepId] = true;
+          }
           if (activeList.length > 40) {
             nextDmMessages[keepId] = activeList.slice(-40);
             nextDmHasMore[keepId] = true;
@@ -1020,6 +1104,7 @@ export const useSocialStore = create<SocialState>((set, get) => ({
 
       return {
         dmMessagesByChannel: nextDmMessages,
+        dmLoadedByChannel: nextDmLoaded,
         dmHasMoreByChannel: nextDmHasMore,
         dmTypingByChannel: nextDmTyping,
       };
@@ -1045,6 +1130,7 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       loadingDms: false,
       activeDmChannelId: null,
       dmMessagesByChannel: {},
+      dmLoadedByChannel: {},
       dmHasMoreByChannel: {},
       loadingDmMessagesChannelId: null,
       dmTypingByChannel: {},

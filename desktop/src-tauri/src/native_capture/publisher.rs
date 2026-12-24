@@ -84,21 +84,25 @@ impl Drop for NativeCaptureSession {
 
         if let Ok(mut guard) = self.audio_handle_slot.try_lock() {
             if let Some(ah) = guard.take() {
-                drop(ah);
+                if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
+                    rt_handle.spawn(async move {
+                        ah.stop_and_join().await;
+                    });
+                } else {
+                    drop(ah);
+                }
             }
-        } else {
+        } else if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
             let audio_slot = self.audio_handle_slot.clone();
-            if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
-                rt_handle.spawn(async move {
-                    let ah = {
-                        let mut guard = audio_slot.lock().await;
-                        guard.take()
-                    };
-                    if let Some(handle) = ah {
-                        handle.stop_and_join().await;
-                    }
-                });
-            }
+            rt_handle.spawn(async move {
+                let ah = {
+                    let mut guard = audio_slot.lock().await;
+                    guard.take()
+                };
+                if let Some(handle) = ah {
+                    handle.stop_and_join().await;
+                }
+            });
         }
 
         if let Some(control) = self.capture_control.take() {
@@ -120,7 +124,9 @@ impl Drop for NativeCaptureSession {
                         let _ = worker.join();
                     });
                 } else {
-                    let _ = worker.join();
+                    let _ = std::thread::spawn(move || {
+                        let _ = worker.join();
+                    });
                 }
             }
         }
@@ -134,7 +140,7 @@ impl Drop for NativeCaptureSession {
         if let Some(room) = room_to_close {
             if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
                 rt_handle.spawn(async move {
-                    let _ = room.close().await;
+                    win_impl::close_room_bounded(room).await;
                 });
             }
         }
@@ -251,6 +257,29 @@ mod win_impl {
             Arc<Mutex<Option<crate::native_capture::audio::NativeAudioCaptureHandle>>>,
     }
 
+    const LIVEKIT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+    const LIVEKIT_PUBLISH_TIMEOUT: Duration = Duration::from_secs(15);
+    const LIVEKIT_CLOSE_TIMEOUT: Duration = Duration::from_millis(2500);
+
+    pub(super) async fn close_room_bounded(room: Arc<Room>) {
+        if tokio::time::timeout(LIVEKIT_CLOSE_TIMEOUT, room.close())
+            .await
+            .is_err()
+        {
+            eprintln!(
+                "[Zephord NativeCapture] room.close() vượt quá 2.5s, bỏ qua chờ đóng kết nối mạng."
+            );
+        }
+    }
+
+    async fn wait_for_session_cancel(session_id: u64, stop_flag: &AtomicBool) {
+        while !stop_flag.load(Ordering::Relaxed)
+            && ACTIVE_SESSION_ID.load(Ordering::SeqCst) == session_id
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     async fn teardown_session(mut session: NativeCaptureSession) {
         session.stop_flag.store(true, Ordering::SeqCst);
         session.frame_slot.1.notify_all();
@@ -271,15 +300,18 @@ mod win_impl {
         if let Some(ah) = audio_handle {
             ah.stop_and_join().await;
         }
-        if let Some(control) = session.capture_control.take() {
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                let _ = control.stop();
-            })
-            .await;
-        }
-        if let Some(worker) = session.worker_thread.take() {
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                let _ = worker.join();
+        let control = session.capture_control.take();
+        let worker = session.worker_thread.take();
+        if control.is_some() || worker.is_some() {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(ctrl) = control {
+                    let _ = ctrl.stop();
+                }
+                if let Some(w) = worker {
+                    if w.thread().id() != std::thread::current().id() {
+                        let _ = w.join();
+                    }
+                }
             })
             .await;
         }
@@ -288,7 +320,7 @@ mod win_impl {
             guard.take()
         };
         if let Some(room) = slot_room.or_else(|| session.room.take()) {
-            let _ = room.close().await;
+            close_room_bounded(room).await;
         }
     }
 
@@ -304,16 +336,14 @@ mod win_impl {
 
         let ctx = ctx.clone();
         tauri::async_runtime::spawn(async move {
-            let _op_guard = session_op_lock().lock().await;
-
-            let _ = ACTIVE_SESSION_ID.compare_exchange(
-                ctx.session_id,
-                0,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            );
-
             let taken_session = {
+                let _op_guard = session_op_lock().lock().await;
+                let _ = ACTIVE_SESSION_ID.compare_exchange(
+                    ctx.session_id,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
                 let mut guard = ctx.state_arc.lock().await;
                 if guard.as_ref().is_some_and(|s| s.session_id == ctx.session_id) {
                     guard.take()
@@ -339,7 +369,7 @@ mod win_impl {
                     guard.take()
                 };
                 if let Some(r) = slot_room {
-                    let _ = r.close().await;
+                    close_room_bounded(r).await;
                 }
             }
 
@@ -864,10 +894,9 @@ mod win_impl {
 
     pub async fn stop_session_impl(state_arc: &Arc<Mutex<Option<NativeCaptureSession>>>) {
         ACTIVE_SESSION_ID.store(0, Ordering::SeqCst);
-        let _op_guard = session_op_lock().lock().await;
-        ACTIVE_SESSION_ID.store(0, Ordering::SeqCst);
-
         let existing = {
+            let _op_guard = session_op_lock().lock().await;
+            ACTIVE_SESSION_ID.store(0, Ordering::SeqCst);
             let mut guard = state_arc.lock().await;
             guard.take()
         };
@@ -882,11 +911,11 @@ mod win_impl {
         config: NativeShareConfig,
     ) -> Result<(), String> {
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-        ACTIVE_SESSION_ID.store(session_id, Ordering::SeqCst);
 
-        let _op_guard = session_op_lock().lock().await;
-
+        // Lock SESSION_OP_LOCK strictly for atomic session state swap; never hold it across network I/O.
         let prev_session = {
+            let _op_guard = session_op_lock().lock().await;
+            ACTIVE_SESSION_ID.store(session_id, Ordering::SeqCst);
             let mut guard = state_arc.lock().await;
             guard.take()
         };
@@ -1076,7 +1105,7 @@ mod win_impl {
                 );
                 stop_flag.store(true, Ordering::SeqCst);
                 frame_slot.1.notify_all();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = tokio::task::spawn_blocking(move || {
                     let _ = worker_thread.join();
                 })
                 .await;
@@ -1086,9 +1115,49 @@ mod win_impl {
 
         let mut room_options = RoomOptions::default();
         room_options.auto_subscribe = false;
-        let room = match Room::connect(&config.livekit_url, &config.token, room_options).await {
-            Ok((room, _events)) => Arc::new(room),
-            Err(err) => {
+        let room = tokio::select! {
+            connect_res = tokio::time::timeout(
+                LIVEKIT_CONNECT_TIMEOUT,
+                Room::connect(&config.livekit_url, &config.token, room_options),
+            ) => match connect_res {
+                Ok(Ok((room, _events))) => Arc::new(room),
+                Ok(Err(err)) => {
+                    let _ = ACTIVE_SESSION_ID.compare_exchange(
+                        session_id,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
+                    stop_flag.store(true, Ordering::SeqCst);
+                    frame_slot.1.notify_all();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = capture_control.stop();
+                        let _ = worker_thread.join();
+                    })
+                    .await;
+                    return Err(format!("Không thể kết nối luồng phát LiveKit Native: {err}"));
+                }
+                Err(_) => {
+                    let _ = ACTIVE_SESSION_ID.compare_exchange(
+                        session_id,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
+                    stop_flag.store(true, Ordering::SeqCst);
+                    frame_slot.1.notify_all();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = capture_control.stop();
+                        let _ = worker_thread.join();
+                    })
+                    .await;
+                    return Err(
+                        "Kết nối máy chủ LiveKit quá hạn (15 giây). Vui lòng kiểm tra mạng và thử lại."
+                            .to_string(),
+                    );
+                }
+            },
+            _ = wait_for_session_cancel(session_id, &stop_flag) => {
                 let _ = ACTIVE_SESSION_ID.compare_exchange(
                     session_id,
                     0,
@@ -1097,12 +1166,12 @@ mod win_impl {
                 );
                 stop_flag.store(true, Ordering::SeqCst);
                 frame_slot.1.notify_all();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = tokio::task::spawn_blocking(move || {
                     let _ = capture_control.stop();
                     let _ = worker_thread.join();
                 })
                 .await;
-                return Err(format!("Không thể kết nối luồng phát LiveKit Native: {err}"));
+                return Err("Phiên chia sẻ màn hình đã bị hủy trong lúc kết nối.".to_string());
             }
         };
 
@@ -1116,12 +1185,12 @@ mod win_impl {
             );
             stop_flag.store(true, Ordering::SeqCst);
             frame_slot.1.notify_all();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = tokio::task::spawn_blocking(move || {
                 let _ = capture_control.stop();
                 let _ = worker_thread.join();
             })
             .await;
-            let _ = room.close().await;
+            close_room_bounded(room).await;
             return Err("Phiên chia sẻ màn hình đã bị hủy trong lúc kết nối.".to_string());
         }
 
@@ -1146,11 +1215,22 @@ mod win_impl {
             ..Default::default()
         };
 
-        if let Err(err) = room
-            .local_participant()
-            .publish_track(LocalTrack::Video(local_track), publish_options)
-            .await
-        {
+        let local_participant = room.local_participant();
+        let publish_err: Option<String> = tokio::select! {
+            pub_res = tokio::time::timeout(
+                LIVEKIT_PUBLISH_TIMEOUT,
+                local_participant.publish_track(LocalTrack::Video(local_track), publish_options),
+            ) => match pub_res {
+                Ok(Ok(_)) => None,
+                Ok(Err(err)) => Some(format!("Không thể phát video lên LiveKit: {err}")),
+                Err(_) => Some("Phát video lên LiveKit quá hạn (15 giây).".to_string()),
+            },
+            _ = wait_for_session_cancel(session_id, &stop_flag) => {
+                Some("Phiên chia sẻ màn hình đã bị hủy trong lúc khởi tạo luồng phát.".to_string())
+            }
+        };
+
+        if let Some(err_msg) = publish_err {
             let _ = ACTIVE_SESSION_ID.compare_exchange(
                 session_id,
                 0,
@@ -1163,13 +1243,13 @@ mod win_impl {
                 let mut slot_guard = room_slot.lock().await;
                 *slot_guard = None;
             }
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = tokio::task::spawn_blocking(move || {
                 let _ = capture_control.stop();
                 let _ = worker_thread.join();
             })
             .await;
-            let _ = room.close().await;
-            return Err(format!("Không thể phát video lên LiveKit: {err}"));
+            close_room_bounded(room).await;
+            return Err(err_msg);
         }
 
         // Video track is live: enable immediate pushes from worker thread and flush cached Frame #1.
@@ -1324,34 +1404,36 @@ mod win_impl {
             room: Some(room),
         };
 
-        // Re-verify `ACTIVE_SESSION_ID == session_id` and `stop_flag` AFTER locking `state_arc`,
-        // cleanly stopping any lingering session before overwriting, or tearing down `new_session`
-        // immediately if cancelled mid-connection.
-        let mut guard = loop {
-            let mut g = state_arc.lock().await;
-            if let Some(stale) = g.take() {
-                drop(g);
-                teardown_session(stale).await;
+        // Re-verify `ACTIVE_SESSION_ID == session_id` and `stop_flag` under short `SESSION_OP_LOCK`,
+        // atomically committing `new_session` or tearing down outside the lock if cancelled mid-connection.
+        let mut stale_to_teardown: Option<NativeCaptureSession> = None;
+        let cancelled_session: Option<NativeCaptureSession> = {
+            let _op_guard = session_op_lock().lock().await;
+            let mut guard = state_arc.lock().await;
+            if stop_flag.load(Ordering::SeqCst)
+                || ACTIVE_SESSION_ID.load(Ordering::SeqCst) != session_id
+            {
+                Some(new_session)
             } else {
-                break g;
+                stale_to_teardown = guard.replace(new_session);
+                None
             }
         };
 
-        if stop_flag.load(Ordering::SeqCst) || ACTIVE_SESSION_ID.load(Ordering::SeqCst) != session_id
-        {
-            drop(guard);
+        if let Some(stale) = stale_to_teardown {
+            teardown_session(stale).await;
+        }
+
+        if let Some(cancelled) = cancelled_session {
             let _ = ACTIVE_SESSION_ID.compare_exchange(
                 session_id,
                 0,
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             );
-            teardown_session(new_session).await;
+            teardown_session(cancelled).await;
             return Err("Phiên chia sẻ màn hình đã dừng trước khi hoàn tất khởi tạo.".to_string());
         }
-
-        *guard = Some(new_session);
-        drop(guard);
 
         Ok(())
     }
@@ -1375,7 +1457,7 @@ pub async fn start_native_screen_share(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        return win_impl::start_session_impl(app, state.0.clone(), config).await;
+        win_impl::start_session_impl(app, state.0.clone(), config).await
     }
 
     #[cfg(not(target_os = "windows"))]

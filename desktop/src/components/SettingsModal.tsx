@@ -7,7 +7,6 @@ import {
 } from "react";
 import {
   Bell,
-  Download,
   Gamepad2,
   Image as ImageIcon,
   Keyboard,
@@ -44,6 +43,7 @@ import {
 } from "../lib/wallpaperDb";
 import { useAuthStore } from "../stores/authStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
+import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useUpdaterStore } from "../stores/updaterStore";
 import { useDmCallStore } from "../stores/useDmCallStore";
@@ -106,6 +106,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   const audioInputId = useSettingsStore((s) => s.audioInputId);
   const audioOutputId = useSettingsStore((s) => s.audioOutputId);
@@ -128,7 +129,6 @@ export function SettingsModal({
   const deafenKey = useSettingsStore((s) => s.deafenKey);
   const gamingMode = useGamingModeStore((s) => s.isActive);
   const setGamingSettingsOpen = useGamingModeStore((s) => s.setSettingsOpen);
-  const minimizeToTray = useSettingsStore((s) => s.minimizeToTray);
   const accentColor = useSettingsStore((s) => s.accentColor);
   const customAccentHex = useSettingsStore((s) => s.customAccentHex);
   const customBackgroundUrl = useSettingsStore((s) => s.customBackgroundUrl);
@@ -143,9 +143,6 @@ export function SettingsModal({
   const bumpWallpaperVersion = useSettingsStore((s) => s.bumpWallpaperVersion);
   const setCustomCursorEnabled = useSettingsStore(
     (s) => s.setCustomCursorEnabled,
-  );
-  const setMinimizeToTraySetting = useSettingsStore(
-    (s) => s.setMinimizeToTraySetting,
   );
 
   const setMicMode = useVoiceStore((s) => s.setMicMode);
@@ -166,14 +163,12 @@ export function SettingsModal({
   );
 
   const currentVersion = useUpdaterStore((s) => s.currentVersion);
-  const updaterStatus = useUpdaterStore((s) => s.status);
-  const availableVersion = useUpdaterStore((s) => s.availableVersion);
-  const downloadProgress = useUpdaterStore((s) => s.downloadProgress);
-  const updaterError = useUpdaterStore((s) => s.errorMessage);
-  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
-  const installUpdate = useUpdaterStore((s) => s.installUpdate);
 
   const [activeTab, setActiveTab] = useState<UserSettingsTab>(initialTab);
+  const [profileDirty, setProfileDirty] = useState(false);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<
+    { type: "close" } | { type: "tab"; tab: UserSettingsTab } | null
+  >(null);
   const [themeBgError, setThemeBgError] = useState<string | null>(null);
   const [wallpaperBusy, setWallpaperBusy] = useState(false);
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
@@ -382,16 +377,36 @@ export function SettingsModal({
       window.removeEventListener("keydown", handleKey, { capture: true });
   }, [capturingTarget, applyHotkeyUpdate]);
 
+  const requestClose = useCallback(() => {
+    if (activeTab === "profile" && profileDirty) {
+      setPendingDiscardAction({ type: "close" });
+      return;
+    }
+    onClose();
+  }, [activeTab, profileDirty, onClose]);
+
+  const requestTabSwitch = useCallback(
+    (tab: UserSettingsTab) => {
+      if (tab === activeTab) return;
+      if (activeTab === "profile" && profileDirty) {
+        setPendingDiscardAction({ type: "tab", tab });
+        return;
+      }
+      setActiveTab(tab);
+    },
+    [activeTab, profileDirty],
+  );
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !capturingTarget) {
-        onClose();
+      if (e.key === "Escape" && !capturingTarget && !pendingDiscardAction) {
+        requestClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, capturingTarget, onClose]);
+  }, [isOpen, capturingTarget, pendingDiscardAction, requestClose]);
 
   const startMicTest = useCallback(
     async (overrideAiNs?: boolean) => {
@@ -583,7 +598,7 @@ export function SettingsModal({
 
   return (
     <div
-      onClick={onClose}
+      onClick={requestClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f0b16]/95 p-3 sm:p-5"
     >
       <div
@@ -616,7 +631,7 @@ export function SettingsModal({
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setActiveTab(item.id)}
+                      onClick={() => requestTabSwitch(item.id)}
                       className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold transition ${
                         isActive
                           ? "btn-accent-gradient text-white"
@@ -640,15 +655,26 @@ export function SettingsModal({
 
             <button
               type="button"
-              onClick={() => {
-                onClose();
-                void logout();
-              }}
+              onClick={() => setShowLogoutConfirm(true)}
               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-rose-400 transition hover:bg-rose-500/15 hover:text-rose-300"
             >
               <LogOut className="h-4 w-4" />
               <span>Đăng xuất</span>
             </button>
+
+            <ZephordConfirmModal
+              open={showLogoutConfirm}
+              variant="danger"
+              title="Đăng xuất khỏi Zephord?"
+              description="Bạn sẽ cần đăng nhập lại để tiếp tục trò chuyện và tham gia phòng thoại."
+              confirmLabel="Đăng xuất"
+              onCancel={() => setShowLogoutConfirm(false)}
+              onConfirm={() => {
+                setShowLogoutConfirm(false);
+                onClose();
+                void logout();
+              }}
+            />
           </div>
         </aside>
 
@@ -658,7 +684,7 @@ export function SettingsModal({
             <h2 className="text-lg font-bold text-white">{activeHeading}</h2>
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               className="flex items-center gap-1.5 rounded-lg border border-[#3f4147] bg-[#2b2d31] px-3 py-1.5 text-xs font-semibold text-[#ede9fe] transition hover:bg-[#404249] hover:text-white"
             >
               <span>Đóng</span>
@@ -677,10 +703,11 @@ export function SettingsModal({
             >
               {activeTab === "account" ? (
                 <MyAccountTab
-                  onSwitchToProfile={() => setActiveTab("profile")}
+                  onSwitchToProfile={() => requestTabSwitch("profile")}
+                  onCloseSettings={requestClose}
                 />
               ) : activeTab === "profile" ? (
-                <UserProfileTab />
+                <UserProfileTab onDirtyChange={setProfileDirty} />
               ) : activeTab === "notifications" ? (
                 <NotificationsTab />
               ) : activeTab === "voice" ? (
@@ -1216,93 +1243,6 @@ export function SettingsModal({
                       })}
                     </div>
                   </section>
-
-                  {/* System Tray & Updates */}
-                  <section className="space-y-3">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
-                      Hệ thống & Cập nhật
-                    </h3>
-
-                    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#1e1f22] bg-[#2b2d31] px-4 py-3 hover:bg-[#35373c]">
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-white">
-                          Thu nhỏ xuống khay hệ thống khi bấm nút X
-                        </div>
-                        <div className="text-[11px] text-[#949ba4]">
-                          Giữ kết nối phòng thoại và phím tắt toàn hệ thống chạy ngầm nhẹ nhàng.
-                        </div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={minimizeToTray}
-                        onChange={(e) =>
-                          setMinimizeToTraySetting(e.target.checked)
-                        }
-                        className="h-4 w-4 shrink-0 accent-[#5865f2]"
-                      />
-                    </label>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1e1f22] bg-[#2b2d31] p-4">
-                      <div className="space-y-0.5">
-                        <div className="flex items-center gap-2 text-xs font-bold text-white">
-                          <ShieldCheck className="h-4 w-4 text-[#e879f9]" />
-                          Phiên bản ứng dụng: v{currentVersion}
-                        </div>
-                        {updaterStatus === "up_to_date" && (
-                          <div className="text-[11px] text-[#23a55a]">
-                            Bạn đang sử dụng phiên bản Zephord mới nhất.
-                          </div>
-                        )}
-                        {updaterStatus === "error" && updaterError && (
-                          <div className="text-[11px] text-rose-400">
-                            {updaterError}
-                          </div>
-                        )}
-                      </div>
-
-                      {isTauriRuntime() ? (
-                        <button
-                          type="button"
-                          disabled={
-                            updaterStatus === "checking" ||
-                            updaterStatus === "downloading" ||
-                            updaterStatus === "installing"
-                          }
-                          onClick={() => {
-                            if (updaterStatus === "available") {
-                              void installUpdate();
-                            } else {
-                              void checkForUpdates({ silent: false });
-                            }
-                          }}
-                          className="btn-accent-gradient inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-60"
-                        >
-                          {updaterStatus === "checking" ||
-                          updaterStatus === "downloading" ||
-                          updaterStatus === "installing" ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Download className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {updaterStatus === "checking"
-                              ? "Đang kiểm tra..."
-                              : updaterStatus === "available"
-                                ? `Cài đặt bản v${availableVersion}`
-                                : updaterStatus === "downloading"
-                                  ? `Đang tải ${downloadProgress ?? 0}%`
-                                  : updaterStatus === "installing"
-                                    ? "Đang cài đặt..."
-                                    : "Kiểm tra cập nhật"}
-                          </span>
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-[#949ba4]">
-                          Phiên bản trình duyệt luôn tự cập nhật.
-                        </span>
-                      )}
-                    </div>
-                  </section>
                 </div>
               ) : activeTab === "windows" && isTauriRuntime() ? (
                 <WindowsAppTab />
@@ -1487,7 +1427,7 @@ export function SettingsModal({
                     {gamingMode &&
                       (hasLocalWallpaper || customBackgroundUrl.trim()) && (
                         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-                          Chế độ Gaming đang bật nên ảnh nền và độ mờ được tạm ẩn để tối ưu GPU.
+                          Chế độ Chơi game đang bật nên ảnh nền và độ mờ được tạm ẩn để tối ưu GPU.
                         </div>
                       )}
 
@@ -1654,6 +1594,26 @@ export function SettingsModal({
             </div>
           </div>
         </div>
+        <ZephordConfirmModal
+          open={pendingDiscardAction !== null}
+          variant="danger"
+          title="Thay đổi chưa lưu"
+          description="Bạn có thay đổi chưa lưu, bỏ qua và thoát?"
+          confirmLabel="Bỏ qua và tiếp tục"
+          cancelLabel="Ở lại chỉnh sửa"
+          onCancel={() => setPendingDiscardAction(null)}
+          onConfirm={() => {
+            const action = pendingDiscardAction;
+            setPendingDiscardAction(null);
+            setProfileDirty(false);
+            if (!action) return;
+            if (action.type === "close") {
+              onClose();
+            } else if (action.type === "tab") {
+              setActiveTab(action.tab);
+            }
+          }}
+        />
       </div>
     </div>
   );

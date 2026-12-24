@@ -1,3 +1,4 @@
+pub mod audit_logs;
 pub mod auth;
 pub mod channels;
 pub mod dms;
@@ -46,6 +47,13 @@ pub fn router() -> Router<AppState> {
         )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024));
 
+    let server_icon_upload_route = Router::new()
+        .route(
+            "/api/v1/servers/{id}/icon",
+            post(servers::upload_server_icon),
+        )
+        .layer(DefaultBodyLimit::max(3 * 1024 * 1024));
+
     Router::new()
         .route("/health", get(health::health_check))
         .route("/ws", get(ws::handler::ws_handler))
@@ -61,6 +69,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/auth/register/resend-otp",
             post(auth::resend_register_otp),
+        )
+        .route(
+            "/api/v1/auth/forgot-password/request-otp",
+            post(auth::request_forgot_password_otp),
+        )
+        .route(
+            "/api/v1/auth/forgot-password/reset",
+            post(auth::reset_forgot_password),
         )
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/me", get(auth::me))
@@ -139,6 +155,15 @@ pub fn router() -> Router<AppState> {
             post(servers::create_server).get(servers::list_servers),
         )
         .route(
+            "/api/v1/servers/{id}",
+            patch(servers::update_server).delete(servers::delete_server),
+        )
+        .route(
+            "/api/v1/servers/{id}/audit-logs",
+            get(audit_logs::list_audit_logs),
+        )
+        .route("/api/v1/servers/{id}/leave", post(servers::leave_server))
+        .route(
             "/api/v1/servers/{server_id}/messages/search",
             get(search::search_server_messages),
         )
@@ -187,9 +212,17 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/v1/servers/{id}/invites",
-            get(invites::get_or_create_invite).post(invites::get_or_create_invite),
+            get(invites::list_server_invites).post(invites::create_or_get_invite),
+        )
+        .route(
+            "/api/v1/servers/{id}/invites/{code}",
+            delete(invites::revoke_server_invite),
         )
         .route("/api/v1/invites/{code}/join", post(invites::join_invite))
+        .route(
+            "/api/v1/channels/{id}",
+            patch(channels::update_channel).delete(channels::delete_channel),
+        )
         .route(
             "/api/v1/channels/{id}/messages",
             get(channels::get_messages),
@@ -250,6 +283,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/gifs/trending", get(gifs::trending_gifs))
         .route("/api/v1/gifs/search", get(gifs::search_gifs))
+        .merge(server_icon_upload_route)
         .merge(emoji_upload_route)
         .merge(sound_upload_route)
         .merge(banner_upload_route)

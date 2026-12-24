@@ -223,15 +223,18 @@ export function ZephordColorPicker({
     };
 
     const handleResize = () => setOpen(false);
+    const handleScroll = () => setOpen(false);
 
     window.addEventListener("pointerdown", handlePointerDown, true);
     window.addEventListener("keydown", handleKeyDownCapture, true);
     window.addEventListener("resize", handleResize);
+    window.addEventListener("scroll", handleScroll, true);
 
     return () => {
       window.removeEventListener("pointerdown", handlePointerDown, true);
       window.removeEventListener("keydown", handleKeyDownCapture, true);
       window.removeEventListener("resize", handleResize);
+      window.removeEventListener("scroll", handleScroll, true);
     };
   }, [open]);
 

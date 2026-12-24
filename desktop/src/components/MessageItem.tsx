@@ -1,4 +1,4 @@
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   CornerUpLeft,
@@ -21,6 +21,7 @@ import { LinkPreviewList } from "./LinkPreviewList";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
 import { StandaloneGifMessage } from "./StandaloneGifMessage";
+import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 
 interface MessageItemProps {
   message: Message;
@@ -33,6 +34,7 @@ interface MessageItemProps {
   currentRoleColor?: string | null;
   canManageMessages: boolean;
   canAddReactions?: boolean;
+  isSelfTimedOut?: boolean;
   isHighlighted: boolean;
   isGroupedWithPrev?: boolean;
   isGroupedWithNext?: boolean;
@@ -62,6 +64,7 @@ export const MessageItem = memo(function MessageItem({
   currentRoleColor,
   canManageMessages,
   canAddReactions = true,
+  isSelfTimedOut = false,
   isHighlighted,
   isGroupedWithPrev = false,
   isGroupedWithNext = false,
@@ -78,9 +81,15 @@ export const MessageItem = memo(function MessageItem({
   const retryMessage = useChatStore((s) => s.retryMessage);
   const dismissFailedMessage = useChatStore((s) => s.dismissFailedMessage);
   const activeServerId = useChatStore((s) => s.activeServerId);
+  const serverMembers = useChatStore((s) =>
+    s.activeServerId ? s.membersByServer[s.activeServerId] : undefined,
+  );
+  const isExternalEditing = useChatStore((s) => s.editingMessageId === msg.id);
+  const setEditingMessageId = useChatStore((s) => s.setEditingMessageId);
 
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState("");
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [pinToolbarInside, setPinToolbarInside] = useState(false);
   const [emojiPickerAnchor, setEmojiPickerAnchor] = useState<{
     rect: DOMRect;
@@ -88,6 +97,41 @@ export const MessageItem = memo(function MessageItem({
   } | null>(null);
 
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (isSelfTimedOut) {
+      if (isEditing) {
+        setIsEditing(false);
+        setEditingText("");
+      }
+      if (isExternalEditing) {
+        setEditingMessageId(null);
+      }
+      setEmojiPickerAnchor(null);
+      return;
+    }
+    if (isExternalEditing && !isEditing && !msg.optimistic && !msg.sendFailed) {
+      setIsEditing(true);
+      setEditingText(msg.content);
+    }
+  }, [
+    isExternalEditing,
+    isEditing,
+    isSelfTimedOut,
+    msg.content,
+    msg.optimistic,
+    msg.sendFailed,
+    setEditingMessageId,
+  ]);
+
+  useEffect(() => {
+    if (!isEditing) return;
+    const el = editTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [isEditing, editingText]);
 
   const setRowRef = useCallback(
     (el: HTMLDivElement | null) => {
@@ -137,23 +181,59 @@ export const MessageItem = memo(function MessageItem({
     (isSelf
       ? (currentRoleColor ?? msg.author.role_color)
       : msg.author.role_color) ?? "#ede9fe";
-  const canEdit = isSelf && !msg.optimistic && !msg.sendFailed;
+  const effectiveCanReact = canAddReactions && !isSelfTimedOut;
+  const canEdit =
+    isSelf && !isSelfTimedOut && !msg.optimistic && !msg.sendFailed;
   const canDelete = (isSelf || canManageMessages) && !msg.optimistic && !msg.sendFailed;
-  const canPin = canManageMessages && !msg.optimistic && !msg.sendFailed;
+  const canPin =
+    canManageMessages && !isSelfTimedOut && !msg.optimistic && !msg.sendFailed;
   const isMentioned = !isSelf && hasMentionForUser(msg.content, currentUsername);
 
   const startEdit = () => {
+    if (isSelfTimedOut) return;
     setIsEditing(true);
     setEditingText(msg.content);
+    setEditingMessageId(msg.id);
+  };
+
+  const cancelEdit = () => {
+    setIsEditing(false);
+    setEditingText("");
+    if (isExternalEditing) {
+      setEditingMessageId(null);
+    }
   };
 
   const submitEdit = () => {
+    if (isSelfTimedOut) return;
     const trimmed = editingText.trim();
     if (!trimmed) return;
     if (editMessage(msg.id, trimmed)) {
       setIsEditing(false);
       setEditingText("");
+      setEditingMessageId(null);
     }
+  };
+
+  const formatReactionTooltip = (userIds: string[] | undefined): string | undefined => {
+    if (!userIds || userIds.length === 0) return undefined;
+    const maxNames = 8;
+    const resolveName = (uid: string) => {
+      if (uid === currentUserId) {
+        return currentDisplayName || currentUsername || "Bạn";
+      }
+      const member = serverMembers?.find((m) => m.user_id === uid);
+      if (member) {
+        return member.display_name || member.username;
+      }
+      return "Người dùng";
+    };
+    const names = userIds.slice(0, maxNames).map(resolveName);
+    const remaining = userIds.length - maxNames;
+    if (remaining > 0) {
+      return `${names.join(", ")} và ${remaining} người khác`;
+    }
+    return names.join(", ");
   };
 
   const hasText = msg.content.trim().length > 0;
@@ -236,7 +316,7 @@ export const MessageItem = memo(function MessageItem({
               } ${isSelf ? "right-0" : "left-0"}`}
             >
               <div className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-xl border border-purple-500/30 bg-[#161122] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.68)]">
-                {canAddReactions &&
+                {effectiveCanReact &&
                   QUICK_EMOJIS.slice(0, 3).map((emoji) => (
                     <button
                       key={emoji}
@@ -249,7 +329,7 @@ export const MessageItem = memo(function MessageItem({
                     </button>
                   ))}
 
-                {canAddReactions && (
+                {effectiveCanReact && (
                   <button
                     type="button"
                     title="Chọn biểu cảm khác"
@@ -310,8 +390,14 @@ export const MessageItem = memo(function MessageItem({
                 {canDelete && (
                   <button
                     type="button"
-                    title="Xóa tin nhắn"
-                    onClick={() => deleteMessage(msg.id)}
+                    title="Xóa tin nhắn (Giữ Shift để xóa nhanh)"
+                    onClick={(e) => {
+                      if (e.shiftKey) {
+                        deleteMessage(msg.id);
+                      } else {
+                        setShowDeleteConfirm(true);
+                      }
+                    }}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-rose-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -390,39 +476,37 @@ export const MessageItem = memo(function MessageItem({
 
           {/* Message Bubble / Editor */}
           {isEditing ? (
-            <div className="flex w-full min-w-[260px] items-center gap-2 rounded-2xl border border-[#5865f2] bg-[#161122] px-3 py-2">
-              <input
-                type="text"
+            <div className="flex w-full min-w-0 max-w-full items-end gap-2 rounded-2xl border border-[#d946ef] bg-[#161122] px-3 py-2">
+              <textarea
+                ref={editTextareaRef}
                 autoFocus
+                rows={1}
                 value={editingText}
                 onChange={(e) => setEditingText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     submitEdit();
                   } else if (e.key === "Escape") {
-                    setIsEditing(false);
-                    setEditingText("");
+                    e.preventDefault();
+                    cancelEdit();
                   }
                 }}
-                className="flex-1 bg-transparent text-sm text-white outline-none"
+                className="max-h-40 flex-1 resize-none bg-transparent text-sm leading-relaxed text-white outline-none"
               />
               <button
                 type="button"
                 onClick={submitEdit}
                 className="rounded-md bg-[#23a55a] p-1.5 text-white hover:opacity-90"
-                title="Lưu"
+                title="Lưu (Enter)"
               >
                 <Check className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setIsEditing(false);
-                  setEditingText("");
-                }}
+                onClick={cancelEdit}
                 className="rounded-md bg-[#2e2246] p-1.5 text-[#ede9fe] hover:text-white"
-                title="Hủy"
+                title="Hủy (Esc)"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -490,16 +574,17 @@ export const MessageItem = memo(function MessageItem({
                 <button
                   key={reaction.emoji}
                   type="button"
-                  disabled={!canAddReactions}
+                  disabled={!effectiveCanReact}
+                  title={formatReactionTooltip(reaction.user_ids)}
                   onClick={() => {
-                    if (canAddReactions) {
+                    if (effectiveCanReact) {
                       toggleReaction(channelId, msg.id, reaction.emoji);
                     }
                   }}
                   className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition ${
                     reaction.me_reacted
-                      ? "border-[#5865f2] bg-[#5865f2]/25 text-white"
-                      : "border-[#1e1f22] bg-[#251c38] text-[#c4b5fd] hover:border-[#5865f2]/60 hover:text-white"
+                      ? "border-[#d946ef] bg-[#b545f0]/25 text-white"
+                      : "border-purple-500/20 bg-[#251c38] text-[#c4b5fd] hover:border-[#d946ef]/60 hover:text-white"
                   } disabled:cursor-default disabled:opacity-80`}
                 >
                   <ReactionEmoji emoji={reaction.emoji} />
@@ -509,12 +594,12 @@ export const MessageItem = memo(function MessageItem({
                 </button>
               ))}
 
-              {canAddReactions && (
+              {effectiveCanReact && (
                 <button
                   type="button"
                   title="Thêm cảm xúc"
                   onClick={(e) => toggleEmojiPickerFromButton(e.currentTarget)}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[#1e1f22] bg-[#251c38] text-[#949ba4] hover:border-[#5865f2]/60 hover:text-white"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-purple-500/20 bg-[#251c38] text-[#9a8ec2] hover:border-[#d946ef]/60 hover:text-white"
                 >
                   <SmilePlus className="h-3.5 w-3.5" />
                 </button>
@@ -594,6 +679,19 @@ export const MessageItem = memo(function MessageItem({
             </button>
           ))}
       </div>
+
+      <ZephordConfirmModal
+        open={showDeleteConfirm}
+        variant="danger"
+        title="Xóa tin nhắn?"
+        description="Bạn có chắc chắn muốn xóa tin nhắn này không? Hành động này không thể hoàn tác."
+        confirmLabel="Xóa tin nhắn"
+        onCancel={() => setShowDeleteConfirm(false)}
+        onConfirm={() => {
+          setShowDeleteConfirm(false);
+          deleteMessage(msg.id);
+        }}
+      />
     </div>
   );
 });

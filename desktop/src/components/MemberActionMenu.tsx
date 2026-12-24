@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Ban,
   Clock,
@@ -18,13 +18,21 @@ import {
   hasPermission,
   isTimedOut,
   PERM,
+  resolveEffectiveChannelPermissions,
+  resolveEffectiveServerPermissions,
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
-import type { Role, ServerMember, ServerWithChannels } from "../types/api";
+import type {
+  ChannelPermissionOverwrite,
+  Role,
+  ServerMember,
+  ServerWithChannels,
+} from "../types/api";
 import { Avatar } from "./Avatar";
+import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 import { ZephordSlider } from "./ui/ZephordSlider";
 
 interface MemberActionMenuProps {
@@ -33,6 +41,7 @@ interface MemberActionMenuProps {
 
 const EMPTY_MEMBERS: ServerMember[] = [];
 const EMPTY_ROLES: Role[] = [];
+const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 
 export function MemberActionMenu({ server }: MemberActionMenuProps) {
   const token = useAuthStore((s) => s.token);
@@ -45,6 +54,10 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
   const roles = useChatStore(
     (s) => s.rolesByServer[server.id] ?? EMPTY_ROLES,
   );
+  const overwrites = useChatStore(
+    (s) => s.overwritesByServer[server.id] ?? EMPTY_OVERWRITES,
+  );
+  const rolePreview = useChatStore((s) => s.rolePreview);
   const voicePresenceByChannel = useChatStore((s) => s.voicePresenceByChannel);
   const loadServerMembers = useChatStore((s) => s.loadServerMembers);
   const loadServers = useChatStore((s) => s.loadServers);
@@ -55,6 +68,20 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
   const [reason, setReason] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"kick" | "ban" | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!inspectedMemberUserId || confirmAction) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        closeMemberMenu();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [inspectedMemberUserId, confirmAction, closeMemberMenu]);
 
   const target = useMemo(
     () =>
@@ -90,42 +117,97 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
   if (!inspectedMemberUserId || !target) return null;
 
   const isSelf = currentUser?.id === target.user_id;
-  const isOwner = currentUser?.id === server.owner_id;
   const targetIsOwner = target.user_id === server.owner_id;
-  const actorHighest = getHighestRolePosition(myMember?.role_ids, roles);
+  const selfTimedOut = isTimedOut(myMember?.timeout_until);
+  const isPreviewing = Boolean(
+    rolePreview && rolePreview.serverId === server.id,
+  );
+  const { isEffectiveOwner, basePerms } = resolveEffectiveServerPermissions(
+    server,
+    currentUser?.id,
+    roles,
+    rolePreview,
+  );
+
+  const targetVoiceChannel = targetVoiceChannelId
+    ? (server.channels.find((c) => c.id === targetVoiceChannelId) ?? null)
+    : null;
+  const effectiveVoicePerms = targetVoiceChannel
+    ? resolveEffectiveChannelPermissions(
+        server,
+        targetVoiceChannel,
+        currentUser?.id,
+        roles,
+        overwrites,
+        rolePreview,
+      ).channelPerms
+    : basePerms;
+  const canAccessTargetVoiceChannel =
+    !targetVoiceChannel ||
+    isEffectiveOwner ||
+    hasPermission(basePerms, PERM.ADMINISTRATOR) ||
+    hasPermission(effectiveVoicePerms, PERM.VIEW_CHANNEL);
+
+  const actorHighest = isPreviewing
+    ? getHighestRolePosition([rolePreview!.roleId], roles)
+    : getHighestRolePosition(myMember?.role_ids, roles);
   const targetHighest = getHighestRolePosition(target.role_ids, roles);
   const outranksTarget =
-    isOwner || (!targetIsOwner && actorHighest > targetHighest);
+    isEffectiveOwner || (!targetIsOwner && actorHighest > targetHighest);
 
   const canManageRoles =
-    (isOwner || hasPermission(server.my_permissions, PERM.MANAGE_ROLES)) &&
+    !selfTimedOut &&
+    (isEffectiveOwner || hasPermission(basePerms, PERM.MANAGE_ROLES)) &&
     !targetIsOwner &&
-    outranksTarget;
+    (isSelf || outranksTarget);
   const canTimeout =
     !isSelf &&
+    !selfTimedOut &&
     outranksTarget &&
-    hasPermission(server.my_permissions, PERM.TIMEOUT_MEMBERS);
+    (isEffectiveOwner || hasPermission(basePerms, PERM.TIMEOUT_MEMBERS));
   const canKick =
     !isSelf &&
+    !selfTimedOut &&
     outranksTarget &&
-    hasPermission(server.my_permissions, PERM.KICK_MEMBERS);
+    (isEffectiveOwner || hasPermission(basePerms, PERM.KICK_MEMBERS));
   const canBan =
     !isSelf &&
+    !selfTimedOut &&
     outranksTarget &&
-    hasPermission(server.my_permissions, PERM.BAN_MEMBERS);
+    (isEffectiveOwner || hasPermission(basePerms, PERM.BAN_MEMBERS));
   const canMuteMembers =
+    !isSelf &&
+    !selfTimedOut &&
     !targetIsOwner &&
-    hasPermission(server.my_permissions, PERM.MUTE_MEMBERS);
+    outranksTarget &&
+    canAccessTargetVoiceChannel &&
+    (isEffectiveOwner ||
+      hasPermission(effectiveVoicePerms, PERM.MUTE_MEMBERS));
   const canDeafenMembers =
+    !isSelf &&
+    !selfTimedOut &&
     !targetIsOwner &&
-    hasPermission(server.my_permissions, PERM.DEAFEN_MEMBERS);
+    outranksTarget &&
+    canAccessTargetVoiceChannel &&
+    (isEffectiveOwner ||
+      hasPermission(effectiveVoicePerms, PERM.DEAFEN_MEMBERS));
   const canMoveMembers =
+    !isSelf &&
+    !selfTimedOut &&
     !targetIsOwner &&
+    outranksTarget &&
+    canAccessTargetVoiceChannel &&
     targetVoiceChannelId !== null &&
-    hasPermission(server.my_permissions, PERM.MOVE_MEMBERS);
+    (isEffectiveOwner ||
+      hasPermission(effectiveVoicePerms, PERM.MOVE_MEMBERS));
 
   const assignableRoles = roles.filter(
-    (r) => !r.is_default && (isOwner || r.position < actorHighest),
+    (r) =>
+      !r.is_default &&
+      (isEffectiveOwner ||
+        (r.position < actorHighest &&
+          (hasPermission(basePerms, PERM.ADMINISTRATOR) ||
+            (r.permissions & ~basePerms) === 0))),
   );
   const targetAssignedRoles = target.role_ids
     .map((id) => rolesMap.get(id))
@@ -183,8 +265,8 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
       await loadServerMembers(token, server.id);
     });
 
-  const handleKick = () =>
-    runAction("kick", async () => {
+  const handleKick = async () => {
+    await runAction("kick", async () => {
       if (!token) return;
       await api.kickMember(
         token,
@@ -193,11 +275,13 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
         reason.trim() || null,
       );
       await loadServerMembers(token, server.id);
+      setConfirmAction(null);
       closeMemberMenu();
     });
+  };
 
-  const handleBan = () =>
-    runAction("ban", async () => {
+  const handleBan = async () => {
+    await runAction("ban", async () => {
       if (!token) return;
       await api.banMember(
         token,
@@ -206,8 +290,10 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
         reason.trim() || null,
       );
       await loadServerMembers(token, server.id);
+      setConfirmAction(null);
       closeMemberMenu();
     });
+  };
 
   return (
     <div
@@ -307,8 +393,8 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                         onClick={() => handleToggleRole(role.id)}
                         className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
                           active
-                            ? "border-[#5865f2] bg-[#5865f2]/20 text-white"
-                            : "border-[#3f4147] bg-[#1e1f22] text-[#b5bac1] hover:border-[#80848e]"
+                            ? "border-[#d946ef] bg-[#b545f0]/20 text-white"
+                            : "border-purple-500/20 bg-[#161122] text-[#c4b5fd] hover:border-purple-400/50"
                         }`}
                       >
                         <span
@@ -500,7 +586,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                           onClick={() =>
                             handleVoiceMod({ move_to_channel_id: ch.id })
                           }
-                          className="flex items-center gap-1 rounded-md bg-[#383a40] px-2.5 py-1 text-xs text-[#dcddde] hover:bg-[#5865f2] hover:text-white"
+                          className="flex items-center gap-1 rounded-md bg-[#251c38] px-2.5 py-1 text-xs text-[#ede9fe] hover:bg-[var(--zp-accent)] hover:text-white"
                         >
                           <Volume2 className="h-3 w-3" />
                           {ch.name}
@@ -530,7 +616,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                   <button
                     type="button"
                     disabled={busyAction !== null}
-                    onClick={handleKick}
+                    onClick={() => setConfirmAction("kick")}
                     className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
                   >
                     {busyAction === "kick" ? (
@@ -545,7 +631,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                   <button
                     type="button"
                     disabled={busyAction !== null}
-                    onClick={handleBan}
+                    onClick={() => setConfirmAction("ban")}
                     className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
                   >
                     {busyAction === "ban" ? (
@@ -561,6 +647,35 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
           )}
         </div>
       </div>
+
+      <ZephordConfirmModal
+        open={confirmAction !== null}
+        variant="danger"
+        loading={busyAction === "kick" || busyAction === "ban"}
+        title={
+          confirmAction === "ban"
+            ? `Cấm vĩnh viễn ${target.display_name || target.username}?`
+            : `Đuổi ${target.display_name || target.username} khỏi máy chủ?`
+        }
+        description={
+          confirmAction === "ban"
+            ? `Thành viên này sẽ bị đuổi và không thể tham gia lại ${server.name} cho đến khi được gỡ cấm.`
+            : `Thành viên này sẽ bị đuổi khỏi ${server.name}, nhưng vẫn có thể tham gia lại nếu có lời mời.`
+        }
+        confirmLabel={
+          confirmAction === "ban" ? "Cấm vĩnh viễn" : "Đuổi khỏi máy chủ"
+        }
+        onCancel={() => {
+          if (busyAction === null) setConfirmAction(null);
+        }}
+        onConfirm={() => {
+          if (confirmAction === "ban") {
+            void handleBan();
+          } else if (confirmAction === "kick") {
+            void handleKick();
+          }
+        }}
+      />
     </div>
   );
 }

@@ -37,8 +37,8 @@ export class ErrorBoundary extends Component<
     }
 
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[#1e1f22] p-6 text-[#dbdee1]">
-        <div className="w-full max-w-lg rounded-xl border border-rose-500/40 bg-[#2b2d31] p-6 shadow-2xl">
+      <div className="flex h-screen w-screen items-center justify-center bg-[#161122] p-6 text-[#ede9fe]">
+        <div className="w-full max-w-lg rounded-xl border border-rose-500/40 bg-[#1c152b] p-6 shadow-2xl">
           <div className="flex items-start gap-3">
             <div className="rounded-lg bg-rose-500/20 p-2.5 text-rose-400">
               <AlertTriangle className="h-6 w-6" />
@@ -69,7 +69,7 @@ export class ErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.handleReload}
-              className="flex items-center gap-1.5 rounded-md bg-[#5865f2] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#4752c4]"
+              className="btn-accent-gradient flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-semibold text-white transition"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Tải lại ứng dụng

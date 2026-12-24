@@ -1,7 +1,8 @@
-import { DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Hash, Inbox, Loader2, Pin, Search, Tv, Upload, Users, Volume2 } from "lucide-react";
+import { DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, Hash, Inbox, Loader2, Pin, Search, Tv, Upload, Users, Volume2 } from "lucide-react";
 import {
   hasPermission,
+  isTimedOut,
   PERM,
   resolveEffectiveChannelPermissions,
 } from "../lib/permissions";
@@ -123,7 +124,15 @@ export function ChatArea() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [showJumpToPresent, setShowJumpToPresent] = useState(false);
+  const [unreadJumpCount, setUnreadJumpCount] = useState(0);
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const pendingScrollAdjustRef = useRef<{
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevLastMessageIdRef = useRef<string | null>(null);
   const messageInputRef = useRef<MessageInputHandle | null>(null);
@@ -137,6 +146,10 @@ export function ChatArea() {
     setUploadError(null);
     setJumpNotice(null);
     setLightboxIndex(null);
+    setShowJumpToPresent(false);
+    setUnreadJumpCount(0);
+    isNearBottomRef.current = true;
+    pendingScrollAdjustRef.current = null;
     prevLastMessageIdRef.current = null;
   }, [activeChannelId]);
 
@@ -145,15 +158,75 @@ export function ChatArea() {
     setJumpNotice(null);
   }, [activeServerId]);
 
+  useLayoutEffect(() => {
+    const pending = pendingScrollAdjustRef.current;
+    const el = scrollContainerRef.current;
+    if (!pending || !el) return;
+    const diff = el.scrollHeight - pending.prevScrollHeight;
+    if (diff > 0) {
+      el.scrollTop = pending.prevScrollTop + diff;
+    }
+    pendingScrollAdjustRef.current = null;
+  }, [messages]);
+
   useEffect(() => {
-    const lastId = messages[messages.length - 1]?.id ?? null;
+    const lastMsg = messages[messages.length - 1] ?? null;
+    const lastId = lastMsg?.id ?? null;
     if (lastId && lastId !== prevLastMessageIdRef.current) {
-      messagesEndRef.current?.scrollIntoView({
-        behavior: gamingMode ? "auto" : "smooth",
-      });
+      const isInitialLoad = prevLastMessageIdRef.current === null;
+      const isOwnMessage = Boolean(
+        currentUserId && lastMsg?.author_id === currentUserId,
+      );
+      if (isInitialLoad || isNearBottomRef.current || isOwnMessage) {
+        messagesEndRef.current?.scrollIntoView({
+          behavior: isInitialLoad || gamingMode ? "auto" : "smooth",
+        });
+        setShowJumpToPresent(false);
+        setUnreadJumpCount(0);
+      } else {
+        const prevIdx = messages.findIndex(
+          (m) => m.id === prevLastMessageIdRef.current,
+        );
+        const addedCount = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
+        setUnreadJumpCount((prev) => prev + Math.max(1, addedCount));
+        setShowJumpToPresent(true);
+      }
     }
     prevLastMessageIdRef.current = lastId;
-  }, [messages, gamingMode]);
+  }, [messages, gamingMode, currentUserId]);
+
+  const handleMessageListScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceToBottom < 120;
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      setShowJumpToPresent(false);
+      setUnreadJumpCount(0);
+    }
+  }, []);
+
+  const handleJumpToPresent = useCallback(() => {
+    messagesEndRef.current?.scrollIntoView({
+      behavior: gamingMode ? "auto" : "smooth",
+    });
+    isNearBottomRef.current = true;
+    setShowJumpToPresent(false);
+    setUnreadJumpCount(0);
+  }, [gamingMode]);
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (!token || !activeChannelId) return;
+    const el = scrollContainerRef.current;
+    if (el) {
+      pendingScrollAdjustRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+    }
+    await loadOlderMessages(token, activeChannelId);
+  }, [token, activeChannelId, loadOlderMessages]);
 
   const channelImages = useMemo<Array<LightboxImage & { id: string }>>(() => {
     const result: Array<LightboxImage & { id: string }> = [];
@@ -394,6 +467,21 @@ export function ChatArea() {
   const myMember = currentUserId
     ? activeMembers.find((m) => m.user_id === currentUserId)
     : undefined;
+  const [, setTimeoutTick] = useState(0);
+  useEffect(() => {
+    const until = myMember?.timeout_until;
+    if (!until) return;
+    const targetMs = Date.parse(until);
+    if (!Number.isFinite(targetMs)) return;
+    const remainingMs = targetMs - Date.now();
+    if (remainingMs <= 0) return;
+    const timer = window.setTimeout(
+      () => setTimeoutTick((n) => n + 1),
+      Math.min(remainingMs + 50, 2_147_483_647),
+    );
+    return () => window.clearTimeout(timer);
+  }, [myMember?.timeout_until]);
+  const selfTimedOut = isTimedOut(myMember?.timeout_until);
 
   return (
     <main
@@ -432,6 +520,17 @@ export function ChatArea() {
           <h2 className="min-w-0 truncate text-sm font-bold text-white">
             {activeChannel ? activeChannel.name : "Chọn một kênh chat"}
           </h2>
+          {activeChannel?.kind === "text" && activeChannel.topic && (
+            <>
+              <span className="hidden h-4 w-[1px] shrink-0 bg-[#3f4147] sm:inline-block" />
+              <span
+                title={activeChannel.topic}
+                className="hidden min-w-0 truncate text-xs text-[#949ba4] sm:inline-block"
+              >
+                {activeChannel.topic}
+              </span>
+            </>
+          )}
           {activeChannel?.kind === "voice" && (
             <span className="hidden shrink-0 whitespace-nowrap rounded bg-[#23a55a]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#23a55a] lg:inline-block">
               Chat phòng thoại
@@ -457,7 +556,7 @@ export function ChatArea() {
               <span className="hidden sm:inline">Sân khấu</span>
               <span className="hidden xl:inline"> phát</span>
               {voiceVideoCount > 0 && (
-                <span className="shrink-0 rounded bg-rose-600 px-1 py-0.2 text-[9px] font-bold text-white">
+                <span className="shrink-0 rounded bg-rose-600 px-1 py-0.5 text-[9px] font-bold text-white">
                   TRỰC TIẾP {voiceVideoCount}
                 </span>
               )}
@@ -602,7 +701,10 @@ export function ChatArea() {
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {/* Message List */}
+            <div className="relative flex min-h-0 flex-1 flex-col">
             <div
+              ref={scrollContainerRef}
+              onScroll={handleMessageListScroll}
               data-chat-scroll-container="true"
               className="flex-1 overflow-y-auto px-4 py-4"
             >
@@ -612,9 +714,7 @@ export function ChatArea() {
                     type="button"
                     disabled={isLoadingMessages}
                     onClick={() => {
-                      if (token && activeChannelId) {
-                        void loadOlderMessages(token, activeChannelId);
-                      }
+                      void handleLoadOlderMessages();
                     }}
                     className="rounded-md bg-[#2b2d31] px-3 py-1.5 text-xs font-medium text-[#b5bac1] hover:bg-[#383a40] hover:text-white disabled:opacity-50"
                   >
@@ -685,7 +785,8 @@ export function ChatArea() {
                         currentAvatarUrl={currentAvatarUrl}
                         currentRoleColor={myMember?.role_color ?? null}
                         canManageMessages={canManageMessages}
-                        canAddReactions={canAddReactions}
+                        canAddReactions={canAddReactions && !selfTimedOut}
+                        isSelfTimedOut={selfTimedOut}
                         isHighlighted={highlightedMessageId === msg.id}
                         isGroupedWithPrev={isGroupedWithPrev}
                         isGroupedWithNext={isGroupedWithNext}
@@ -700,6 +801,21 @@ export function ChatArea() {
               )}
 
               <div ref={messagesEndRef} />
+            </div>
+
+            {showJumpToPresent && (
+              <button
+                type="button"
+                onClick={handleJumpToPresent}
+                className="absolute bottom-3 right-5 z-20 inline-flex items-center gap-1.5 rounded-full border border-purple-500/40 bg-[#1b1230]/95 px-3 py-1.5 text-xs font-semibold text-[#ede9fe] shadow-lg transition hover:border-purple-400/70 hover:bg-[#251a40] hover:text-white"
+              >
+                <ArrowDown className="h-3.5 w-3.5 text-[#c084fc]" />
+                <span>
+                  Nhảy tới hiện tại
+                  {unreadJumpCount > 0 ? ` (${unreadJumpCount} tin mới)` : ""}
+                </span>
+              </button>
+            )}
             </div>
 
             <MessageInput

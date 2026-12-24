@@ -136,7 +136,7 @@ export function UserProfilePopout({
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("resize", handleResize);
     };
-  }, [profilePopout, closeProfilePopout]);
+  }, [profilePopout, confirmAction, closeProfilePopout]);
 
   const member = useMemo(() => {
     if (!targetUserId) return null;
@@ -242,7 +242,7 @@ export function UserProfilePopout({
         ref={popoutRef}
         data-zephord-contextmenu="true"
         style={{ left: `${left}px`, top: `${top}px` }}
-        className="fixed z-50"
+        className="fixed z-[9990] max-h-[calc(100vh-24px)] overflow-y-auto"
       >
         <UserProfileCard
           profile={cardProfile}
@@ -421,8 +421,16 @@ export function UserProfilePopout({
                         onClick={async () => {
                           if (!token) return;
                           setSocialBusy(true);
+                          setSocialError(null);
                           try {
                             await removeFriend(token, cardProfile.id);
+                          } catch (err) {
+                            setSocialError(
+                              formatVietnameseError(
+                                err,
+                                "Không thể từ chối lời mời kết bạn.",
+                              ),
+                            );
                           } finally {
                             setSocialBusy(false);
                           }

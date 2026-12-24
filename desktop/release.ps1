@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$Version,
   [string]$Notes = "Cap nhat cai thien hieu nang va sua loi.",
-  [switch]$SkipUpload
+  [switch]$SkipUpload,
+  [switch]$AllowDirty
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,7 +43,44 @@ if (-not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) {
 }
 
 $env:TAURI_SIGNING_PRIVATE_KEY = $KeyPath
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+if (-not (Test-Path Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+  $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+}
+
+$gitCmd = Get-Command git -ErrorAction SilentlyContinue
+if ($gitCmd) {
+  Push-Location $DesktopDir
+  try {
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $dirtyLines = & git status --porcelain 2>$null
+    $gitStatusExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+
+    if ($gitStatusExit -eq 0 -and $dirtyLines -and ($dirtyLines | Measure-Object).Count -gt 0) {
+      Write-Warning "Kho Git dang co file chua commit (git status --porcelain):"
+      $dirtyLines | Select-Object -First 15 | ForEach-Object {
+        Write-Host "  $_" -ForegroundColor Yellow
+      }
+      $totalDirty = ($dirtyLines | Measure-Object).Count
+      if ($totalDirty -gt 15) {
+        Write-Host "  ... va $($totalDirty - 15) file khac." -ForegroundColor Yellow
+      }
+
+      if (-not $AllowDirty -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+        $answer = Read-Host "Tiep tuc build phat hanh du con thay doi chua commit? (y/N)"
+        if ($answer -notmatch '^[yY]([eE][sS])?$') {
+          Write-Host "Da huy dong goi phat hanh. Hay commit/stash thay doi hoac truyen -AllowDirty." -ForegroundColor Yellow
+          exit 1
+        }
+      } else {
+        Write-Warning "Tiep tuc dong goi voi working tree chua sach (khong tuong tac hoac co co -AllowDirty)."
+      }
+    }
+  } finally {
+    Pop-Location
+  }
+}
 
 $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 

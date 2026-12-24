@@ -245,32 +245,40 @@ export const MembersSidebar = memo(function MembersSidebar({
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto px-2 py-3">
-        {sections.map((section) => (
-          <div key={section.key} className="space-y-0.5">
-            <div className="flex items-center gap-1.5 px-2 pb-1 text-[11px] font-semibold tracking-wide text-[#9A8EC2] uppercase">
-              {section.color && (
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: section.color }}
-                />
-              )}
-              <span className="truncate">
-                {section.title} — {section.members.length}
-              </span>
-            </div>
-
-            {section.members.map((member) => (
-              <MemberRow
-                key={member.user_id}
-                member={member}
-                isSelf={currentUser?.id === member.user_id}
-                isOwner={member.user_id === ownerId}
-                rolesMap={rolesMap}
-                onSelect={openProfilePopout}
-              />
-            ))}
+        {serverMembers.length === 0 ? (
+          <div className="px-2 py-8 text-center text-xs text-[#9A8EC2]">
+            {hasLoadedRoles
+              ? "Chưa có thành viên nào trong máy chủ này."
+              : "Đang tải danh sách thành viên..."}
           </div>
-        ))}
+        ) : (
+          sections.map((section) => (
+            <div key={section.key} className="space-y-0.5">
+              <div className="flex items-center gap-1.5 px-2 pb-1 text-[11px] font-semibold tracking-wide text-[#9A8EC2] uppercase">
+                {section.color && (
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: section.color }}
+                  />
+                )}
+                <span className="truncate">
+                  {section.title} — {section.members.length}
+                </span>
+              </div>
+
+              {section.members.map((member) => (
+                <MemberRow
+                  key={member.user_id}
+                  member={member}
+                  isSelf={currentUser?.id === member.user_id}
+                  isOwner={member.user_id === ownerId}
+                  rolesMap={rolesMap}
+                  onSelect={openProfilePopout}
+                />
+              ))}
+            </div>
+          ))
+        )}
       </div>
     </aside>
   );

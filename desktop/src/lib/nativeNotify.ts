@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   isPermissionGranted,
   requestPermission,
@@ -17,9 +18,18 @@ export interface NativeNotifyOptions {
   force?: boolean;
 }
 
-function isWindowInactive(): boolean {
+async function isWindowInactive(): Promise<boolean> {
   if (typeof document === "undefined") return false;
-  return !document.hasFocus() || document.hidden;
+  if (document.hidden) return true;
+  if (isTauriRuntime()) {
+    try {
+      const minimized = await getCurrentWindow().isMinimized();
+      if (minimized) return true;
+    } catch {
+      // Fallback to document focus
+    }
+  }
+  return !document.hasFocus();
 }
 
 function isChannelOrServerMuted(
@@ -106,6 +116,9 @@ export async function sendNativeNotification(
 ): Promise<boolean> {
   if (!options.force) {
     if (!canDeliverNativeNotification(options.channelId, options.serverId)) {
+      return false;
+    }
+    if (!(await isWindowInactive())) {
       return false;
     }
   }

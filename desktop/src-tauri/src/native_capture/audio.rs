@@ -44,29 +44,31 @@ impl NativeAudioCaptureHandle {
             feeder.abort();
         }
         if let Some(thread_handle) = self.thread_handle.take() {
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                let _ = thread_handle.join();
+            let _ = tokio::task::spawn_blocking(move || {
+                if thread_handle.thread().id() != std::thread::current().id() {
+                    let _ = thread_handle.join();
+                }
             })
             .await;
-        }
-    }
-
-    fn stop_and_join_blocking(&mut self) {
-        self.audio_stop.store(true, Ordering::SeqCst);
-        if let Some(feeder) = self.feeder_task.take() {
-            feeder.abort();
-        }
-        if let Some(thread_handle) = self.thread_handle.take() {
-            if thread_handle.thread().id() != std::thread::current().id() {
-                let _ = thread_handle.join();
-            }
         }
     }
 }
 
 impl Drop for NativeAudioCaptureHandle {
     fn drop(&mut self) {
-        self.stop_and_join_blocking();
+        self.audio_stop.store(true, Ordering::SeqCst);
+        if let Some(feeder) = self.feeder_task.take() {
+            feeder.abort();
+        }
+        if let Some(thread_handle) = self.thread_handle.take() {
+            if thread_handle.thread().id() != std::thread::current().id() {
+                if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
+                    rt_handle.spawn_blocking(move || {
+                        let _ = thread_handle.join();
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -317,8 +319,11 @@ fn run_wasapi_capture_thread(
                 let bytes_read = (frames_read as usize).saturating_mul(BLOCK_ALIGN);
                 pending.extend(
                     raw_buf[..bytes_read]
-                        .chunks_exact(2)
-                        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]])),
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(i16::from_le_bytes),
                 );
             }
         }
@@ -411,7 +416,7 @@ pub async fn start_native_audio_capture(
         }
         Ok(Err(err)) => {
             audio_stop.store(true, Ordering::SeqCst);
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = tokio::task::spawn_blocking(move || {
                 let _ = thread_handle.join();
             })
             .await;
@@ -419,7 +424,7 @@ pub async fn start_native_audio_capture(
         }
         Err(_) => {
             audio_stop.store(true, Ordering::SeqCst);
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = tokio::task::spawn_blocking(move || {
                 let _ = thread_handle.join();
             })
             .await;
@@ -460,7 +465,7 @@ pub async fn start_native_audio_capture(
     {
         audio_stop.store(true, Ordering::SeqCst);
         drop(audio_rx);
-        let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _ = tokio::task::spawn_blocking(move || {
             let _ = thread_handle.join();
         })
         .await;

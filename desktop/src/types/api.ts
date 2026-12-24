@@ -95,7 +95,9 @@ export interface Channel {
   server_id: string;
   name: string;
   kind: ChannelKind;
+  topic?: string | null;
   position: number;
+  is_private?: boolean;
   created_at: string;
   updated_at: string;
   unread_count: number;
@@ -139,13 +141,16 @@ export interface InboxNotification {
   actor: NotificationActor;
 }
 
-export interface ServerWithChannels {
+export interface ServerSummary {
   id: string;
   name: string;
   icon_url: string | null;
   owner_id: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface ServerWithChannels extends ServerSummary {
   my_permissions: number;
   channels: Channel[];
 }
@@ -238,6 +243,20 @@ export interface Invite {
   created_at: string;
   is_permanent: boolean;
   hours_until_permanent: number;
+}
+
+export interface ServerInviteDetail {
+  code: string;
+  server_id: string;
+  creator_id: string;
+  creator_username: string;
+  creator_display_name: string | null;
+  creator_avatar_url: string | null;
+  max_uses: number | null;
+  uses: number;
+  expires_at: string | null;
+  created_at: string;
+  is_permanent: boolean;
 }
 
 export interface MessageAuthor {
@@ -463,9 +482,28 @@ export type ServerWsEvent =
       channel: Channel;
     }
   | {
+      type: "channel_updated";
+      server_id: string;
+      channel: Channel;
+    }
+  | {
+      type: "channel_deleted";
+      server_id: string;
+      channel_id: string;
+    }
+  | {
       type: "channel_permissions_updated";
       server_id: string;
       channel_id: string;
+    }
+  | {
+      type: "server_updated";
+      server_id: string;
+      server: ServerSummary;
+    }
+  | {
+      type: "server_deleted";
+      server_id: string;
     }
   | {
       type: "roles_updated";
@@ -806,4 +844,35 @@ export interface GifSearchResponse {
   configured: boolean;
   provider: string;
   items: GifItem[];
+}
+
+export type AuditLogCategory =
+  | "all"
+  | "server"
+  | "channel"
+  | "role"
+  | "member"
+  | "resource"
+  | "invite";
+
+export interface AuditLogItem {
+  id: string;
+  server_id: string;
+  actor_id: string | null;
+  actor_username: string | null;
+  actor_display_name: string;
+  actor_avatar_url: string | null;
+  action_type: string;
+  target_type: string;
+  target_id: string | null;
+  target_name: string | null;
+  reason: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AuditLogsResponse {
+  logs: AuditLogItem[];
+  has_more: boolean;
+  next_before: string | null;
 }

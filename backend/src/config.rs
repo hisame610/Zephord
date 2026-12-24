@@ -143,6 +143,17 @@ impl Config {
             .is_some_and(|v| v.eq_ignore_ascii_case("production"))
             || env::var("RENDER").is_ok();
 
+        if jwt_secret.len() < 32 {
+            if is_production {
+                bail!("JWT_SECRET quá ngắn (yêu cầu tối thiểu 32 ký tự khi chạy môi trường production)");
+            } else {
+                tracing::warn!(
+                    len = jwt_secret.len(),
+                    "JWT_SECRET ngắn hơn 32 ký tự; bắt buộc cấu hình tối thiểu 32 ký tự trên môi trường production"
+                );
+            }
+        }
+
         Ok(Self {
             database_url,
             jwt_secret,

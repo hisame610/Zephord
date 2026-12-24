@@ -36,6 +36,8 @@ export interface NativeGamingModeConfigPayload {
   custom_games?: string[];
   ignored_exes?: string[];
   is_screen_sharing?: boolean;
+  is_camera_on?: boolean;
+  is_in_voice?: boolean;
   settings_open?: boolean;
 }
 
@@ -58,16 +60,6 @@ export interface NativeRamStatsEvent {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
-export async function invokeTauri<T = void>(
-  command: string,
-  args?: Record<string, unknown>,
-): Promise<T | null> {
-  if (!isTauriRuntime()) {
-    return null;
-  }
-  return invoke<T>(command, args);
 }
 
 export async function listenTauri<T = void>(
@@ -113,13 +105,6 @@ export async function hideScreenShareBar(): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export async function listCaptureSources(): Promise<CaptureSourcesResponse> {
-  if (!isTauriRuntime()) {
-    return { screens: [], windows: [] };
-  }
-  return invoke<CaptureSourcesResponse>("list_capture_sources");
 }
 
 export async function listCaptureSourcesFast(): Promise<CaptureSourcesResponse> {

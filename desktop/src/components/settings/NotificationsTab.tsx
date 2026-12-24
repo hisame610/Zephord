@@ -32,7 +32,7 @@ function ZephordToggle({ checked, onChange, ariaLabel }: ToggleSwitchProps) {
     >
       <span
         className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-          checked ? "translate-x-4.5" : "translate-x-0.5"
+          checked ? "translate-x-[18px]" : "translate-x-0.5"
         }`}
       />
     </button>

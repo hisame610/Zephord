@@ -15,6 +15,8 @@ import type {
   FriendsOverviewResponse,
   FriendshipItem,
   GifSearchResponse,
+  AuditLogCategory,
+  AuditLogsResponse,
   InboxNotification,
   Invite,
   Message,
@@ -30,9 +32,11 @@ import type {
   SearchHasFilter,
   ServerBan,
   ServerEmoji,
+  ServerInviteDetail,
   ServerMember,
   ServerMessageSearchItem,
   ServerSound,
+  ServerSummary,
   ServerWithChannels,
   UpdateProfilePayload,
   User,
@@ -74,6 +78,48 @@ export class ApiError extends Error {
   }
 }
 
+export const SESSION_EXPIRED_MESSAGE =
+  "Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.";
+
+type UnauthorizedHandler = (message: string) => void | Promise<void>;
+
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+let isHandlingUnauthorized = false;
+let lastHandledUnauthorizedToken: string | null = null;
+
+export function registerUnauthorizedHandler(
+  handler: UnauthorizedHandler | null,
+): void {
+  unauthorizedHandler = handler;
+}
+
+export function resetUnauthorizedGuard(): void {
+  isHandlingUnauthorized = false;
+  lastHandledUnauthorizedToken = null;
+}
+
+function isExcludedAuthEndpoint(path: string): boolean {
+  return /^\/api\/v1\/auth\/(?:login|register|forgot-password)(?:\/|$|\?)/.test(
+    path,
+  );
+}
+
+function triggerUnauthorizedOnce(token: string): void {
+  if (!unauthorizedHandler) return;
+  if (isHandlingUnauthorized || lastHandledUnauthorizedToken === token) {
+    return;
+  }
+  isHandlingUnauthorized = true;
+  lastHandledUnauthorizedToken = token;
+  Promise.resolve(unauthorizedHandler(SESSION_EXPIRED_MESSAGE))
+    .catch((err) => {
+      console.warn("Unauthorized handler error:", err);
+    })
+    .finally(() => {
+      isHandlingUnauthorized = false;
+    });
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -109,13 +155,26 @@ async function request<T>(
   if (!response.ok) {
     let rawMessage = `HTTP ${response.status}`;
     try {
-      const data = (await response.json()) as { error?: string };
-      if (data?.error) {
-        rawMessage = data.error;
+      const errText = await response.text();
+      if (errText.trim()) {
+        const data = JSON.parse(errText) as { error?: string };
+        if (data?.error) {
+          rawMessage = data.error;
+        }
       }
     } catch {
       // Fallback to status text if error body is not JSON
     }
+
+    if (
+      response.status === 401 &&
+      Boolean(token) &&
+      !isExcludedAuthEndpoint(path)
+    ) {
+      triggerUnauthorizedOnce(token as string);
+      throw new ApiError(401, SESSION_EXPIRED_MESSAGE);
+    }
+
     const localized = formatVietnameseError({
       status: response.status,
       message: rawMessage,
@@ -123,7 +182,19 @@ async function request<T>(
     throw new ApiError(response.status, localized);
   }
 
-  return (await response.json()) as T;
+  if (
+    response.status === 204 ||
+    response.headers.get("content-length") === "0"
+  ) {
+    return undefined as T;
+  }
+
+  const rawBody = await response.text();
+  if (!rawBody.trim()) {
+    return undefined as T;
+  }
+
+  return JSON.parse(rawBody) as T;
 }
 
 export const api = {
@@ -163,6 +234,29 @@ export const api = {
 
   resendRegisterOtp(payload: { email: string }): Promise<OtpActionResponse> {
     return request<OtpActionResponse>("/api/v1/auth/register/resend-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  forgotPasswordRequestOtp(payload: {
+    email: string;
+  }): Promise<OtpActionResponse> {
+    return request<OtpActionResponse>(
+      "/api/v1/auth/forgot-password/request-otp",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  forgotPasswordReset(payload: {
+    email: string;
+    otp: string;
+    new_password: string;
+  }): Promise<{ message: string }> {
+    return request<{ message: string }>("/api/v1/auth/forgot-password/reset", {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -333,10 +427,78 @@ export const api = {
     );
   },
 
+  updateServer(
+    token: string,
+    serverId: string,
+    payload: {
+      name?: string;
+      icon_url?: string | null;
+      clear_icon?: boolean;
+    },
+  ): Promise<ServerSummary> {
+    return request<ServerSummary>(
+      `/api/v1/servers/${serverId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  uploadServerIcon(
+    token: string,
+    serverId: string,
+    file: File,
+  ): Promise<{ icon_url: string }> {
+    const formData = new FormData();
+    formData.append("file", file);
+    return request<{ icon_url: string }>(
+      `/api/v1/servers/${serverId}/icon`,
+      {
+        method: "POST",
+        body: formData,
+      },
+      token,
+    );
+  },
+
+  leaveServer(
+    token: string,
+    serverId: string,
+  ): Promise<{ left: boolean; server_id: string }> {
+    return request<{ left: boolean; server_id: string }>(
+      `/api/v1/servers/${serverId}/leave`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  deleteServer(
+    token: string,
+    serverId: string,
+    confirmName: string,
+  ): Promise<{ deleted: boolean; server_id: string }> {
+    return request<{ deleted: boolean; server_id: string }>(
+      `/api/v1/servers/${serverId}`,
+      {
+        method: "DELETE",
+        body: JSON.stringify({ confirm_name: confirmName }),
+      },
+      token,
+    );
+  },
+
   createChannel(
     token: string,
     serverId: string,
-    payload: { name: string; kind: ChannelKind },
+    payload: {
+      name: string;
+      kind: ChannelKind;
+      topic?: string | null;
+      is_private?: boolean;
+      allowed_role_ids?: string[];
+    },
   ): Promise<Channel> {
     return request<Channel>(
       `/api/v1/servers/${serverId}/channels`,
@@ -348,10 +510,39 @@ export const api = {
     );
   },
 
+  updateChannel(
+    token: string,
+    channelId: string,
+    payload: { name?: string; topic?: string | null },
+  ): Promise<Channel> {
+    return request<Channel>(
+      `/api/v1/channels/${channelId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  deleteChannel(
+    token: string,
+    channelId: string,
+  ): Promise<{ deleted: boolean; id: string }> {
+    return request<{ deleted: boolean; id: string }>(
+      `/api/v1/channels/${channelId}`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
   getServerInvite(token: string, serverId: string): Promise<Invite> {
     return request<Invite>(
       `/api/v1/servers/${serverId}/invites`,
-      { method: "GET" },
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
       token,
     );
   },
@@ -359,7 +550,11 @@ export const api = {
   createInvite(
     token: string,
     serverId: string,
-    payload: { max_uses?: number; expires_in_hours?: number } = {},
+    payload: {
+      max_uses?: number | null;
+      expires_in_hours?: number | null;
+      force_new?: boolean;
+    } = {},
   ): Promise<Invite> {
     return request<Invite>(
       `/api/v1/servers/${serverId}/invites`,
@@ -367,6 +562,29 @@ export const api = {
         method: "POST",
         body: JSON.stringify(payload),
       },
+      token,
+    );
+  },
+
+  listServerInvites(
+    token: string,
+    serverId: string,
+  ): Promise<ServerInviteDetail[]> {
+    return request<ServerInviteDetail[]>(
+      `/api/v1/servers/${serverId}/invites`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  revokeServerInvite(
+    token: string,
+    serverId: string,
+    code: string,
+  ): Promise<{ deleted: boolean; code: string }> {
+    return request<{ deleted: boolean; code: string }>(
+      `/api/v1/servers/${serverId}/invites/${encodeURIComponent(code)}`,
+      { method: "DELETE" },
       token,
     );
   },
@@ -781,6 +999,33 @@ export const api = {
   },
 
   // --- Server Emojis ---
+  listAuditLogs(
+    token: string,
+    serverId: string,
+    options?: {
+      category?: AuditLogCategory;
+      before?: string | null;
+      limit?: number;
+    },
+  ): Promise<AuditLogsResponse> {
+    const params = new URLSearchParams();
+    if (options?.category && options.category !== "all") {
+      params.set("category", options.category);
+    }
+    if (options?.before) {
+      params.set("before", options.before);
+    }
+    if (options?.limit) {
+      params.set("limit", String(options.limit));
+    }
+    const qs = params.toString();
+    return request<AuditLogsResponse>(
+      `/api/v1/servers/${serverId}/audit-logs${qs ? `?${qs}` : ""}`,
+      {},
+      token,
+    );
+  },
+
   listMyEmojis(token: string): Promise<MyServerEmoji[]> {
     return request<MyServerEmoji[]>("/api/v1/emojis/mine", {}, token);
   },

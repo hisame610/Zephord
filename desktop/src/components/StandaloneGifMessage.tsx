@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Star } from "lucide-react";
+import { Image as ImageIcon, Star } from "lucide-react";
 import { useGifFavoritesStore } from "../lib/gifFavorites";
+import { useGamingModeStore } from "../stores/gamingModeStore";
 import { ImageLightbox } from "./ImageLightbox";
 
 interface StandaloneGifMessageProps {
@@ -16,11 +17,39 @@ export function StandaloneGifMessage({
 }: StandaloneGifMessageProps) {
   const favorites = useGifFavoritesStore((s) => s.favorites);
   const toggleFavorite = useGifFavoritesStore((s) => s.toggleFavorite);
+  const gamingMode = useGamingModeStore((s) => s.isActive);
+  const isWindowBackgrounded = useGamingModeStore(
+    (s) => s.isWindowBackgrounded,
+  );
+  const suspendBackgroundImages = gamingMode && isWindowBackgrounded;
+  const [revealed, setRevealed] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const isFav = favorites.some(
     (item) => item.url === gifUrl || item.preview_url === gifUrl,
   );
+
+  if (suspendBackgroundImages) {
+    return (
+      <div className="flex h-20 w-52 items-center gap-2 rounded-xl border border-purple-500/25 bg-[#120d1d] px-3 text-xs text-[#9a8ec2]">
+        <ImageIcon className="h-4 w-4 shrink-0 text-[#5865f2]" />
+        <span className="truncate">GIF (Đang tạm dừng ở nền)</span>
+      </div>
+    );
+  }
+
+  if (gamingMode && !revealed) {
+    return (
+      <button
+        type="button"
+        onClick={() => setRevealed(true)}
+        className="flex items-center gap-2 rounded-xl border border-purple-500/25 bg-[#251c38] px-3 py-2 text-xs text-[#ede9fe] transition hover:bg-[#2e2246]"
+      >
+        <ImageIcon className="h-4 w-4 text-[#c084fc]" />
+        <span>Chế độ Chơi game: Bấm để phát GIF</span>
+      </button>
+    );
+  }
 
   return (
     <>

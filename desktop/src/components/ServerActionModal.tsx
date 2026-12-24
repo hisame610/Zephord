@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
@@ -20,14 +20,25 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
   const createServer = useChatStore((s) => s.createServer);
   const joinServerByInvite = useChatStore((s) => s.joinServerByInvite);
 
-  if (!isOpen) return null;
-
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     setError(null);
     setServerName("");
     setInviteCode("");
     onClose();
-  };
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        handleClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, handleClose]);
+
+  if (!isOpen) return null;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -70,8 +81,14 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-      <div className="w-full max-w-md rounded-xl border border-[#1e1f22] bg-[#313338] p-6 shadow-2xl">
+    <div
+      onClick={handleClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-xl border border-[#1e1f22] bg-[#313338] p-6 shadow-2xl"
+      >
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold text-white">
             {tab === "create" ? "Tạo Máy chủ mới" : "Tham gia Máy chủ"}

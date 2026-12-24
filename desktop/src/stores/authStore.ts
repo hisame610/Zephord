@@ -1,6 +1,13 @@
 import { create } from "zustand";
-import { api, ApiError } from "../lib/api";
+import {
+  api,
+  ApiError,
+  registerUnauthorizedHandler,
+  resetUnauthorizedGuard,
+  SESSION_EXPIRED_MESSAGE,
+} from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
+import { useGifFavoritesStore } from "../lib/gifFavorites";
 import type {
   AuthResponse,
   OtpActionResponse,
@@ -8,9 +15,40 @@ import type {
   User,
 } from "../types/api";
 import { useChatStore } from "./chatStore";
+import { useEmojiStore } from "./emojiStore";
+import { clearSavedPreGamingStatusForUser } from "./gamingModeStore";
+import { useNotificationStore } from "./notificationStore";
+import { useSettingsStore } from "./settingsStore";
+import { useDmCallStore } from "./useDmCallStore";
+import { useSocialStore } from "./useSocialStore";
 import { useVoiceStore } from "./voiceStore";
 
-const TOKEN_STORAGE_KEY = "discord_rust_jwt";
+const TOKEN_STORAGE_KEY = "zephord_jwt";
+
+function syncUserScopedStores(userId: string | null): void {
+  useSettingsStore.getState().setActiveUser(userId);
+  useVoiceStore.setState({
+    streamVolumes: useSettingsStore.getState().streamVolumes,
+  });
+  useNotificationStore.getState().setActiveUser(userId);
+  useGifFavoritesStore.getState().setActiveUser(userId);
+}
+
+function purgeDeletedUserStorage(userId: string | null): void {
+  if (!userId) return;
+  useSettingsStore.getState().clearUserStorage(userId);
+  useNotificationStore.getState().clearUserStorage(userId);
+  useGifFavoritesStore.getState().clearUserStorage(userId);
+  clearSavedPreGamingStatusForUser(userId);
+}
+
+function resetAllSessionStores(): void {
+  useChatStore.getState().reset();
+  useNotificationStore.getState().reset();
+  useSocialStore.getState().reset();
+  useDmCallStore.getState().reset();
+  useEmojiStore.getState().clear();
+}
 
 interface AuthState {
   token: string | null;
@@ -38,7 +76,7 @@ interface AuthState {
   }) => Promise<boolean>;
   resendRegisterOtp: (email: string) => Promise<OtpActionResponse | null>;
   completeAuth: (res: AuthResponse) => void;
-  logout: () => Promise<void>;
+  logout: (noticeMessage?: string) => Promise<void>;
   updateProfile: (payload: UpdateProfilePayload) => Promise<User>;
   uploadBanner: (file: File) => Promise<User>;
   changePassword: (payload: {
@@ -66,6 +104,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   initAuth: async () => {
     const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
     if (!savedToken) {
+      syncUserScopedStores(null);
       set({ token: null, user: null, isInitializing: false });
       return;
     }
@@ -73,13 +112,23 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ isInitializing: true, error: null });
     try {
       const user = await api.me(savedToken);
+      resetUnauthorizedGuard();
+      syncUserScopedStores(user.id);
       set({ token: savedToken, user, isInitializing: false });
       useVoiceStore.getState().prewarmLiveKit(user.livekit_url);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         localStorage.removeItem(TOKEN_STORAGE_KEY);
-        set({ token: null, user: null, isInitializing: false });
+        resetAllSessionStores();
+        syncUserScopedStores(null);
+        set({
+          token: null,
+          user: null,
+          isInitializing: false,
+          error: SESSION_EXPIRED_MESSAGE,
+        });
       } else {
+        syncUserScopedStores(null);
         set({
           token: null,
           user: null,
@@ -97,9 +146,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ isSubmitting: true, error: null });
     try {
       const res = await api.login({ identifier, password });
-      localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
-      set({ token: res.token, user: res.user, isSubmitting: false, error: null });
-      useVoiceStore.getState().prewarmLiveKit(res.livekit_url);
+      get().completeAuth(res);
       return true;
     } catch (err) {
       set({
@@ -117,9 +164,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ isSubmitting: true, error: null });
     try {
       const res = await api.register(payload);
-      localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
-      set({ token: res.token, user: res.user, isSubmitting: false, error: null });
-      useVoiceStore.getState().prewarmLiveKit(res.livekit_url);
+      get().completeAuth(res);
       return true;
     } catch (err) {
       set({
@@ -152,9 +197,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ isSubmitting: true, error: null });
     try {
       const res = await api.verifyRegisterOtp(payload);
-      localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
-      set({ token: res.token, user: res.user, isSubmitting: false, error: null });
-      useVoiceStore.getState().prewarmLiveKit(res.livekit_url);
+      get().completeAuth(res);
       return true;
     } catch (err) {
       set({
@@ -187,21 +230,63 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   completeAuth: (res) => {
+    const prevToken = get().token;
+    const prevUser = get().user;
+    if (
+      prevToken ||
+      prevUser ||
+      useChatStore.getState().servers.length > 0 ||
+      useChatStore.getState().currentToken !== null
+    ) {
+      void useVoiceStore.getState().disconnect();
+    }
+    resetAllSessionStores();
+    resetUnauthorizedGuard();
     localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
+    syncUserScopedStores(res.user.id);
     set({
       token: res.token,
       user: res.user,
+      isInitializing: false,
       isSubmitting: false,
       error: null,
     });
     useVoiceStore.getState().prewarmLiveKit(res.livekit_url);
   },
 
-  logout: async () => {
+  logout: async (noticeMessage) => {
+    const prevToken = get().token;
+    const dmCall = useDmCallStore.getState();
+    const activeDmChannelId = dmCall.dmChannelId;
+    const dmCallStatus = dmCall.status;
+
+    if (prevToken && dmCallStatus !== "idle" && activeDmChannelId) {
+      dmCall.reset();
+      try {
+        await Promise.race([
+          dmCallStatus === "incoming_ringing"
+            ? api.declineDmCall(prevToken, activeDmChannelId)
+            : api.endDmCall(prevToken, activeDmChannelId),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+        ]);
+      } catch {
+        // Ignore network/expired token errors during logout
+      }
+    } else {
+      dmCall.reset();
+    }
+
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     await useVoiceStore.getState().disconnect();
-    useChatStore.getState().reset();
-    set({ token: null, user: null, isSubmitting: false, error: null });
+    resetAllSessionStores();
+    syncUserScopedStores(null);
+    set({
+      token: null,
+      user: null,
+      isInitializing: false,
+      isSubmitting: false,
+      error: typeof noticeMessage === "string" ? noticeMessage : null,
+    });
   },
 
   updateProfile: async (payload) => {
@@ -371,6 +456,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       throw new Error("Chưa đăng nhập");
     }
     const res = await api.changeUsername(token, payload);
+    resetUnauthorizedGuard();
     localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
     set({ token: res.token, user: res.user });
     useChatStore.getState().setCurrentSession(res.token, {
@@ -384,12 +470,25 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   deleteAccount: async (payload) => {
     const token = get().token;
+    const deletedUserId = get().user?.id ?? null;
     if (!token) {
       throw new Error("Chưa đăng nhập");
     }
     await api.deleteAccount(token, payload);
+    purgeDeletedUserStorage(deletedUserId);
     await get().logout();
   },
 
   clearError: () => set({ error: null }),
 }));
+
+registerUnauthorizedHandler(async (expiredMessage) => {
+  const state = useAuthStore.getState();
+  if (state.isInitializing) {
+    return;
+  }
+  if (!state.token && !localStorage.getItem(TOKEN_STORAGE_KEY)) {
+    return;
+  }
+  await state.logout(expiredMessage);
+});

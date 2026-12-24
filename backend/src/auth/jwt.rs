@@ -20,12 +20,26 @@ pub fn create_token(
     secret: &str,
     expiration_hours: i64,
 ) -> AppResult<String> {
-    let now = Utc::now();
-    let expires_at = now + Duration::hours(expiration_hours);
+    create_token_with_min_iat(user_id, username, secret, expiration_hours, None)
+}
 
-    let iat = usize::try_from(now.timestamp())
+pub fn create_token_with_min_iat(
+    user_id: Uuid,
+    username: &str,
+    secret: &str,
+    expiration_hours: i64,
+    min_iat: Option<i64>,
+) -> AppResult<String> {
+    let now = Utc::now();
+    let now_ts = now.timestamp();
+    let issued_ts = min_iat
+        .filter(|&m| m < i64::MAX)
+        .map_or(now_ts, |m| now_ts.max(m));
+    let exp_ts = issued_ts.saturating_add(Duration::hours(expiration_hours).num_seconds());
+
+    let iat = usize::try_from(issued_ts)
         .context("Current timestamp cannot be represented as usize")?;
-    let exp = usize::try_from(expires_at.timestamp())
+    let exp = usize::try_from(exp_ts)
         .context("Expiration timestamp cannot be represented as usize")?;
 
     let claims = Claims {

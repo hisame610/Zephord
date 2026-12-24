@@ -137,6 +137,8 @@ let hideShareBarTimer: number | null = null;
 let screenTrackEndedCleanup: (() => void) | null = null;
 let streamNoticeTimer: number | null = null;
 let streamVisibilityCleanup: (() => void) | null = null;
+const pendingScreenGraceTimers = new Map<string, number>();
+const SCREEN_SWITCH_GRACE_MS = 3800;
 
 const SCREEN_TOKEN_TTL_MS = 30 * 60 * 1000;
 let cachedScreenToken: {
@@ -499,6 +501,14 @@ function isUserCancelledCaptureError(err: unknown): boolean {
   );
 }
 
+function normalizeStreamVolumePercent(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return 100;
+  if (!Number.isInteger(raw) && raw > 0 && raw <= 2) {
+    return Math.max(0, Math.min(200, Math.round(raw * 100)));
+  }
+  return Math.max(0, Math.min(200, Math.round(raw)));
+}
+
 function getVolumeForStreamKey(streamKey: string): number {
   const settings = useSettingsStore.getState();
   if (streamKey.endsWith(":screen_audio")) {
@@ -509,7 +519,7 @@ function getVolumeForStreamKey(streamKey: string): number {
       if (audioState.muted) return 0;
       return Math.max(0, Math.min(200, Math.round(audioState.volume * 100)));
     }
-    return settings.streamVolumes[pid] ?? 100;
+    return normalizeStreamVolumePercent(settings.streamVolumes[pid]);
   }
   if (streamKey.endsWith(":mic")) {
     const pid = streamKey.slice(0, -":mic".length);
@@ -1145,9 +1155,14 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const nextCameraOn = isParticipantCameraOn(activeRoom.localParticipant);
 
     const liveKeySet = new Set(nextVideoTracks.map((t) => t.key));
-    const nextWatchedIds = state.watchedStreamIds.filter((id) =>
-      liveKeySet.has(id),
-    );
+    const nextWatchedIds = state.watchedStreamIds.filter((id) => {
+      if (liveKeySet.has(id)) return true;
+      if (id.endsWith(":screen_share")) {
+        const ownerId = id.slice(0, -":screen_share".length);
+        return pendingScreenGraceTimers.has(ownerId);
+      }
+      return false;
+    });
     const watchedChanged =
       nextWatchedIds.length !== state.watchedStreamIds.length;
     const prunedWatched = watchedChanged
@@ -1166,7 +1181,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const shouldAutoOpenStage =
       state.videoTracks.length === 0 && nextVideoTracks.length > 0;
     const shouldAutoCloseStage =
-      state.videoTracks.length > 0 && nextVideoTracks.length === 0;
+      state.videoTracks.length > 0 &&
+      nextVideoTracks.length === 0 &&
+      pendingScreenGraceTimers.size === 0;
 
     set({
       participants: nextParticipants,
@@ -1194,6 +1211,21 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     }
   };
 
+  const clearScreenGraceTimer = (ownerId: string) => {
+    const timer = pendingScreenGraceTimers.get(ownerId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      pendingScreenGraceTimers.delete(ownerId);
+    }
+  };
+
+  const clearAllScreenGraceTimers = () => {
+    for (const timer of pendingScreenGraceTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    pendingScreenGraceTimers.clear();
+  };
+
   const detachCurrentRoom = async () => {
     clearPttReleaseTimer();
     stopPingPolling();
@@ -1201,6 +1233,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     clearScreenEndedListener();
     clearStreamVisibilityListener();
     clearScreenTokenCache();
+    clearAllScreenGraceTimers();
     if (get().isNativeScreenSharing) {
       set({ isNativeScreenSharing: false, nativeScreenStats: null });
       void invokeStopNativeScreenShare();
@@ -1338,12 +1371,45 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
     };
 
+    const isOwnerInVoiceRoom = (targetRoom: Room, ownerId: string): boolean => {
+      if (targetRoom.localParticipant.identity === ownerId) return true;
+      for (const remote of targetRoom.remoteParticipants.values()) {
+        if (remote.identity === ownerId) return true;
+      }
+      return false;
+    };
+
+    const scheduleScreenGraceOrUnwatch = (targetRoom: Room, ownerId: string) => {
+      const streamKey = `${ownerId}:screen_share`;
+      remoteAudioController.detach(`${ownerId}:screen_audio`);
+      const isWatching = get().watchedStreamIds.includes(streamKey);
+      if (isWatching && isOwnerInVoiceRoom(targetRoom, ownerId)) {
+        clearScreenGraceTimer(ownerId);
+        const timer = window.setTimeout(() => {
+          pendingScreenGraceTimers.delete(ownerId);
+          if (!activeRoom) return;
+          const stillHasScreen = buildVideoTrackList(activeRoom).some(
+            (t) => t.key === streamKey,
+          );
+          if (!stillHasScreen) {
+            get().unwatchStream(streamKey);
+            syncParticipants();
+          }
+        }, SCREEN_SWITCH_GRACE_MS);
+        pendingScreenGraceTimers.set(ownerId, timer);
+        return;
+      }
+      clearScreenGraceTimer(ownerId);
+      get().unwatchStream(streamKey);
+    };
+
     room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
       const resolved = resolvePublisherOwner(room, participant);
       if (
         !resolved.isScreenPublisher &&
         get().connectionState === "connected" &&
-        get().activeCallMode === "server"
+        get().activeCallMode === "server" &&
+        useSettingsStore.getState().voiceSoundsEnabled
       ) {
         playPeerVoiceJoin();
       }
@@ -1356,14 +1422,15 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         if (
           !resolved.isScreenPublisher &&
           get().connectionState === "connected" &&
-          get().activeCallMode === "server"
+          get().activeCallMode === "server" &&
+          useSettingsStore.getState().voiceSoundsEnabled
         ) {
           playPeerVoiceLeave();
         }
         if (resolved.isScreenPublisher) {
-          remoteAudioController.detach(`${resolved.ownerId}:screen_audio`);
-          get().unwatchStream(`${resolved.ownerId}:screen_share`);
+          scheduleScreenGraceOrUnwatch(room, resolved.ownerId);
         } else {
+          clearScreenGraceTimer(participant.identity);
           remoteAudioController.detachPrefix(`${participant.identity}:`);
           const prefix = `${participant.identity}:`;
           const toUnwatch = get().watchedStreamIds.filter((id) =>
@@ -1380,6 +1447,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     room.on(RoomEvent.TrackMuted, () => syncParticipants());
     room.on(RoomEvent.TrackUnmuted, () => syncParticipants());
     room.on(RoomEvent.TrackPublished, (pub, participant) => {
+      const { ownerId, isScreenPublisher } = resolvePublisherOwner(
+        room,
+        participant,
+      );
+      if (
+        pub.kind === Track.Kind.Video &&
+        (isScreenPublisher || pub.source !== Track.Source.Camera)
+      ) {
+        clearScreenGraceTimer(ownerId);
+      }
       autoWatchDmRemoteScreen(pub, participant);
       syncStreamSubscriptions(room, get().watchedStreamIds);
       syncParticipants();
@@ -1395,7 +1472,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             ? "screen_share"
             : "camera"
           : null;
-      if (sourceKey) {
+      if (sourceKey === "screen_share") {
+        scheduleScreenGraceOrUnwatch(room, ownerId);
+      } else if (sourceKey) {
         get().unwatchStream(`${ownerId}:${sourceKey}`);
       }
       syncParticipants();
@@ -2425,20 +2504,17 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       syncParticipants();
     },
 
-    setStreamVolume: (streamId, volume) => {
+    setStreamVolume: (streamId, volumePercent) => {
       const key = normalizeStreamKey(streamId);
       const ownerId = extractOwnerIdFromStreamKey(key);
-      const isPercentScale = volume > 2;
-      const ratio = isPercentScale
-        ? Math.max(0, Math.min(2, volume / 100))
-        : Math.max(0, Math.min(2, volume));
-      const percent = isPercentScale
-        ? Math.max(0, Math.min(200, Math.round(volume)))
-        : Math.max(0, Math.min(200, Math.round(ratio * 100)));
+      const percent = Number.isFinite(volumePercent)
+        ? Math.max(0, Math.min(200, Math.round(volumePercent)))
+        : 100;
+      const ratio = percent / 100;
 
       const prevState = get();
       const prevAudio = prevState.streamAudioById[key];
-      const nextMuted = ratio > 0 ? false : (prevAudio?.muted ?? false);
+      const nextMuted = percent > 0 ? false : (prevAudio?.muted ?? false);
 
       useSettingsStore.getState().setStreamVolume(ownerId, percent);
       remoteAudioController.setVolume(
@@ -2906,10 +2982,43 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (!wasActiveNative && !get().nativeScreenStats) return;
 
       const trimmedReason = typeof reason === "string" ? reason.trim() : "";
+      const formatStopNotice = (raw: string): string => {
+        if (!raw) {
+          return "Nguồn phát đã kết thúc, đã dừng chia sẻ màn hình.";
+        }
+        const lower = raw.toLowerCase();
+        if (
+          lower.includes("màn hình đang chia sẻ đã bị ngắt kết nối") ||
+          (lower.includes("monitor") &&
+            (lower.includes("disconnect") ||
+              lower.includes("unplug") ||
+              lower.includes("removed")))
+        ) {
+          return "Màn hình rời đã bị rút hoặc ngắt kết nối, đã dừng chia sẻ màn hình.";
+        }
+        if (
+          lower.includes("gpu") ||
+          lower.includes("d3d") ||
+          lower.includes("dxgi") ||
+          lower.includes("device removed") ||
+          lower.includes("driver")
+        ) {
+          return "Nguồn phát bị ngắt hoặc trình điều khiển GPU đã khởi động lại, đã dừng chia sẻ màn hình.";
+        }
+        if (
+          lower.includes("cửa sổ") ||
+          lower.includes("window") ||
+          lower.includes("closed")
+        ) {
+          return "Cửa sổ đang phát đã đóng, đã dừng chia sẻ màn hình.";
+        }
+        if (lower.includes("kết thúc bất ngờ") || lower.includes("unexpected")) {
+          return "Luồng quay màn hình Windows kết thúc bất ngờ, đã dừng chia sẻ màn hình.";
+        }
+        return raw;
+      };
       const noticeText = wasActiveNative
-        ? trimmedReason
-          ? "Cửa sổ đang phát đã đóng, đã dừng chia sẻ màn hình."
-          : "Cửa sổ đang phát đã đóng, đã dừng chia sẻ màn hình."
+        ? formatStopNotice(trimmedReason)
         : null;
 
       if (noticeText) {
@@ -3015,13 +3124,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
       const isFirstStream = state.watchedStreamIds.length === 0;
       const ownerId = extractOwnerIdFromStreamKey(key);
-      const savedPercent = useSettingsStore.getState().streamVolumes[ownerId];
+      const savedRaw = useSettingsStore.getState().streamVolumes[ownerId];
+      const resolvedPercent =
+        savedRaw !== undefined ? normalizeStreamVolumePercent(savedRaw) : 100;
       const prevAudio = state.streamAudioById[key];
-      const volume = prevAudio
-        ? prevAudio.volume
-        : typeof savedPercent === "number"
-          ? Math.max(0, Math.min(2, savedPercent / 100))
-          : 1;
+      const volume = prevAudio ? prevAudio.volume : resolvedPercent / 100;
       const muted = !isFirstStream;
 
       const nextWatchedIds = [...state.watchedStreamIds, key];
@@ -3142,12 +3249,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const ownerId = extractOwnerIdFromStreamKey(key);
       const state = get();
       const prevAudio = state.streamAudioById[key];
-      const savedPercent = useSettingsStore.getState().streamVolumes[ownerId];
-      const volume = prevAudio
-        ? prevAudio.volume
-        : typeof savedPercent === "number"
-          ? Math.max(0, Math.min(2, savedPercent / 100))
-          : 1;
+      const savedRaw = useSettingsStore.getState().streamVolumes[ownerId];
+      const resolvedPercent =
+        savedRaw !== undefined ? normalizeStreamVolumePercent(savedRaw) : 100;
+      const volume = prevAudio ? prevAudio.volume : resolvedPercent / 100;
 
       set({
         streamAudioById: {

@@ -43,7 +43,7 @@ export function Avatar({
 
   return (
     <div
-      className={`relative flex shrink-0 items-center justify-center rounded-full bg-[#5865f2] font-bold text-white transition ${SIZE_CLASSES[size]} ${
+      className={`relative flex shrink-0 items-center justify-center rounded-full bg-[var(--zp-accent)] font-bold text-white transition ${SIZE_CLASSES[size]} ${
         speaking
           ? `zp-speaking-ring ring-2 ring-[#23a55a] ring-offset-2 ${ringOffsetClass} shadow-[0_0_8px_#23a55a]`
           : ""

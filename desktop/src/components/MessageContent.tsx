@@ -236,7 +236,7 @@ function formatTextWithRichTokens(
   isJumbo?: boolean,
 ): ReactNode[] {
   const tokenRegex = new RegExp(
-    `(${EMOJI_START}a?:[a-zA-Z0-9_]{2,32}:[0-9a-fA-F-]{36}${EMOJI_END}|${UNDERLINE_START}.+?${UNDERLINE_END}|\\|\\|.+?\\|\\||(?<![a-zA-Z0-9_])@[a-zA-Z0-9_]+)`,
+    `(${EMOJI_START}a?:[a-zA-Z0-9_]{2,32}:[0-9a-fA-F-]{36}${EMOJI_END}|${UNDERLINE_START}.+?${UNDERLINE_END}|\\|\\|.+?\\|\\||(?<![a-zA-Z0-9_.])@[a-zA-Z0-9_.]*[a-zA-Z0-9_])`,
     "g",
   );
   const parts: ReactNode[] = [];
@@ -289,6 +289,7 @@ function formatTextWithRichTokens(
       const target = token.slice(1).toLowerCase();
       const isMeOrEveryone =
         target === "everyone" ||
+        target === "here" ||
         (Boolean(currentUsername) &&
           target === currentUsername?.toLowerCase());
       parts.push(
@@ -299,7 +300,7 @@ function formatTextWithRichTokens(
               ? "bg-amber-400/25 text-amber-200"
               : isSelf
                 ? "bg-white/20 text-white"
-                : "bg-[#5865f2]/25 text-[#e9d5ff]"
+                : "bg-[#b545f0]/25 text-[#e9d5ff]"
           }`}
         >
           {token}

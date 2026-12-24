@@ -13,6 +13,7 @@ use crate::{
         ChannelUnreadStateItem, NotificationActor, NotificationItemResponse,
     },
     permissions::load_member_perm_context,
+    routes::permissions::get_viewable_channel_ids_for_user,
     state::AppState,
 };
 
@@ -61,6 +62,16 @@ pub async fn get_read_states(
     State(state): State<AppState>,
     auth_user: AuthUser,
 ) -> AppResult<Json<Vec<ChannelUnreadStateItem>>> {
+    let viewable_ids: Vec<Uuid> =
+        get_viewable_channel_ids_for_user(&state.pool, auth_user.user_id, None)
+            .await?
+            .into_iter()
+            .collect();
+
+    if viewable_ids.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+
     let items = sqlx::query_as::<_, ChannelUnreadStateItem>(
         r#"
         WITH my_channels AS (
@@ -73,7 +84,8 @@ pub async fn get_read_states(
                 ON sm.server_id = c.server_id AND sm.user_id = $1
             LEFT JOIN channel_read_states crs
                 ON crs.channel_id = c.id AND crs.user_id = $1
-            WHERE c.kind = 'text'
+            WHERE c.id = ANY($2)
+              AND c.kind IN ('text', 'voice')
         ),
         latest_messages AS (
             SELECT
@@ -89,6 +101,7 @@ pub async fn get_read_states(
                 n.channel_id,
                 COUNT(*)::bigint AS mention_count
             FROM notifications n
+            INNER JOIN my_channels mc ON mc.channel_id = n.channel_id
             WHERE n.user_id = $1 AND n.is_read = FALSE
             GROUP BY n.channel_id
         )
@@ -104,6 +117,7 @@ pub async fn get_read_states(
         "#,
     )
     .bind(auth_user.user_id)
+    .bind(&viewable_ids)
     .fetch_all(&state.pool)
     .await?;
 
@@ -116,37 +130,51 @@ pub async fn mark_server_read(
     Path(server_id): Path<Uuid>,
 ) -> AppResult<Json<MarkServerReadResponse>> {
     let _ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    let viewable_ids: Vec<Uuid> =
+        get_viewable_channel_ids_for_user(&state.pool, auth_user.user_id, Some(server_id))
+            .await?
+            .into_iter()
+            .collect();
 
-    let mut tx = state.pool.begin().await?;
+    if !viewable_ids.is_empty() {
+        let mut tx = state.pool.begin().await?;
 
-    sqlx::query(
-        r#"
-        INSERT INTO channel_read_states (user_id, channel_id, last_read_at)
-        SELECT $1, c.id, NOW()
-        FROM channels c
-        WHERE c.server_id = $2 AND c.kind = 'text'
-        ON CONFLICT (user_id, channel_id)
-        DO UPDATE SET last_read_at = NOW()
-        "#,
-    )
-    .bind(auth_user.user_id)
-    .bind(server_id)
-    .execute(&mut *tx)
-    .await?;
+        sqlx::query(
+            r#"
+            INSERT INTO channel_read_states (user_id, channel_id, last_read_at)
+            SELECT $1, c.id, NOW()
+            FROM channels c
+            WHERE c.server_id = $2
+              AND c.id = ANY($3)
+              AND c.kind IN ('text', 'voice')
+            ON CONFLICT (user_id, channel_id)
+            DO UPDATE SET last_read_at = NOW()
+            "#,
+        )
+        .bind(auth_user.user_id)
+        .bind(server_id)
+        .bind(&viewable_ids)
+        .execute(&mut *tx)
+        .await?;
 
-    sqlx::query(
-        r#"
-        UPDATE notifications
-        SET is_read = TRUE
-        WHERE user_id = $1 AND server_id = $2 AND is_read = FALSE
-        "#,
-    )
-    .bind(auth_user.user_id)
-    .bind(server_id)
-    .execute(&mut *tx)
-    .await?;
+        sqlx::query(
+            r#"
+            UPDATE notifications
+            SET is_read = TRUE
+            WHERE user_id = $1
+              AND server_id = $2
+              AND channel_id = ANY($3)
+              AND is_read = FALSE
+            "#,
+        )
+        .bind(auth_user.user_id)
+        .bind(server_id)
+        .bind(&viewable_ids)
+        .execute(&mut *tx)
+        .await?;
 
-    tx.commit().await?;
+        tx.commit().await?;
+    }
 
     Ok(Json(MarkServerReadResponse {
         server_id,
@@ -160,6 +188,15 @@ pub async fn get_inbox(
     Query(query): Query<InboxQuery>,
 ) -> AppResult<Json<Vec<NotificationItemResponse>>> {
     let unread_only = query.unread_only.unwrap_or(false);
+    let viewable_ids: Vec<Uuid> =
+        get_viewable_channel_ids_for_user(&state.pool, auth_user.user_id, None)
+            .await?
+            .into_iter()
+            .collect();
+
+    if viewable_ids.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
 
     let rows = sqlx::query_as::<_, InboxRow>(
         r#"
@@ -180,9 +217,11 @@ pub async fn get_inbox(
             a.avatar_url AS actor_avatar_url
         FROM notifications n
         INNER JOIN servers s ON s.id = n.server_id
+        INNER JOIN server_members sm ON sm.server_id = n.server_id AND sm.user_id = $1
         INNER JOIN channels c ON c.id = n.channel_id
         INNER JOIN users a ON a.id = n.actor_id
         WHERE n.user_id = $1
+          AND n.channel_id = ANY($3)
           AND ($2 = FALSE OR n.is_read = FALSE)
         ORDER BY n.created_at DESC
         LIMIT 50
@@ -190,6 +229,7 @@ pub async fn get_inbox(
     )
     .bind(auth_user.user_id)
     .bind(unread_only)
+    .bind(&viewable_ids)
     .fetch_all(&state.pool)
     .await?;
 

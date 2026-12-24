@@ -136,6 +136,7 @@ struct ChannelMembershipRow {
     server_id: Uuid,
     name: String,
     kind: String,
+    topic: Option<String>,
     position: i32,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -347,6 +348,7 @@ pub async fn load_channel_perm_context(
             c.server_id,
             c.name,
             c.kind,
+            c.topic,
             c.position,
             c.created_at,
             c.updated_at,
@@ -416,18 +418,26 @@ pub async fn load_channel_perm_context(
         ));
     }
 
+    let is_owner = cm.owner_id == user_id;
+    let default_role_id = server_roles.iter().find(|r| r.is_default).map(|r| r.id);
+    let is_private = default_role_id.is_some_and(|everyone_id| {
+        overwrites
+            .iter()
+            .any(|ow| ow.role_id == everyone_id && (ow.deny_bits & perm::VIEW_CHANNEL) != 0)
+    });
+
     let channel = Channel {
         id: cm.id,
         server_id: cm.server_id,
         name: cm.name,
         kind: cm.kind,
+        topic: cm.topic,
         position: cm.position,
+        is_private,
         created_at: cm.created_at,
         updated_at: cm.updated_at,
     };
 
-    let is_owner = cm.owner_id == user_id;
-    let default_role_id = server_roles.iter().find(|r| r.is_default).map(|r| r.id);
     let base_permissions = compute_base_permissions(is_owner, &server_roles, &member_role_ids);
     let highest_position = highest_role_position(&server_roles, &member_role_ids);
     let channel_perms = compute_channel_permissions(

@@ -51,7 +51,7 @@ const BANNER_COLOR_PRESETS: { hex: string; label: string }[] = [
 
 const ACCENT_COLOR_PRESETS: { hex: string; label: string }[] = [
   { hex: "#c026d3", label: "Tím Hồng Zephord" },
-  { hex: "#8b5cf6", label: "Violet" },
+  { hex: "#8b5cf6", label: "Tím" },
   { hex: "#ec4899", label: "Hồng Neon" },
   { hex: "#06b6d4", label: "Xanh Cyan" },
   { hex: "#10b981", label: "Xanh Ngọc" },
@@ -94,7 +94,11 @@ function computeExpiryIso(option: ExpiryOption): string | null {
   return endOfDay.toISOString();
 }
 
-export function UserProfileTab() {
+interface UserProfileTabProps {
+  onDirtyChange?: (dirty: boolean) => void;
+}
+
+export function UserProfileTab({ onDirtyChange }: UserProfileTabProps = {}) {
   const token = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
   const updateProfile = useAuthStore((s) => s.updateProfile);
@@ -174,6 +178,16 @@ export function UserProfileTab() {
     bio,
     profileAccentColor,
   ]);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   if (!user) return null;
 
@@ -360,7 +374,7 @@ export function UserProfileTab() {
                   maxLength={40}
                   value={pronouns}
                   onChange={(e) => setPronouns(e.target.value)}
-                  placeholder="Streamer · FPS Player"
+                  placeholder="Chơi game · Thích trò chuyện"
                   className="w-full rounded-xl border border-purple-500/20 bg-[#120d1d] px-3.5 py-2.5 text-sm text-white placeholder-[#6f5f99] outline-none focus:border-[#d946ef]"
                 />
               </div>

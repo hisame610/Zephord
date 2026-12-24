@@ -40,6 +40,7 @@ interface AuthFieldErrors {
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const USERNAME_PATTERN = /^[a-z0-9_.]{3,24}$/;
 
 function formatCountdown(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
@@ -49,7 +50,7 @@ function formatCountdown(seconds: number): string {
 }
 
 export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "forgot">("login");
   const [registerStep, setRegisterStep] = useState<"form" | "otp">("form");
   const [identifier, setIdentifier] = useState("");
   const [username, setUsername] = useState("");
@@ -58,6 +59,23 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<AuthFieldErrors>({});
+  const [loginSuccessNotice, setLoginSuccessNotice] = useState<string | null>(
+    null,
+  );
+
+  const [forgotStep, setForgotStep] = useState<"email" | "reset">("email");
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotOtp, setForgotOtp] = useState("");
+  const [forgotNewPassword, setForgotNewPassword] = useState("");
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState("");
+  const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
+  const [showForgotConfirmPassword, setShowForgotConfirmPassword] =
+    useState(false);
+  const [forgotExpiresLeft, setForgotExpiresLeft] = useState(300);
+  const [forgotResendLeft, setForgotResendLeft] = useState(45);
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+  const [forgotNotice, setForgotNotice] = useState<string | null>(null);
 
   const [otpDigits, setOtpDigits] = useState<string[]>([
     "",
@@ -200,6 +218,17 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
   }, [mode, registerStep]);
 
   useEffect(() => {
+    if (mode !== "forgot" || forgotStep !== "reset") {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setForgotExpiresLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      setForgotResendLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [mode, forgotStep]);
+
+  useEffect(() => {
     if (mode === "register" && registerStep === "otp") {
       requestAnimationFrame(() => {
         otpInputRefs.current[0]?.focus();
@@ -214,25 +243,21 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
       if (!identifier.trim()) {
         next.identifier = "Vui lòng nhập email hoặc tên đăng nhập.";
       }
-      if (!password || password.length < 6) {
-        next.password = "Vui lòng nhập mật khẩu (tối thiểu 6 ký tự).";
+      if (!password) {
+        next.password = "Vui lòng nhập mật khẩu.";
       }
-    } else {
-      const trimmedUser = username.trim();
-      if (
-        trimmedUser.length < 3 ||
-        trimmedUser.length > 24 ||
-        /\s/.test(trimmedUser)
-      ) {
+    } else if (mode === "register") {
+      const normalizedUser = username.trim().toLowerCase();
+      if (!USERNAME_PATTERN.test(normalizedUser)) {
         next.username =
-          "Vui lòng nhập tên đăng nhập (từ 3–24 ký tự, không dấu cách).";
+          "Tên đăng nhập phải từ 3–24 ký tự, chỉ gồm chữ thường không dấu (a-z), số (0-9), dấu gạch dưới (_) và dấu chấm (.).";
       }
       const trimmedEmail = email.trim();
       if (!trimmedEmail || !EMAIL_PATTERN.test(trimmedEmail)) {
         next.email = "Địa chỉ email không hợp lệ.";
       }
-      if (!password || password.length < 6) {
-        next.password = "Vui lòng nhập mật khẩu (tối thiểu 6 ký tự).";
+      if (!password || password.length < 8) {
+        next.password = "Mật khẩu phải có ít nhất 8 ký tự.";
       }
     }
 
@@ -244,6 +269,10 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
     async (code: string) => {
       clearError();
       setOtpError(null);
+      if (otpExpiresLeft === 0) {
+        setOtpError("Mã xác thực đã hết hạn. Vui lòng bấm \"Gửi lại mã\".");
+        return;
+      }
       if (code.length !== 6 || !/^\d{6}$/.test(code)) {
         setOtpError("Vui lòng nhập đủ 6 chữ số của mã xác thực.");
         return;
@@ -253,7 +282,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
         code,
       });
     },
-    [clearError, email, verifyRegisterOtp],
+    [clearError, email, otpExpiresLeft, verifyRegisterOtp],
   );
 
   const handleSubmit = async (e: FormEvent) => {
@@ -399,13 +428,94 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
     }
   };
 
-  const switchMode = (nextMode: "login" | "register") => {
+  const switchMode = (nextMode: "login" | "register" | "forgot") => {
     clearError();
     setFieldErrors({});
     setOtpError(null);
     setOtpNotice(null);
+    setForgotError(null);
+    setForgotNotice(null);
+    if (nextMode !== "login") {
+      setLoginSuccessNotice(null);
+    }
     setRegisterStep("form");
+    if (nextMode === "forgot") {
+      setForgotStep("email");
+      setForgotOtp("");
+      setForgotNewPassword("");
+      setForgotConfirmPassword("");
+      if (identifier.includes("@")) {
+        setForgotEmail(identifier.trim());
+      }
+    }
     setMode(nextMode);
+  };
+
+  const handleForgotRequestOtp = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanedEmail = forgotEmail.trim().toLowerCase();
+    if (!cleanedEmail || !EMAIL_PATTERN.test(cleanedEmail)) {
+      setForgotError("Địa chỉ email không hợp lệ.");
+      return;
+    }
+
+    setForgotSubmitting(true);
+    setForgotError(null);
+    try {
+      const res = await api.forgotPasswordRequestOtp({ email: cleanedEmail });
+      setForgotNotice(res.message);
+      setForgotExpiresLeft(res.expires_in);
+      setForgotResendLeft(res.resend_after);
+      setForgotOtp("");
+      setForgotStep("reset");
+    } catch (err) {
+      setForgotError(
+        formatVietnameseError(err, "Không thể gửi mã đặt lại mật khẩu."),
+      );
+    } finally {
+      setForgotSubmitting(false);
+    }
+  };
+
+  const handleForgotResetSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setForgotError(null);
+    if (forgotExpiresLeft === 0) {
+      setForgotError("Mã xác thực đã hết hạn. Vui lòng bấm \"Gửi lại mã\".");
+      return;
+    }
+    const cleanedOtp = forgotOtp.trim();
+    if (!/^\d{6}$/.test(cleanedOtp)) {
+      setForgotError("Mã xác thực phải gồm đúng 6 chữ số.");
+      return;
+    }
+    if (forgotNewPassword.length < 8) {
+      setForgotError("Mật khẩu mới phải có ít nhất 8 ký tự.");
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setForgotError("Xác nhận mật khẩu mới không khớp.");
+      return;
+    }
+
+    setForgotSubmitting(true);
+    try {
+      const res = await api.forgotPasswordReset({
+        email: forgotEmail.trim().toLowerCase(),
+        otp: cleanedOtp,
+        new_password: forgotNewPassword,
+      });
+      setIdentifier(forgotEmail.trim().toLowerCase());
+      setPassword("");
+      setLoginSuccessNotice(res.message);
+      switchMode("login");
+    } catch (err) {
+      setForgotError(
+        formatVietnameseError(err, "Không thể đặt lại mật khẩu."),
+      );
+    } finally {
+      setForgotSubmitting(false);
+    }
   };
 
   const qrValue = qrTicket ? `${WEB_BASE_URL}/?qr=${qrTicket}` : "";
@@ -444,12 +554,16 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                 <h1 className="truncate text-xl font-bold text-white">
                   {mode === "login"
                     ? "Chào mừng trở lại!"
-                    : "Tạo tài khoản mới"}
+                    : mode === "register"
+                      ? "Tạo tài khoản mới"
+                      : "Quên mật khẩu"}
                 </h1>
                 <p className="text-xs text-[#b5bac1]">
                   {mode === "login"
                     ? "Trò chuyện & voice siêu nhẹ, stream mượt không giới hạn."
-                    : "Tham gia cùng bạn bè trên Zephord chỉ trong vài giây."}
+                    : mode === "register"
+                      ? "Tham gia cùng bạn bè trên Zephord chỉ trong vài giây."
+                      : "Nhận mã OTP qua email để đặt lại mật khẩu tài khoản."}
                 </p>
               </div>
             </div>
@@ -488,13 +602,230 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
               </button>
             </div>
 
-            {error && (
+            {loginSuccessNotice && mode === "login" && (
+              <div className="mb-4 rounded-xl border border-[#23a55a]/45 bg-[#23a55a]/15 px-3.5 py-2.5 text-xs text-emerald-200">
+                {loginSuccessNotice}
+              </div>
+            )}
+
+            {error && mode !== "forgot" && (
               <div className="mb-4 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200">
                 {error}
               </div>
             )}
 
-            {mode === "register" && registerStep === "otp" ? (
+            {mode === "forgot" ? (
+              forgotStep === "email" ? (
+                <form
+                  onSubmit={(e) => void handleForgotRequestOtp(e)}
+                  noValidate
+                  className="space-y-4"
+                >
+                  {forgotError && (
+                    <div className="rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200">
+                      {forgotError}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                      Email tài khoản
+                    </label>
+                    <input
+                      type="email"
+                      value={forgotEmail}
+                      onChange={(e) => {
+                        setForgotEmail(e.target.value);
+                        if (forgotError) setForgotError(null);
+                      }}
+                      placeholder="ban@example.com"
+                      className="w-full rounded-xl border border-white/10 bg-[#0e1017]/85 px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none transition focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.22)]"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={forgotSubmitting}
+                    className="btn-accent-gradient flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {forgotSubmitting && (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    )}
+                    Gửi mã OTP
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={forgotSubmitting}
+                    onClick={() => switchMode("login")}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 py-2 text-xs font-medium text-[#b5bac1] transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Quay lại đăng nhập
+                  </button>
+                </form>
+              ) : (
+                <form
+                  onSubmit={(e) => void handleForgotResetSubmit(e)}
+                  noValidate
+                  className="space-y-3.5"
+                >
+                  {forgotNotice && (
+                    <div className="rounded-xl border border-[#b545f0]/35 bg-[#b545f0]/12 px-3.5 py-2.5 text-xs leading-relaxed text-[#dbdee1]">
+                      {forgotNotice}
+                    </div>
+                  )}
+
+                  {forgotError && (
+                    <div className="rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200">
+                      {forgotError}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                      Mã OTP (6 chữ số)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={forgotOtp}
+                      onChange={(e) => {
+                        setForgotOtp(e.target.value.replace(/\D/g, "").slice(0, 6));
+                        if (forgotError) setForgotError(null);
+                      }}
+                      placeholder="••••••"
+                      className="w-full rounded-xl border border-white/10 bg-[#0e1017]/85 px-3.5 py-2.5 text-center font-mono text-base font-bold tracking-[0.35em] text-white placeholder-[#6d6f78] outline-none transition focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.22)]"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs text-[#949ba4]">
+                    <span>
+                      {forgotExpiresLeft > 0 ? (
+                        <>
+                          Mã hết hạn sau:{" "}
+                          <strong className="font-mono text-[#dbdee1]">
+                            {formatCountdown(forgotExpiresLeft)}
+                          </strong>
+                        </>
+                      ) : (
+                        <span className="text-rose-300">
+                          Mã đã hết hạn, vui lòng bấm "Gửi lại mã".
+                        </span>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleForgotRequestOtp()}
+                      disabled={forgotResendLeft > 0 || forgotSubmitting}
+                      className="font-semibold text-[#e879f9] transition hover:text-[#f0abfc] disabled:cursor-not-allowed disabled:text-[#6d6f78]"
+                    >
+                      {forgotResendLeft > 0
+                        ? `Gửi lại mã (${forgotResendLeft}s)`
+                        : "Gửi lại mã"}
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                      Mật khẩu mới
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showForgotNewPassword ? "text" : "password"}
+                        value={forgotNewPassword}
+                        onChange={(e) => {
+                          setForgotNewPassword(e.target.value);
+                          if (forgotError) setForgotError(null);
+                        }}
+                        placeholder="Tối thiểu 8 ký tự"
+                        className="w-full rounded-xl border border-white/10 bg-[#0e1017]/85 py-2.5 pr-10 pl-3.5 text-sm text-white placeholder-[#6d6f78] outline-none transition focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.22)]"
+                      />
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => setShowForgotNewPassword((prev) => !prev)}
+                        title={
+                          showForgotNewPassword
+                            ? "Ẩn mật khẩu"
+                            : "Hiện mật khẩu"
+                        }
+                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-[#949ba4] transition hover:text-white"
+                      >
+                        {showForgotNewPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                      Xác nhận mật khẩu mới
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showForgotConfirmPassword ? "text" : "password"}
+                        value={forgotConfirmPassword}
+                        onChange={(e) => {
+                          setForgotConfirmPassword(e.target.value);
+                          if (forgotError) setForgotError(null);
+                        }}
+                        placeholder="Nhập lại mật khẩu mới"
+                        className="w-full rounded-xl border border-white/10 bg-[#0e1017]/85 py-2.5 pr-10 pl-3.5 text-sm text-white placeholder-[#6d6f78] outline-none transition focus:border-[#c95cf7] focus:shadow-[0_0_0_3px_rgba(192,68,240,0.22)]"
+                      />
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() =>
+                          setShowForgotConfirmPassword((prev) => !prev)
+                        }
+                        title={
+                          showForgotConfirmPassword
+                            ? "Ẩn mật khẩu"
+                            : "Hiện mật khẩu"
+                        }
+                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-[#949ba4] transition hover:text-white"
+                      >
+                        {showForgotConfirmPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={
+                      forgotSubmitting ||
+                      forgotExpiresLeft === 0 ||
+                      forgotOtp.length !== 6
+                    }
+                    className="btn-accent-gradient flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {forgotSubmitting && (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    )}
+                    Đặt lại mật khẩu
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={forgotSubmitting}
+                    onClick={() => switchMode("login")}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 py-2 text-xs font-medium text-[#b5bac1] transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Quay lại đăng nhập
+                  </button>
+                </form>
+              )
+            ) : mode === "register" && registerStep === "otp" ? (
               <form
                 onSubmit={handleOtpSubmit}
                 noValidate
@@ -574,7 +905,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                       </>
                     ) : (
                       <span className="text-rose-300">
-                        Mã xác thực đã hết hạn
+                        Mã xác thực đã hết hạn. Vui lòng bấm "Gửi lại mã".
                       </span>
                     )}
                   </span>
@@ -592,7 +923,11 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
 
                 <button
                   type="submit"
-                  disabled={isSubmitting || otpDigits.join("").length !== 6}
+                  disabled={
+                    isSubmitting ||
+                    otpExpiresLeft === 0 ||
+                    otpDigits.join("").length !== 6
+                  }
                   className="btn-accent-gradient flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -632,7 +967,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                         }));
                       }
                     }}
-                    placeholder="hisame hoặc hisame@example.com"
+                    placeholder="ten_cua_ban hoặc ban@example.com"
                     className={`w-full rounded-xl border bg-[#0e1017]/85 px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none transition ${
                       fieldErrors.identifier
                         ? "border-rose-500/80 focus:border-rose-500 focus:shadow-[0_0_0_3px_rgba(244,63,94,0.2)]"
@@ -725,9 +1060,20 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
               )}
 
               <div>
-                <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
-                  Mật khẩu
-                </label>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#b5bac1]">
+                    Mật khẩu
+                  </label>
+                  {mode === "login" && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode("forgot")}
+                      className="text-[11px] font-semibold text-[#e879f9] transition hover:text-[#f0abfc]"
+                    >
+                      Quên mật khẩu?
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <input
                     type={showPassword ? "text" : "password"}

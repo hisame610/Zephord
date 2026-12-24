@@ -372,7 +372,7 @@ export function GifPickerTab({ onSelectGif, onClose }: GifPickerTabProps) {
                     className={`absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md bg-[#161122]/90 transition hover:bg-[#251c38] ${
                       isFav
                         ? "text-amber-400 opacity-100"
-                        : "text-[#c4b5fd] opacity-0 group-hover:opacity-100 hover:text-amber-300"
+                        : "text-[#c4b5fd] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-amber-300"
                     }`}
                   >
                     <Star

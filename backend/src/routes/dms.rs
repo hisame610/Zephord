@@ -4,7 +4,8 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use dashmap::DashMap;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -30,6 +31,7 @@ use crate::{
             escape_ilike_pattern, normalize_search_query, parse_has_filter,
             MessageSearchResponse, SearchAuthorSummary, SearchHasFilter,
         },
+        uploads::validate_project_storage_url,
     },
     state::{ActiveDmCall, AppState},
     ws::protocol::ServerWsEvent,
@@ -214,6 +216,75 @@ fn call_to_view(call: &ActiveDmCall) -> ActiveDmCallView {
         status: call.status.clone(),
         started_at: call.started_at,
         accepted_at: call.accepted_at,
+    }
+}
+
+const DM_CALL_MAX_TTL_HOURS: i64 = 6;
+
+pub fn prune_expired_dm_calls(active_dm_calls: &DashMap<Uuid, ActiveDmCall>) {
+    let cutoff = Utc::now() - ChronoDuration::hours(DM_CALL_MAX_TTL_HOURS);
+    active_dm_calls.retain(|_, call| call.started_at > cutoff);
+}
+
+pub fn end_dm_calls_for_user(state: &AppState, user_id: Uuid) {
+    prune_expired_dm_calls(&state.active_dm_calls);
+    let target_channels: Vec<(Uuid, Uuid)> = state
+        .active_dm_calls
+        .iter()
+        .filter(|entry| {
+            let c = entry.value();
+            c.caller_id == user_id || c.callee_id == user_id
+        })
+        .map(|entry| (*entry.key(), entry.value().call_id))
+        .collect();
+
+    for (dm_channel_id, expected_call_id) in target_channels {
+        if let Some((_, call)) = state
+            .active_dm_calls
+            .remove_if(&dm_channel_id, |_, c| c.call_id == expected_call_id)
+        {
+            let event = ServerWsEvent::DmCallEnded {
+                dm_channel_id,
+                call_id: call.call_id,
+                ended_by: user_id,
+            };
+            state.ws_hub.send_to_user(call.caller_id, &event);
+            state.ws_hub.send_to_user(call.callee_id, &event);
+        }
+    }
+}
+
+pub fn end_dm_call_between_users(
+    state: &AppState,
+    user_a: Uuid,
+    user_b: Uuid,
+    ended_by: Uuid,
+) {
+    prune_expired_dm_calls(&state.active_dm_calls);
+    let target_channels: Vec<(Uuid, Uuid)> = state
+        .active_dm_calls
+        .iter()
+        .filter(|entry| {
+            let c = entry.value();
+            (c.caller_id == user_a && c.callee_id == user_b)
+                || (c.caller_id == user_b && c.callee_id == user_a)
+        })
+        .map(|entry| (*entry.key(), entry.value().call_id))
+        .collect();
+
+    for (dm_channel_id, expected_call_id) in target_channels {
+        if let Some((_, call)) = state
+            .active_dm_calls
+            .remove_if(&dm_channel_id, |_, c| c.call_id == expected_call_id)
+        {
+            let event = ServerWsEvent::DmCallEnded {
+                dm_channel_id,
+                call_id: call.call_id,
+                ended_by,
+            };
+            state.ws_hub.send_to_user(call.caller_id, &event);
+            state.ws_hub.send_to_user(call.callee_id, &event);
+        }
     }
 }
 
@@ -408,6 +479,7 @@ pub async fn list_dm_channels(
     auth_user: AuthUser,
 ) -> AppResult<Json<Vec<DmChannelResponse>>> {
     let me = auth_user.user_id;
+    prune_expired_dm_calls(&state.active_dm_calls);
 
     let rows = sqlx::query_as::<_, DmChannelOverviewRow>(
         r#"
@@ -467,6 +539,7 @@ pub async fn list_dm_channels(
         ) unread ON TRUE
         WHERE dc.user_low_id = $1 OR dc.user_high_id = $1
         ORDER BY dc.last_message_at DESC
+        LIMIT 200
         "#,
     )
     .bind(me)
@@ -499,9 +572,13 @@ pub async fn list_dm_channels(
                 created_at: row.created_at,
                 updated_at: row.updated_at,
             };
+            let mut peer = to_public_profile(&state.ws_hub, user);
+            if row.is_blocked_by_peer {
+                peer.status = "offline".to_string();
+            }
             DmChannelResponse {
                 id: row.dm_id,
-                peer: to_public_profile(&state.ws_hub, user),
+                peer,
                 last_message_at: row.dm_last_message_at,
                 last_message_preview: row.last_message_preview,
                 unread_count: row.unread_count,
@@ -727,12 +804,19 @@ pub async fn send_dm_message(
         ));
     }
 
-    let direct_url = payload
+    let direct_url = match payload
         .attachment_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    {
+        Some(raw) => Some(validate_project_storage_url(
+            &state.config,
+            raw,
+            "tệp đính kèm",
+        )?),
+        None => None,
+    };
 
     if trimmed.is_empty() && attachment_ids.is_empty() && direct_url.is_none() {
         return Err(AppError::BadRequest(
@@ -830,11 +914,14 @@ pub async fn send_dm_message(
     .await?;
 
     if !attachment_ids.is_empty() {
-        sqlx::query(
+        let updated = sqlx::query(
             r#"
             UPDATE attachments
             SET dm_message_id = $1
-            WHERE id = ANY($2) AND uploader_id = $3
+            WHERE id = ANY($2)
+              AND uploader_id = $3
+              AND message_id IS NULL
+              AND dm_message_id IS NULL
             "#,
         )
         .bind(inserted_id)
@@ -842,6 +929,12 @@ pub async fn send_dm_message(
         .bind(me)
         .execute(&mut *tx)
         .await?;
+
+        if updated.rows_affected() != attachment_ids.len() as u64 {
+            return Err(AppError::BadRequest(
+                "Một hoặc nhiều tệp đính kèm không hợp lệ hoặc đã được sử dụng.".to_string(),
+            ));
+        }
     }
 
     sqlx::query("UPDATE dm_channels SET last_message_at = NOW() WHERE id = $1")
@@ -1136,12 +1229,27 @@ pub async fn start_dm_call(
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
     ensure_dm_not_blocked(&state.pool, me, peer_id).await?;
 
+    prune_expired_dm_calls(&state.active_dm_calls);
+
     if let Some(existing) = state.active_dm_calls.get(&dm_channel_id) {
         if existing.status == "ringing" || existing.status == "active" {
             return Err(AppError::Conflict(
                 "Cuộc gọi trong cuộc trò chuyện này đang diễn ra.".to_string(),
             ));
         }
+    }
+
+    let caller_busy_elsewhere = state.active_dm_calls.iter().any(|entry| {
+        let c = entry.value();
+        *entry.key() != dm_channel_id
+            && (c.status == "ringing" || c.status == "active")
+            && (c.caller_id == me || c.callee_id == me)
+    });
+    if caller_busy_elsewhere {
+        return Err(AppError::Conflict(
+            "Bạn đang tham gia một cuộc gọi riêng tư khác. Vui lòng kết thúc cuộc gọi hiện tại trước."
+                .to_string(),
+        ));
     }
 
     let caller = sqlx::query_as::<_, User>(
@@ -1216,6 +1324,7 @@ pub async fn accept_dm_call(
     let (_channel, peer_id) =
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
     ensure_dm_not_blocked(&state.pool, me, peer_id).await?;
+    prune_expired_dm_calls(&state.active_dm_calls);
 
     let updated = {
         let mut entry = state
@@ -1304,6 +1413,7 @@ pub async fn get_dm_call_state(
     let me = auth_user.user_id;
     let (_channel, _peer_id) =
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
+    prune_expired_dm_calls(&state.active_dm_calls);
 
     let active_call = state
         .active_dm_calls
@@ -1323,6 +1433,21 @@ pub async fn create_dm_call_token(
     let (_channel, peer_id) =
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
     ensure_dm_not_blocked(&state.pool, me, peer_id).await?;
+
+    prune_expired_dm_calls(&state.active_dm_calls);
+    let has_active_call = state
+        .active_dm_calls
+        .get(&dm_channel_id)
+        .is_some_and(|entry| {
+            let c = entry.value();
+            (c.status == "ringing" || c.status == "active")
+                && (c.caller_id == me || c.callee_id == me)
+        });
+    if !has_active_call {
+        return Err(AppError::Forbidden(
+            "Không có cuộc gọi nào đang hoạt động trong cuộc trò chuyện này.".to_string(),
+        ));
+    }
 
     let is_screen_share = payload.is_some_and(|body| body.0.is_screen_share);
 
@@ -1446,7 +1571,13 @@ pub async fn search_dm_messages(
         load_dm_channel_for_member(&state.pool, dm_channel_id, auth_user.user_id).await?;
 
     let limit = query.limit.unwrap_or(25).clamp(1, 50);
-    let offset = query.offset.unwrap_or(0).max(0);
+    let raw_offset = query.offset.unwrap_or(0);
+    if !(0..=5000).contains(&raw_offset) {
+        return Err(AppError::BadRequest(
+            "Tham số phân trang offset không được vượt quá 5000.".to_string(),
+        ));
+    }
+    let offset = raw_offset;
     let q_pattern = q_text.as_deref().map(escape_ilike_pattern);
     let has_str = has_filter.map(SearchHasFilter::as_str);
 

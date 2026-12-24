@@ -42,3 +42,18 @@ impl InviteResponse {
         }
     }
 }
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct ServerInviteDetailResponse {
+    pub code: String,
+    pub server_id: Uuid,
+    pub creator_id: Uuid,
+    pub creator_username: String,
+    pub creator_display_name: Option<String>,
+    pub creator_avatar_url: Option<String>,
+    pub max_uses: Option<i32>,
+    pub uses: i32,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub is_permanent: bool,
+}

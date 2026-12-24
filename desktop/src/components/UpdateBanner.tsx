@@ -24,11 +24,11 @@ export function UpdateBanner() {
   const pct = downloadProgress ?? 0;
 
   return (
-    <div className="fixed top-3 left-1/2 z-50 w-[min(92vw,540px)] -translate-x-1/2 rounded-xl border border-[#5865f2]/60 bg-[#232428] px-4 py-3 text-xs text-[#dbdee1] shadow-2xl">
+    <div className="pointer-events-auto w-full rounded-xl border border-[#d946ef]/45 bg-[#161122] px-4 py-3 text-xs text-[#ede9fe] shadow-2xl">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 font-bold text-white">
-            <Sparkles className="h-4 w-4 shrink-0 text-[#5865f2]" />
+            <Sparkles className="h-4 w-4 shrink-0 text-[#e879f9]" />
             <span>
               {status === "installing"
                 ? `Đang cài đặt Zephord v${availableVersion}...`
@@ -54,9 +54,9 @@ export function UpdateBanner() {
                   {downloadProgress !== null ? `${pct}%` : "..."}
                 </span>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1e1f22]">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#120d1d]">
                 <div
-                  className="h-full bg-[#5865f2] transition-all duration-150"
+                  className="h-full bg-gradient-to-r from-[#8b3dff] to-[#d946ef] transition-all duration-150"
                   style={{
                     width: `${downloadProgress !== null ? pct : 35}%`,
                   }}
@@ -71,7 +71,7 @@ export function UpdateBanner() {
             type="button"
             disabled={isBusy}
             onClick={() => void installUpdate()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#4752c4] disabled:cursor-not-allowed disabled:opacity-60"
+            className="btn-accent-gradient inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

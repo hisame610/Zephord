@@ -70,9 +70,20 @@ export function formatVietnameseError(
   if (
     lower.includes("could not establish signal connection") ||
     lower.includes("signal connection") ||
-    lower.includes("livekit")
+    lower.includes("ice") ||
+    lower.includes("pc connection") ||
+    lower.includes("livekit") ||
+    lower.includes("timeout") ||
+    lower.includes("timed out")
   ) {
     return "Không thể kết nối tới máy chủ thoại. Vui lòng thử lại sau.";
+  }
+
+  if (
+    lower === "bad request" ||
+    (statusCode === 400 && (!raw || /^http\s*400$/i.test(raw)))
+  ) {
+    return "Yêu cầu không hợp lệ, vui lòng kiểm tra lại thông tin.";
   }
 
   if (
@@ -99,10 +110,37 @@ export function formatVietnameseError(
   }
 
   if (
+    lower.includes("too many requests") ||
+    lower.includes("rate limit") ||
+    statusCode === 429
+  ) {
+    return "Bạn thao tác quá nhanh, vui lòng chờ một lát rồi thử lại.";
+  }
+
+  if (
+    lower.includes("bad gateway") ||
+    lower.includes("service unavailable") ||
+    lower.includes("gateway timeout") ||
+    statusCode === 502 ||
+    statusCode === 503 ||
+    statusCode === 504
+  ) {
+    return "Dịch vụ tạm thời gián đoạn, vui lòng thử lại sau.";
+  }
+
+  if (
     lower === "internal server error" ||
     (statusCode !== null && statusCode >= 500 && (!raw || /^http\s*5\d\d$/i.test(raw)))
   ) {
     return "Máy chủ đang gặp sự cố, vui lòng thử lại sau.";
+  }
+
+  if (
+    lower.includes("tauri") ||
+    lower.includes("invoke") ||
+    lower.includes("command") && lower.includes("not found")
+  ) {
+    return "Không thể thực hiện tác vụ trên ứng dụng Windows.";
   }
 
   if (/^http\s*\d{3}$/i.test(raw)) {
@@ -110,7 +148,11 @@ export function formatVietnameseError(
   }
 
   if (raw) {
-    return raw;
+    const hasVietnameseChars = /[\u00C0-\u024F\u1E00-\u1EFF]/.test(raw);
+    if (hasVietnameseChars) {
+      return raw;
+    }
+    return fallback;
   }
 
   return fallback;

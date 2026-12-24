@@ -1,8 +1,19 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Loader2, Pin, PinOff, X } from "lucide-react";
+import {
+  hasPermission,
+  isTimedOut,
+  PERM,
+  resolveEffectiveChannelPermissions,
+} from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
-import type { Message } from "../types/api";
+import type {
+  ChannelPermissionOverwrite,
+  Message,
+  Role,
+  ServerMember,
+} from "../types/api";
 import { Avatar } from "./Avatar";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
@@ -24,24 +35,96 @@ function formatDateTime(iso: string): string {
   });
 }
 
+const EMPTY_ROLES: Role[] = [];
+const EMPTY_MEMBERS: ServerMember[] = [];
+const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
+
 export function PinnedMessagesPopover({
   channelId,
   onClose,
   onJumpToMessage,
 }: PinnedMessagesPopoverProps) {
   const token = useAuthStore((s) => s.token);
+  const currentUserId = useAuthStore((s) => s.user?.id ?? null);
   const currentUsername = useAuthStore((s) => s.user?.username ?? null);
+
+  const activeServer = useChatStore((s) =>
+    s.activeServerId
+      ? (s.servers.find((srv) => srv.id === s.activeServerId) ?? null)
+      : null,
+  );
+  const activeChannel =
+    activeServer?.channels.find((c) => c.id === channelId) ?? null;
+  const activeRoles = useChatStore((s) =>
+    s.activeServerId
+      ? (s.rolesByServer[s.activeServerId] ?? EMPTY_ROLES)
+      : EMPTY_ROLES,
+  );
+  const activeOverwrites = useChatStore((s) =>
+    s.activeServerId
+      ? (s.overwritesByServer[s.activeServerId] ?? EMPTY_OVERWRITES)
+      : EMPTY_OVERWRITES,
+  );
+  const activeMembers = useChatStore((s) =>
+    s.activeServerId
+      ? (s.membersByServer[s.activeServerId] ?? EMPTY_MEMBERS)
+      : EMPTY_MEMBERS,
+  );
+  const myMember = currentUserId
+    ? activeMembers.find((m) => m.user_id === currentUserId)
+    : undefined;
+  const selfTimedOut = isTimedOut(myMember?.timeout_until);
+  const rolePreview = useChatStore((s) => s.rolePreview);
+  const { isEffectiveOwner, channelPerms } =
+    resolveEffectiveChannelPermissions(
+      activeServer,
+      activeChannel,
+      currentUserId,
+      activeRoles,
+      activeOverwrites,
+      rolePreview,
+    );
+  const canManageMessages = Boolean(
+    !selfTimedOut &&
+      (isEffectiveOwner ||
+        hasPermission(channelPerms, PERM.ADMINISTRATOR) ||
+        hasPermission(channelPerms, PERM.MANAGE_MESSAGES)),
+  );
 
   const pins = useChatStore((s) => s.pinsByChannel[channelId]);
   const loadingPinsChannelId = useChatStore((s) => s.loadingPinsChannelId);
   const loadPins = useChatStore((s) => s.loadPins);
   const togglePinMessage = useChatStore((s) => s.togglePinMessage);
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     if (token) {
       void loadPins(token, channelId);
     }
   }, [token, channelId, loadPins]);
+
+  useEffect(() => {
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
+        onClose();
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose]);
 
   const isLoading = loadingPinsChannelId === channelId && !pins;
 
@@ -51,7 +134,10 @@ export function PinnedMessagesPopover({
   };
 
   return (
-    <div className="absolute right-4 top-12 z-40 flex max-h-[70vh] w-[420px] max-w-[90vw] flex-col rounded-lg border border-[#1e1f22] bg-[#2b2d31] shadow-2xl">
+    <div
+      ref={containerRef}
+      className="absolute right-4 top-12 z-40 flex max-h-[70vh] w-[420px] max-w-[90vw] flex-col rounded-lg border border-[#1e1f22] bg-[#2b2d31] shadow-2xl"
+    >
       <div className="flex items-center justify-between border-b border-[#1e1f22] bg-[#1e1f22]/70 px-4 py-3">
         <div className="flex items-center gap-2 text-sm font-bold text-white">
           <Pin className="h-4 w-4 text-[#f0b232]" />
@@ -60,6 +146,8 @@ export function PinnedMessagesPopover({
         <button
           type="button"
           onClick={onClose}
+          title="Đóng"
+          aria-label="Đóng"
           className="rounded p-1 text-[#949ba4] hover:bg-[#35373c] hover:text-white"
         >
           <X className="h-4 w-4" />
@@ -109,14 +197,16 @@ export function PinnedMessagesPopover({
                     >
                       Đi tới
                     </button>
-                    <button
-                      type="button"
-                      title="Bỏ ghim"
-                      onClick={() => handleUnpin(msg)}
-                      className="rounded p-1 text-[#949ba4] hover:bg-[#404249] hover:text-rose-400"
-                    >
-                      <PinOff className="h-3.5 w-3.5" />
-                    </button>
+                    {canManageMessages && (
+                      <button
+                        type="button"
+                        title="Bỏ ghim"
+                        onClick={() => handleUnpin(msg)}
+                        className="rounded p-1 text-[#949ba4] hover:bg-[#404249] hover:text-rose-400"
+                      >
+                        <PinOff className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 

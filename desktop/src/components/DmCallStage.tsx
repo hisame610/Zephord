@@ -10,7 +10,10 @@ import {
   Music,
   Phone,
   PhoneOff,
+  Video,
+  VideoOff,
   VolumeX,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCallDuration } from "../lib/callSound";
@@ -56,15 +59,19 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
   const isMuted = useVoiceStore((s) => s.isMuted);
   const isDeafened = useVoiceStore((s) => s.isDeafened);
   const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
+  const isCameraOn = useVoiceStore((s) => s.isCameraOn);
   const videoTracks = useVoiceStore((s) => s.videoTracks);
   const watchedStreamKeys = useVoiceStore((s) => s.watchedStreamKeys);
   const spotlightTrackKey = useVoiceStore((s) => s.spotlightTrackKey);
   const nativeScreenStats = useVoiceStore((s) => s.nativeScreenStats);
+  const streamNotice = useVoiceStore((s) => s.streamNotice);
+  const clearStreamNotice = useVoiceStore((s) => s.clearStreamNotice);
   const voicePingMs = useVoiceStore((s) => s.voicePingMs);
   const voiceRegion = useVoiceStore((s) => s.voiceRegion);
   const voiceTransportType = useVoiceStore((s) => s.voiceTransportType);
   const toggleMute = useVoiceStore((s) => s.toggleMute);
   const toggleDeafen = useVoiceStore((s) => s.toggleDeafen);
+  const toggleCamera = useVoiceStore((s) => s.toggleCamera);
   const stopScreenShare = useVoiceStore((s) => s.stopScreenShare);
   const startWatchingStream = useVoiceStore((s) => s.startWatchingStream);
   const setSpotlightTrackKey = useVoiceStore((s) => s.setSpotlightTrackKey);
@@ -382,6 +389,20 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
         </div>
       </div>
 
+      {streamNotice && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-200">
+          <span className="min-w-0 truncate">{streamNotice}</span>
+          <button
+            type="button"
+            onClick={clearStreamNotice}
+            title="Đóng thông báo"
+            className="shrink-0 rounded p-0.5 text-amber-200/80 transition hover:bg-amber-500/20 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {!stageCollapsed && (
         <div
           className={`flex min-h-0 flex-col gap-3 p-3.5 ${
@@ -423,8 +444,6 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
                       nativeStats={
                         primaryVideoItem.isLocal ? nativeScreenStats : null
                       }
-                      onPinSpotlight={() => {}}
-                      onBackToGrid={() => {}}
                       onOpenVoiceContextMenu={openVoiceContextMenu}
                     />
                   </div>
@@ -638,6 +657,25 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
                 <Headphones className="h-4 w-4" />
               )}
               <span>{isDeafened ? "Mở loa" : "Tai nghe"}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={connectionState !== "connected" && !isCameraOn}
+              onClick={() => void toggleCamera()}
+              title={isCameraOn ? "Tắt Camera" : "Bật Camera"}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                isCameraOn
+                  ? "bg-[#23a55a] text-white"
+                  : "bg-[#251c38] text-[#ede9fe] hover:bg-[#342750]"
+              }`}
+            >
+              {isCameraOn ? (
+                <Video className="h-4 w-4" />
+              ) : (
+                <VideoOff className="h-4 w-4" />
+              )}
+              <span>Camera</span>
             </button>
 
             <button

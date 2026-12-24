@@ -1,10 +1,12 @@
 use axum::{
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
+    http::HeaderMap,
     Json,
 };
 use serde::Serialize;
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -13,12 +15,14 @@ use crate::{
     auth::{extractor::AuthUser, jwt},
     error::{AppError, AppResult},
     models::user::User,
-    routes::auth::AuthResponse,
+    routes::auth::{extract_client_ip, AuthResponse},
     state::{AppState, QrSession},
 };
 
 const QR_TTL_SECS: u64 = 120;
 const MAX_QR_SESSIONS: usize = 2_000;
+const QR_INIT_IP_MAX_REQUESTS: u32 = 20;
+const QR_INIT_IP_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Serialize)]
 pub struct QrInitResponse {
@@ -73,7 +77,18 @@ fn validate_ticket(ticket: &str) -> AppResult<&str> {
     Ok(trimmed)
 }
 
-pub async fn init_qr(State(state): State<AppState>) -> AppResult<Json<QrInitResponse>> {
+pub async fn init_qr(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
+) -> AppResult<Json<QrInitResponse>> {
+    let client_ip = extract_client_ip(&headers, remote_addr);
+    state.check_ip_rate_limit(
+        &format!("qr_init:{client_ip}"),
+        QR_INIT_IP_MAX_REQUESTS,
+        QR_INIT_IP_WINDOW,
+    )?;
+
     let ticket = Uuid::new_v4().simple().to_string();
     let now = Instant::now();
     let expires_at = now + Duration::from_secs(QR_TTL_SECS);
@@ -90,6 +105,7 @@ pub async fn init_qr(State(state): State<AppState>) -> AppResult<Json<QrInitResp
         QrSession {
             status: "pending".to_string(),
             expires_at,
+            scanner_user_id: None,
             scanned_username: None,
             scanned_avatar_url: None,
             auth_payload: None,
@@ -193,7 +209,16 @@ pub async fn scan_qr(
         ));
     }
 
+    if let Some(existing_scanner) = session.scanner_user_id {
+        if existing_scanner != auth_user.user_id {
+            return Err(AppError::Conflict(
+                "Mã QR này đã được quét bởi tài khoản khác.".to_string(),
+            ));
+        }
+    }
+
     session.status = "scanned".to_string();
+    session.scanner_user_id = Some(auth_user.user_id);
     session.scanned_username = Some(display.clone());
     session.scanned_avatar_url = user.avatar_url.clone();
 
@@ -236,11 +261,13 @@ pub async fn approve_qr(
         .unwrap_or_else(|| user.username.clone());
     let avatar_url = user.avatar_url.clone();
 
-    let token = jwt::create_token(
+    let min_iat = state.min_valid_token_iat(user.id);
+    let token = jwt::create_token_with_min_iat(
         user.id,
         &user.username,
         &state.config.jwt_secret,
         state.config.jwt_expiration_hours,
+        min_iat,
     )?;
 
     let auth_response = AuthResponse {
@@ -263,6 +290,21 @@ pub async fn approve_qr(
         ));
     }
 
+    match session.scanner_user_id {
+        None => {
+            return Err(AppError::BadRequest(
+                "Vui lòng quét mã QR trước khi xác nhận đăng nhập.".to_string(),
+            ));
+        }
+        Some(scanner_id) if scanner_id != auth_user.user_id => {
+            return Err(AppError::Forbidden(
+                "Bạn không có quyền xác nhận phiên mã QR được quét bởi tài khoản khác."
+                    .to_string(),
+            ));
+        }
+        Some(_) => {}
+    }
+
     session.status = "approved".to_string();
     if session.scanned_username.is_none() {
         session.scanned_username = Some(display);
@@ -277,7 +319,7 @@ pub async fn approve_qr(
 
 pub async fn cancel_qr(
     State(state): State<AppState>,
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
     Path(ticket): Path<String>,
 ) -> AppResult<Json<QrActionResponse>> {
     let ticket = validate_ticket(&ticket)?.to_string();
@@ -286,9 +328,17 @@ pub async fn cancel_qr(
     let mut sessions = state.qr_sessions.write().await;
     prune_expired(&mut sessions, now);
 
-    if let Some(session) = sessions.get_mut(&ticket) {
-        session.status = "cancelled".to_string();
+    let session = sessions
+        .get_mut(&ticket)
+        .ok_or_else(|| AppError::NotFound("Mã QR đã hết hạn hoặc không hợp lệ.".to_string()))?;
+
+    if session.scanner_user_id != Some(auth_user.user_id) {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền hủy phiên mã QR này.".to_string(),
+        ));
     }
+
+    session.status = "cancelled".to_string();
     sessions.remove(&ticket);
 
     Ok(Json(QrActionResponse {

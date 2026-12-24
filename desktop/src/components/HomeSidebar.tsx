@@ -162,9 +162,9 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
   }, [dmContextMenu]);
 
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col bg-[#2b2d31]">
+    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-purple-500/15 bg-[#1c152b]">
       {/* Quick Search Top Bar */}
-      <div className="flex h-12 shrink-0 items-center border-b border-[#1e1f22] px-3">
+      <div className="flex h-12 shrink-0 items-center border-b border-purple-500/15 px-3">
         <div className="flex w-full items-center gap-2 rounded-lg border border-purple-500/20 bg-[#120d1d] px-2.5 py-1.5 focus-within:border-[#d946ef]">
           <Search className="h-3.5 w-3.5 shrink-0 text-[#9a8ec2]" />
           <input

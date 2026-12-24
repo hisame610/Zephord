@@ -10,8 +10,11 @@ use crate::{
     auth::extractor::AuthUser,
     error::{AppError, AppResult},
     models::{role::ServerBanResponse, server::ServerMemberResponse},
-    permissions::{build_member_response, load_member_perm_context, perm},
-    routes::permissions::get_server_member_ids,
+    permissions::{
+        build_member_response, has_permission, load_channel_perm_context, load_member_perm_context,
+        perm,
+    },
+    routes::permissions::{get_channel_viewer_ids, get_server_member_ids},
     state::AppState,
     ws::protocol::ServerWsEvent,
 };
@@ -46,6 +49,7 @@ pub async fn kick_member(
         load_member_perm_context(&state.pool, server_id, target_user_id),
     )?;
 
+    actor.ensure_not_timed_out()?;
     actor.ensure_base_perm(
         perm::KICK_MEMBERS,
         "Bạn không có quyền thực hiện thao tác này.",
@@ -75,9 +79,13 @@ pub async fn kick_member(
         .remove_voice_state_if_server(target_user_id, server_id);
     let member_ids = get_server_member_ids(&state.pool, server_id).await?;
 
-    if removed_voice.is_some() {
+    if let Some(prev_voice) = removed_voice {
+        let voice_viewers =
+            get_channel_viewer_ids(&state.pool, server_id, prev_voice.channel_id)
+                .await
+                .unwrap_or_default();
         state.ws_hub.broadcast_to_users(
-            &member_ids,
+            &voice_viewers,
             &ServerWsEvent::VoiceStateUpdate {
                 server_id,
                 channel_id: None,
@@ -87,6 +95,7 @@ pub async fn kick_member(
         );
     }
 
+    let reason_for_log = reason.clone();
     let event = ServerWsEvent::MemberRemoved {
         server_id,
         user_id: target_user_id,
@@ -95,6 +104,30 @@ pub async fn kick_member(
     };
     state.ws_hub.broadcast_to_users(&member_ids, &event);
     state.ws_hub.send_to_user(target_user_id, &event);
+
+    let target_name = sqlx::query_scalar::<_, String>(
+        "SELECT COALESCE(NULLIF(BTRIM(display_name), ''), username) FROM users WHERE id = $1",
+    )
+    .bind(target_user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "member.kick",
+            target_type: "member",
+            target_id: Some(target_user_id.to_string()),
+            target_name,
+            reason: reason_for_log,
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "kicked": true,
@@ -128,6 +161,7 @@ pub async fn list_bans(
         INNER JOIN users u ON u.id = b.user_id
         WHERE b.server_id = $1
         ORDER BY b.created_at DESC
+        LIMIT 500
         "#,
     )
     .bind(server_id)
@@ -144,6 +178,7 @@ pub async fn ban_member(
     payload: Option<Json<ModerationReasonRequest>>,
 ) -> AppResult<Json<serde_json::Value>> {
     let actor = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    actor.ensure_not_timed_out()?;
     actor.ensure_base_perm(
         perm::BAN_MEMBERS,
         "Bạn không có quyền thực hiện thao tác này.",
@@ -218,9 +253,13 @@ pub async fn ban_member(
         .remove_voice_state_if_server(target_user_id, server_id);
     let member_ids = get_server_member_ids(&state.pool, server_id).await?;
 
-    if removed_voice.is_some() {
+    if let Some(prev_voice) = removed_voice {
+        let voice_viewers =
+            get_channel_viewer_ids(&state.pool, server_id, prev_voice.channel_id)
+                .await
+                .unwrap_or_default();
         state.ws_hub.broadcast_to_users(
-            &member_ids,
+            &voice_viewers,
             &ServerWsEvent::VoiceStateUpdate {
                 server_id,
                 channel_id: None,
@@ -230,6 +269,7 @@ pub async fn ban_member(
         );
     }
 
+    let reason_for_log = reason.clone();
     let event = ServerWsEvent::MemberRemoved {
         server_id,
         user_id: target_user_id,
@@ -238,6 +278,30 @@ pub async fn ban_member(
     };
     state.ws_hub.broadcast_to_users(&member_ids, &event);
     state.ws_hub.send_to_user(target_user_id, &event);
+
+    let target_name = sqlx::query_scalar::<_, String>(
+        "SELECT COALESCE(NULLIF(BTRIM(display_name), ''), username) FROM users WHERE id = $1",
+    )
+    .bind(target_user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "member.ban",
+            target_type: "member",
+            target_id: Some(target_user_id.to_string()),
+            target_name,
+            reason: reason_for_log,
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "banned": true,
@@ -251,6 +315,7 @@ pub async fn unban_member(
     Path((server_id, target_user_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<serde_json::Value>> {
     let actor = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    actor.ensure_not_timed_out()?;
     actor.ensure_base_perm(
         perm::BAN_MEMBERS,
         "Bạn không có quyền thực hiện thao tác này.",
@@ -264,6 +329,30 @@ pub async fn unban_member(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::NotFound("Người dùng này không có trong danh sách cấm.".to_string()))?;
+
+    let target_name = sqlx::query_scalar::<_, String>(
+        "SELECT COALESCE(NULLIF(BTRIM(display_name), ''), username) FROM users WHERE id = $1",
+    )
+    .bind(target_user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "member.unban",
+            target_type: "member",
+            target_id: Some(target_user_id.to_string()),
+            target_name,
+            reason: None,
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "unbanned": true,
@@ -282,6 +371,7 @@ pub async fn timeout_member(
         load_member_perm_context(&state.pool, server_id, target_user_id),
     )?;
 
+    actor.ensure_not_timed_out()?;
     actor.ensure_base_perm(
         perm::TIMEOUT_MEMBERS,
         "Bạn không có quyền thực hiện thao tác này.",
@@ -328,6 +418,32 @@ pub async fn timeout_member(
         },
     );
 
+    let target_label = member
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&member.username)
+        .to_string();
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "member.timeout",
+            target_type: "member",
+            target_id: Some(target_user_id.to_string()),
+            target_name: Some(target_label),
+            reason: None,
+            metadata: serde_json::json!({
+                "duration_seconds": payload.duration_seconds,
+                "cleared": timeout_until.is_none(),
+            }),
+        },
+    )
+    .await;
+
     Ok(Json(member))
 }
 
@@ -342,44 +458,92 @@ pub async fn voice_moderation(
         load_member_perm_context(&state.pool, server_id, target_user_id),
     )?;
 
+    actor.ensure_not_timed_out()?;
     actor.can_moderate_target(&target)?;
 
-    if payload.server_muted.is_some() {
-        actor.ensure_base_perm(
-            perm::MUTE_MEMBERS,
-            "Bạn không có quyền tắt mic thành viên.",
-        )?;
+    let target_current_voice_channel = state
+        .ws_hub
+        .get_user_voice_state(target_user_id)
+        .filter(|vs| vs.server_id == server_id)
+        .map(|vs| vs.channel_id);
+
+    let actor_effective_voice_perms = if let Some(current_ch_id) = target_current_voice_channel {
+        let (_ch, _ctx, ch_perms) =
+            load_channel_perm_context(&state.pool, current_ch_id, auth_user.user_id).await?;
+        if !actor.is_owner()
+            && !has_permission(actor.base_permissions, perm::ADMINISTRATOR)
+            && !has_permission(ch_perms, perm::VIEW_CHANNEL)
+        {
+            return Err(AppError::Forbidden(
+                "Bạn không có quyền truy cập phòng thoại hiện tại của thành viên này.".to_string(),
+            ));
+        }
+        ch_perms
+    } else {
+        actor.base_permissions
+    };
+
+    if payload.server_muted.is_some()
+        && !has_permission(actor_effective_voice_perms, perm::MUTE_MEMBERS)
+    {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền tắt mic thành viên trong kênh này.".to_string(),
+        ));
     }
 
-    if payload.server_deafened.is_some() {
-        actor.ensure_base_perm(
-            perm::DEAFEN_MEMBERS,
-            "Bạn không có quyền tắt loa thành viên.",
-        )?;
+    if payload.server_deafened.is_some()
+        && !has_permission(actor_effective_voice_perms, perm::DEAFEN_MEMBERS)
+    {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền tắt loa thành viên trong kênh này.".to_string(),
+        ));
     }
 
     if let Some(target_channel_id) = payload.move_to_channel_id {
-        actor.ensure_base_perm(
-            perm::MOVE_MEMBERS,
-            "Bạn không có quyền thực hiện thao tác này.",
-        )?;
+        if !has_permission(actor_effective_voice_perms, perm::MOVE_MEMBERS) {
+            return Err(AppError::Forbidden(
+                "Bạn không có quyền di chuyển thành viên khỏi phòng thoại hiện tại.".to_string(),
+            ));
+        }
 
-        let channel_kind = sqlx::query_scalar::<_, String>(
-            "SELECT kind FROM channels WHERE id = $1 AND server_id = $2",
-        )
-        .bind(target_channel_id)
-        .bind(server_id)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
+        let ((dest_channel, _actor_dest_ctx, actor_dest_perms), (_dest_ch2, _target_dest_ctx, target_dest_perms)) =
+            tokio::try_join!(
+                load_channel_perm_context(&state.pool, target_channel_id, auth_user.user_id),
+                load_channel_perm_context(&state.pool, target_channel_id, target_user_id),
+            )?;
 
-        if channel_kind != "voice" {
+        if dest_channel.server_id != server_id {
+            return Err(AppError::NotFound(
+                "Không tìm thấy dữ liệu yêu cầu.".to_string(),
+            ));
+        }
+
+        if dest_channel.kind != "voice" {
             return Err(AppError::BadRequest(
                 "Kênh đích phải là kênh thoại (Voice).".to_string(),
             ));
         }
+
+        if !has_permission(actor_dest_perms, perm::VIEW_CHANNEL)
+            || !has_permission(actor_dest_perms, perm::CONNECT_VOICE)
+        {
+            return Err(AppError::Forbidden(
+                "Bạn không có quyền xem hoặc kết nối vào phòng thoại đích.".to_string(),
+            ));
+        }
+
+        if !has_permission(target_dest_perms, perm::VIEW_CHANNEL)
+            || !has_permission(target_dest_perms, perm::CONNECT_VOICE)
+        {
+            return Err(AppError::Forbidden(
+                "Thành viên này không có quyền xem hoặc kết nối vào phòng thoại đích."
+                    .to_string(),
+            ));
+        }
     }
 
+    let old_server_muted = target.server_muted;
+    let old_server_deafened = target.server_deafened;
     let next_server_muted = payload.server_muted.unwrap_or(target.server_muted);
     let next_server_deafened = payload.server_deafened.unwrap_or(target.server_deafened);
 
@@ -410,9 +574,37 @@ pub async fn voice_moderation(
         get_server_member_ids(&state.pool, server_id),
     )?;
 
+    let mut mod_action_recipients: Vec<Uuid> = vec![target_user_id];
     if let Some(voice_state) = updated_voice {
+        let new_viewers =
+            get_channel_viewer_ids(&state.pool, server_id, voice_state.channel_id).await?;
+
+        if let Some(old_ch_id) = target_current_voice_channel {
+            if old_ch_id != voice_state.channel_id {
+                let old_viewers =
+                    get_channel_viewer_ids(&state.pool, server_id, old_ch_id).await?;
+                let new_set: std::collections::HashSet<Uuid> =
+                    new_viewers.iter().copied().collect();
+                let prev_only: Vec<Uuid> = old_viewers
+                    .into_iter()
+                    .filter(|uid| !new_set.contains(uid))
+                    .collect();
+                if !prev_only.is_empty() {
+                    state.ws_hub.broadcast_to_users(
+                        &prev_only,
+                        &ServerWsEvent::VoiceStateUpdate {
+                            server_id,
+                            channel_id: None,
+                            user_id: target_user_id,
+                            state: None,
+                        },
+                    );
+                }
+            }
+        }
+
         state.ws_hub.broadcast_to_users(
-            &member_ids,
+            &new_viewers,
             &ServerWsEvent::VoiceStateUpdate {
                 server_id,
                 channel_id: Some(voice_state.channel_id),
@@ -420,6 +612,12 @@ pub async fn voice_moderation(
                 state: Some(voice_state),
             },
         );
+
+        for uid in new_viewers {
+            if !mod_action_recipients.contains(&uid) {
+                mod_action_recipients.push(uid);
+            }
+        }
     }
 
     let mod_action = ServerWsEvent::VoiceModerationAction {
@@ -429,8 +627,9 @@ pub async fn voice_moderation(
         server_deafened: next_server_deafened,
         move_to_channel_id: payload.move_to_channel_id,
     };
-    state.ws_hub.broadcast_to_users(&member_ids, &mod_action);
-    state.ws_hub.send_to_user(target_user_id, &mod_action);
+    state
+        .ws_hub
+        .broadcast_to_users(&mod_action_recipients, &mod_action);
 
     state.ws_hub.broadcast_to_users(
         &member_ids,
@@ -444,6 +643,36 @@ pub async fn voice_moderation(
             server_deafened: member.server_deafened,
         },
     );
+
+    let target_label = member
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&member.username)
+        .to_string();
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "member.voice_moderation",
+            target_type: "member",
+            target_id: Some(target_user_id.to_string()),
+            target_name: Some(target_label),
+            reason: None,
+            metadata: serde_json::json!({
+                "old_server_muted": old_server_muted,
+                "new_server_muted": next_server_muted,
+                "old_server_deafened": old_server_deafened,
+                "new_server_deafened": next_server_deafened,
+                "from_channel_id": target_current_voice_channel,
+                "move_to_channel_id": payload.move_to_channel_id,
+            }),
+        },
+    )
+    .await;
 
     Ok(Json(member))
 }

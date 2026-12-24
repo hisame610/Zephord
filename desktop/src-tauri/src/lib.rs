@@ -143,7 +143,7 @@ fn hide_screen_share_bar() -> bool {
                 (&mut ctx as *mut ShareBarEnumContext) as LPARAM,
             );
         }
-        return ctx.hidden_any;
+        ctx.hidden_any
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -236,7 +236,10 @@ fn update_global_shortcuts(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|arg| arg == "--autostart") {
+                return;
+            }
             tray::show_main_window(app);
         }))
         .manage(windows_prefs::WindowsPrefsState::default())
@@ -298,26 +301,22 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
-                if window.label() == "main" {
-                    let close_to_tray = window
-                        .state::<windows_prefs::WindowsPrefsState>()
-                        .0
-                        .read()
-                        .map(|p| p.close_to_tray)
-                        .unwrap_or(true);
-                    if close_to_tray {
-                        api.prevent_close();
-                        let _ = window.hide();
-                        let _ = window.app_handle().emit("window-hidden-to-tray", ());
-                        gaming_mode::apply_tray_hidden_memory_mode(window.app_handle().clone());
-                    }
+            WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                let close_to_tray = window
+                    .state::<windows_prefs::WindowsPrefsState>()
+                    .0
+                    .read()
+                    .map(|p| p.close_to_tray)
+                    .unwrap_or(true);
+                if close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    let _ = window.app_handle().emit("window-hidden-to-tray", ());
+                    gaming_mode::apply_tray_hidden_memory_mode(window.app_handle().clone());
                 }
             }
-            WindowEvent::Focused(true) => {
-                if window.label() == "main" {
-                    gaming_mode::sync_webview_memory_mode(window.app_handle());
-                }
+            WindowEvent::Focused(true) if window.label() == "main" => {
+                gaming_mode::sync_webview_memory_mode(window.app_handle());
             }
             _ => {}
         })
@@ -345,9 +344,13 @@ pub fn run() {
                     .state::<native_capture::publisher::NativeCaptureState>()
                     .0
                     .clone();
-                tauri::async_runtime::block_on(
-                    native_capture::publisher::stop_session(&capture_state),
-                );
+                let _ = tauri::async_runtime::block_on(async move {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        native_capture::publisher::stop_session(&capture_state),
+                    )
+                    .await
+                });
             }
         });
 }

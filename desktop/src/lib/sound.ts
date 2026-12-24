@@ -40,22 +40,6 @@ function playTone(
   osc.stop(startTime + duration + 0.01);
 }
 
-export function playNotificationBeep(isMention: boolean): void {
-  try {
-    const ctx = getAudioContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    if (isMention) {
-      playTone(ctx, now, 660, 0.08, 0.07);
-      playTone(ctx, now + 0.09, 880, 0.11, 0.08);
-    } else {
-      playTone(ctx, now, 580, 0.075, 0.045);
-    }
-  } catch {
-    // Ignore audio context errors when autoplay policy restricts sound
-  }
-}
-
 export function playPttBeep(active: boolean): void {
   try {
     const ctx = getAudioContext();
@@ -65,29 +49,6 @@ export function playPttBeep(active: boolean): void {
       playTone(ctx, now, 720, 0.045, 0.032);
     } else {
       playTone(ctx, now, 520, 0.045, 0.025);
-    }
-  } catch {
-    // Ignore audio context errors
-  }
-}
-
-export function playVoiceCue(
-  kind: "join" | "leave" | "mute" | "unmute",
-): void {
-  try {
-    const ctx = getAudioContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    if (kind === "join") {
-      playTone(ctx, now, 523.25, 0.06, 0.04);
-      playTone(ctx, now + 0.065, 659.25, 0.08, 0.045);
-    } else if (kind === "leave") {
-      playTone(ctx, now, 587.33, 0.06, 0.04);
-      playTone(ctx, now + 0.065, 440, 0.08, 0.035);
-    } else if (kind === "unmute") {
-      playTone(ctx, now, 620, 0.045, 0.035);
-    } else {
-      playTone(ctx, now, 420, 0.045, 0.03);
     }
   } catch {
     // Ignore audio context errors

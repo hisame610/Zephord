@@ -11,6 +11,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { formatVietnameseError } from "../../lib/errorMessages";
 import {
   isTauriRuntime,
   listRunningUserApps,
@@ -153,6 +154,8 @@ export function GamingModeTab() {
       } else {
         showToast("Bộ nhớ đệm Zephord đã ở mức tối ưu");
       }
+    } catch (err) {
+      showToast(formatVietnameseError(err, "Không thể giải phóng RAM lúc này."));
     } finally {
       setTrimmingRam(false);
     }
@@ -164,10 +167,14 @@ export function GamingModeTab() {
     try {
       const apps = await listRunningUserApps();
       setRunningApps(apps);
+    } catch (err) {
+      showToast(
+        formatVietnameseError(err, "Không thể tải danh sách ứng dụng đang chạy."),
+      );
     } finally {
       setLoadingApps(false);
     }
-  }, [isDesktop]);
+  }, [isDesktop, showToast]);
 
   const handleOpenPicker = (mode: "custom" | "ignore" = "custom") => {
     setPickerMode(mode);
@@ -422,7 +429,7 @@ export function GamingModeTab() {
                 className="btn-accent-gradient inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white transition"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>+ Thêm game đang chạy</span>
+                <span>Thêm game đang chạy</span>
               </button>
             </div>
           </div>

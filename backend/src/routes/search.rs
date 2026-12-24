@@ -128,7 +128,7 @@ pub async fn search_server_messages(
     let (channels, overwrites) = tokio::try_join!(
         sqlx::query_as::<_, Channel>(
             r#"
-            SELECT id, server_id, name, kind, position, created_at, updated_at
+            SELECT id, server_id, name, kind, topic, position, created_at, updated_at
             FROM channels
             WHERE server_id = $1
             ORDER BY position ASC, created_at ASC
@@ -204,7 +204,13 @@ pub async fn search_server_messages(
     }
 
     let limit = query.limit.unwrap_or(25).clamp(1, 50);
-    let offset = query.offset.unwrap_or(0).max(0);
+    let raw_offset = query.offset.unwrap_or(0);
+    if !(0..=5000).contains(&raw_offset) {
+        return Err(AppError::BadRequest(
+            "Tham số phân trang offset không được vượt quá 5000.".to_string(),
+        ));
+    }
+    let offset = raw_offset;
     let q_pattern = q_text.as_deref().map(escape_ilike_pattern);
     let has_str = has_filter.map(SearchHasFilter::as_str);
 

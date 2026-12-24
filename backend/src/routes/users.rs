@@ -13,6 +13,14 @@ use crate::{
     auth::{extractor::AuthUser, jwt, password},
     error::{AppError, AppResult},
     models::user::{resolve_effective_custom_status, PublicUserProfile, User, UserResponse},
+    routes::{
+        auth::validate_username_format,
+        dms::end_dm_calls_for_user,
+        uploads::{
+            spawn_delete_supabase_object_if_owned, upload_object_to_supabase,
+            validate_project_storage_url, validate_strict_image_bytes,
+        },
+    },
     state::AppState,
     ws::{hub::WsHub, protocol::ServerWsEvent},
 };
@@ -79,18 +87,17 @@ pub struct UsernameUpdateResponse {
     pub token: String,
 }
 
-fn validate_image_url(raw: &str, field_name: &str) -> AppResult<Option<String>> {
+fn validate_image_url(
+    config: &crate::config::Config,
+    raw: &str,
+    field_name: &str,
+) -> AppResult<Option<String>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
-    if trimmed.len() > 1024 || (!trimmed.starts_with("https://") && !trimmed.starts_with("http://"))
-    {
-        return Err(AppError::BadRequest(format!(
-            "Đường dẫn {field_name} không hợp lệ."
-        )));
-    }
-    Ok(Some(trimmed.to_string()))
+    let validated = validate_project_storage_url(config, trimmed, field_name)?;
+    Ok(Some(validated))
 }
 
 fn validate_hex_color(raw: &str, field_name: &str) -> AppResult<String> {
@@ -106,46 +113,6 @@ fn validate_hex_color(raw: &str, field_name: &str) -> AppResult<String> {
         )));
     }
     Ok(trimmed.to_ascii_lowercase())
-}
-
-fn validate_username_format(raw: &str) -> AppResult<String> {
-    let trimmed = raw.trim();
-    let char_count = trimmed.chars().count();
-    if !(3..=24).contains(&char_count) {
-        return Err(AppError::BadRequest(
-            "Tên đăng nhập phải từ 3 đến 24 ký tự.".to_string(),
-        ));
-    }
-    if !trimmed
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
-    {
-        return Err(AppError::BadRequest(
-            "Tên đăng nhập chỉ được chứa chữ thường (a-z), số (0-9), dấu gạch dưới (_) và dấu chấm (.)."
-                .to_string(),
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn resolve_banner_extension(content_type: &str, filename: &str) -> Option<&'static str> {
-    let mime = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    match mime.as_str() {
-        "image/png" => return Some("png"),
-        "image/jpeg" | "image/jpg" => return Some("jpg"),
-        "image/webp" => return Some("webp"),
-        "image/gif" => return Some("gif"),
-        _ => {}
-    }
-
-    let ext = filename.rsplit('.').next()?.trim().to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => Some("png"),
-        "jpg" | "jpeg" => Some("jpg"),
-        "webp" => Some("webp"),
-        "gif" => Some("gif"),
-        _ => None,
-    }
 }
 
 fn spawn_profile_updated_broadcast(pool: PgPool, ws_hub: Arc<WsHub>, user: &User) {
@@ -224,8 +191,27 @@ pub async fn get_user_profile(
     auth_user: AuthUser,
     Path(target_user_id): Path<Uuid>,
 ) -> AppResult<Json<PublicUserProfile>> {
-    let user = load_user_by_id(&state.pool, target_user_id).await?;
-    let effective_status = if user.id == auth_user.user_id
+    let (user, blocked_by_target) = if target_user_id == auth_user.user_id {
+        (load_user_by_id(&state.pool, target_user_id).await?, false)
+    } else {
+        tokio::try_join!(
+            load_user_by_id(&state.pool, target_user_id),
+            async {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2)",
+                )
+                .bind(target_user_id)
+                .bind(auth_user.user_id)
+                .fetch_one(&state.pool)
+                .await
+                .map_err(AppError::from)
+            }
+        )?
+    };
+
+    let effective_status = if blocked_by_target {
+        "offline".to_string()
+    } else if user.id == auth_user.user_id
         || (state.ws_hub.is_user_online(user.id) && user.status != "offline")
     {
         user.status.clone()
@@ -260,16 +246,19 @@ pub async fn update_me(
         }
     };
 
+    let old_avatar_url = existing.avatar_url.clone();
+    let old_banner_url = existing.banner_url.clone();
+
     let next_avatar_url = match payload.avatar_url {
         None => existing.avatar_url,
         Some(None) => None,
-        Some(Some(raw)) => validate_image_url(&raw, "ảnh đại diện")?,
+        Some(Some(raw)) => validate_image_url(&state.config, &raw, "ảnh đại diện")?,
     };
 
     let next_banner_url = match payload.banner_url {
         None => existing.banner_url,
         Some(None) => None,
-        Some(Some(raw)) => validate_image_url(&raw, "ảnh bìa")?,
+        Some(Some(raw)) => validate_image_url(&state.config, &raw, "ảnh bìa")?,
     };
 
     let next_banner_color = match payload.banner_color {
@@ -395,6 +384,29 @@ pub async fn update_me(
         .fetch_one(&state.pool)
         .await?;
 
+    let uploads_prefix = format!("uploads/{}/", auth_user.user_id);
+    let avatars_prefix = format!("avatars/{}/", auth_user.user_id);
+    let banners_prefix = format!("banners/{}/", auth_user.user_id);
+
+    if let Some(ref prev_avatar) = old_avatar_url {
+        if updated.avatar_url.as_deref() != Some(prev_avatar.as_str()) {
+            spawn_delete_supabase_object_if_owned(
+                &state,
+                prev_avatar,
+                &[&uploads_prefix, &avatars_prefix],
+            );
+        }
+    }
+    if let Some(ref prev_banner) = old_banner_url {
+        if updated.banner_url.as_deref() != Some(prev_banner.as_str()) {
+            spawn_delete_supabase_object_if_owned(
+                &state,
+                prev_banner,
+                &[&banners_prefix, &uploads_prefix],
+            );
+        }
+    }
+
     state.ws_hub.update_voice_profile(
         updated.id,
         updated.display_name.clone(),
@@ -410,16 +422,11 @@ pub async fn upload_banner(
     auth_user: AuthUser,
     mut multipart: Multipart,
 ) -> AppResult<Json<UserResponse>> {
-    let supabase_url = state
-        .config
-        .supabase_url
-        .as_deref()
-        .ok_or_else(|| AppError::Internal(anyhow!("SUPABASE_URL is not configured")))?;
-    let service_key = state
-        .config
-        .supabase_service_key
-        .as_deref()
-        .ok_or_else(|| AppError::Internal(anyhow!("SUPABASE_SERVICE_KEY is not configured")))?;
+    if state.config.supabase_url.is_none() || state.config.supabase_service_key.is_none() {
+        return Err(AppError::Internal(anyhow!(
+            "Supabase Storage is not configured"
+        )));
+    }
 
     let mut file_data: Option<(String, String, axum::body::Bytes)> = None;
     while let Some(field) = multipart
@@ -456,42 +463,18 @@ pub async fn upload_banner(
         ));
     }
 
-    let ext = resolve_banner_extension(&content_type, &original_name).ok_or_else(|| {
-        AppError::BadRequest("Ảnh bìa chỉ hỗ trợ định dạng PNG, JPG, WEBP hoặc GIF.".to_string())
-    })?;
-    let canonical_mime = match ext {
-        "png" => "image/png",
-        "jpg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        _ => "application/octet-stream",
-    };
+    let (canonical_mime, ext, _) =
+        validate_strict_image_bytes(&bytes, &original_name, &content_type, "Ảnh bìa")?;
+
+    let old_banner_url: Option<String> =
+        sqlx::query_scalar::<_, Option<String>>("SELECT banner_url FROM users WHERE id = $1")
+            .bind(auth_user.user_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
 
     let object_path = format!("banners/{}/{}.{}", auth_user.user_id, Uuid::new_v4(), ext);
-    let bucket = &state.config.supabase_bucket;
-    let upload_url = format!("{supabase_url}/storage/v1/object/{bucket}/{object_path}");
-    let public_url = format!("{supabase_url}/storage/v1/object/public/{bucket}/{object_path}");
-
-    let response = state
-        .http_client
-        .post(&upload_url)
-        .header("apikey", service_key)
-        .header("Authorization", format!("Bearer {service_key}"))
-        .header("Content-Type", canonical_mime)
-        .header("x-upsert", "true")
-        .body(bytes)
-        .send()
-        .await
-        .map_err(|err| AppError::Internal(anyhow!("Failed to connect to storage: {err}")))?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        tracing::error!(status = %status, body = %body, "Supabase Storage banner upload failed");
-        return Err(AppError::Internal(anyhow!(
-            "Failed to upload banner to storage (status {status})"
-        )));
-    }
+    let public_url = upload_object_to_supabase(&state, &object_path, canonical_mime, bytes).await?;
 
     let update_sql = format!(
         r#"
@@ -508,6 +491,18 @@ pub async fn upload_banner(
         .fetch_one(&state.pool)
         .await?;
 
+    if let Some(prev_banner) = old_banner_url {
+        if prev_banner != public_url {
+            let banners_prefix = format!("banners/{}/", auth_user.user_id);
+            let uploads_prefix = format!("uploads/{}/", auth_user.user_id);
+            spawn_delete_supabase_object_if_owned(
+                &state,
+                &prev_banner,
+                &[&banners_prefix, &uploads_prefix],
+            );
+        }
+    }
+
     spawn_profile_updated_broadcast(state.pool.clone(), state.ws_hub.clone(), &updated);
     Ok(Json(updated.into()))
 }
@@ -522,17 +517,23 @@ pub async fn change_password(
             "Vui lòng nhập mật khẩu hiện tại.".to_string(),
         ));
     }
-    if payload.new_password.chars().count() < 8 {
+    let new_pw_len = payload.new_password.chars().count();
+    if !(8..=128).contains(&new_pw_len) {
         return Err(AppError::BadRequest(
-            "Mật khẩu mới phải có ít nhất 8 ký tự.".to_string(),
+            "Mật khẩu mới phải từ 8 đến 128 ký tự.".to_string(),
         ));
     }
 
     let user = load_user_by_id(&state.pool, auth_user.user_id).await?;
-    let valid = password::verify_password(payload.current_password, user.password_hash).await?;
+    let valid = password::verify_password(payload.current_password.clone(), user.password_hash).await?;
     if !valid {
         return Err(AppError::BadRequest(
             "Mật khẩu hiện tại không chính xác.".to_string(),
+        ));
+    }
+    if payload.new_password == payload.current_password {
+        return Err(AppError::BadRequest(
+            "Mật khẩu mới không được trùng mật khẩu hiện tại.".to_string(),
         ));
     }
 
@@ -549,6 +550,8 @@ pub async fn change_password(
     .bind(&new_hash)
     .execute(&state.pool)
     .await?;
+
+    state.invalidate_user_tokens(auth_user.user_id);
 
     Ok(Json(ActionMessageResponse {
         message: "Đã đổi mật khẩu thành công.".to_string(),
@@ -604,11 +607,13 @@ pub async fn change_username(
         .fetch_one(&state.pool)
         .await?;
 
-    let token = jwt::create_token(
+    let min_iat = state.min_valid_token_iat(updated.id);
+    let token = jwt::create_token_with_min_iat(
         updated.id,
         &updated.username,
         &state.config.jwt_secret,
         state.config.jwt_expiration_hours,
+        min_iat,
     )?;
 
     spawn_profile_updated_broadcast(state.pool.clone(), state.ws_hub.clone(), &updated);
@@ -683,7 +688,28 @@ pub async fn delete_account(
     }
 
     tx.commit().await?;
+    state.invalidate_user_tokens_permanently(auth_user.user_id);
+    state.ws_hub.disconnect_user(auth_user.user_id);
     let _ = state.ws_hub.remove_voice_state(auth_user.user_id);
+    end_dm_calls_for_user(&state, auth_user.user_id);
+
+    let uploads_prefix = format!("uploads/{}/", auth_user.user_id);
+    let avatars_prefix = format!("avatars/{}/", auth_user.user_id);
+    let banners_prefix = format!("banners/{}/", auth_user.user_id);
+    if let Some(ref prev_avatar) = user.avatar_url {
+        spawn_delete_supabase_object_if_owned(
+            &state,
+            prev_avatar,
+            &[&uploads_prefix, &avatars_prefix],
+        );
+    }
+    if let Some(ref prev_banner) = user.banner_url {
+        spawn_delete_supabase_object_if_owned(
+            &state,
+            prev_banner,
+            &[&banners_prefix, &uploads_prefix],
+        );
+    }
 
     Ok(Json(ActionMessageResponse {
         message: "Tài khoản của bạn đã được xóa vĩnh viễn.".to_string(),

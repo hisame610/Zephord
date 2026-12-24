@@ -231,9 +231,13 @@ pub fn init_tray(app: &tauri::App) -> tauri::Result<()> {
                         .state::<native_capture::publisher::NativeCaptureState>()
                         .0
                         .clone();
-                    tauri::async_runtime::block_on(native_capture::publisher::stop_session(
-                        &capture_state,
-                    ));
+                    let _ = tauri::async_runtime::block_on(async move {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            native_capture::publisher::stop_session(&capture_state),
+                        )
+                        .await
+                    });
                     app.exit(0);
                 }
                 _ => {}
@@ -285,8 +289,18 @@ pub fn update_tray_state(
     payload: TrayStateUpdate,
 ) -> Result<(), String> {
     if let Some(gm) = app.try_state::<gaming_mode::GamingModeState>() {
-        let mut inner = gm.0.blocking_write();
-        inner.is_in_voice = payload.is_in_voice;
+        let changed = {
+            let mut inner = gm
+                .0
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let prev = inner.is_in_voice;
+            inner.is_in_voice = payload.is_in_voice;
+            prev != payload.is_in_voice
+        };
+        if changed {
+            gaming_mode::sync_webview_memory_mode(&app);
+        }
     }
     let mut guard = state
         .0

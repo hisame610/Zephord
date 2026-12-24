@@ -39,6 +39,7 @@ impl FromRequestParts<AppState> for AuthUser {
             })?;
 
         let claims = jwt::verify_token(token, &state.config.jwt_secret)?;
+        state.ensure_token_not_revoked(claims.sub, claims.iat)?;
 
         Ok(Self {
             user_id: claims.sub,

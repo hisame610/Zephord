@@ -9,6 +9,7 @@ use crate::models::sound::ServerSound;
 use crate::ws::protocol::{ServerWsEvent, VoiceParticipantState};
 
 const WS_CHANNEL_CAPACITY: usize = 256;
+pub const MAX_WS_CONNECTIONS_PER_USER: usize = 5;
 const MAX_SOUND_CACHE: usize = 500;
 const MAX_SOUND_COOLDOWNS: usize = 2_000;
 const SOUND_COOLDOWN_EVICT_AGE: Duration = Duration::from_secs(60);
@@ -38,14 +39,29 @@ impl WsHub {
         }
     }
 
-    pub fn register(&self, user_id: Uuid) -> (Uuid, mpsc::Receiver<Message>) {
+    pub fn connection_count(&self, user_id: Uuid) -> usize {
+        self.connections
+            .get(&user_id)
+            .map_or(0, |conns| conns.len())
+    }
+
+    pub fn try_register(
+        &self,
+        user_id: Uuid,
+        max_connections_per_user: usize,
+    ) -> Option<(Uuid, mpsc::Receiver<Message>)> {
+        let mut entry = self.connections.entry(user_id).or_default();
+        if entry.len() >= max_connections_per_user {
+            return None;
+        }
         let conn_id = Uuid::new_v4();
         let (tx, rx) = mpsc::channel(WS_CHANNEL_CAPACITY);
-        self.connections
-            .entry(user_id)
-            .or_default()
-            .insert(conn_id, tx);
-        (conn_id, rx)
+        entry.insert(conn_id, tx);
+        Some((conn_id, rx))
+    }
+
+    pub fn disconnect_user(&self, user_id: Uuid) {
+        self.connections.remove(&user_id);
     }
 
     pub fn unregister(&self, user_id: Uuid, conn_id: Uuid) {
@@ -77,6 +93,56 @@ impl WsHub {
         self.voice_states
             .remove_if(&user_id, |_, state| state.server_id == server_id)
             .map(|(_, state)| state)
+    }
+
+    pub fn remove_channel_voice_states(
+        &self,
+        server_id: Uuid,
+        channel_id: Uuid,
+    ) -> Vec<VoiceParticipantState> {
+        let target_users: Vec<Uuid> = self
+            .voice_states
+            .iter()
+            .filter(|entry| {
+                let st = entry.value();
+                st.server_id == server_id && st.channel_id == channel_id
+            })
+            .map(|entry| *entry.key())
+            .collect();
+
+        let mut removed = Vec::with_capacity(target_users.len());
+        for uid in target_users {
+            if let Some((_, st)) = self.voice_states.remove_if(&uid, |_, state| {
+                state.server_id == server_id && state.channel_id == channel_id
+            }) {
+                removed.push(st);
+            }
+        }
+        removed
+    }
+
+    pub fn remove_server_state(&self, server_id: Uuid) -> Vec<VoiceParticipantState> {
+        let target_users: Vec<Uuid> = self
+            .voice_states
+            .iter()
+            .filter(|entry| entry.value().server_id == server_id)
+            .map(|entry| *entry.key())
+            .collect();
+
+        let mut removed = Vec::with_capacity(target_users.len());
+        for uid in target_users {
+            if let Some((_, st)) = self
+                .voice_states
+                .remove_if(&uid, |_, state| state.server_id == server_id)
+            {
+                removed.push(st);
+            }
+        }
+
+        self.sound_cache
+            .retain(|_, entry| entry.sound.server_id != server_id);
+
+        removed
     }
 
     pub fn apply_voice_moderation(
@@ -255,14 +321,16 @@ impl WsHub {
         self.sound_cache.remove(&sound_id);
     }
 
-    pub fn get_voice_states_for_servers(&self, server_ids: &[Uuid]) -> Vec<VoiceParticipantState> {
-        if server_ids.is_empty() {
+    pub fn get_voice_states_for_channels(
+        &self,
+        channel_ids: &HashSet<Uuid>,
+    ) -> Vec<VoiceParticipantState> {
+        if channel_ids.is_empty() {
             return Vec::new();
         }
-        let server_set: HashSet<Uuid> = server_ids.iter().copied().collect();
         self.voice_states
             .iter()
-            .filter(|entry| server_set.contains(&entry.value().server_id))
+            .filter(|entry| channel_ids.contains(&entry.value().channel_id))
             .map(|entry| entry.value().clone())
             .collect()
     }

@@ -5,23 +5,39 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::{
     auth::extractor::AuthUser,
     error::{AppError, AppResult},
     models::{
-        channel::ChannelReadStateResponse,
+        channel::{Channel, ChannelReadStateResponse},
         message::{MessageResponse, MessageRow},
     },
     permissions::{has_permission, load_channel_perm_context, perm},
     routes::permissions::{
-        fetch_message_response, hydrate_messages, spawn_server_broadcast, MESSAGE_SELECT_SQL,
+        fetch_message_response, get_channel_viewer_ids, hydrate_messages,
+        spawn_channel_viewers_broadcast, spawn_server_broadcast, MESSAGE_SELECT_SQL,
     },
     state::AppState,
     ws::protocol::ServerWsEvent,
 };
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateChannelRequest {
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub topic: Option<Option<String>>,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct MessagesQuery {
@@ -77,7 +93,6 @@ struct VoiceTokenAuthRow {
     is_member: bool,
     timeout_until: Option<DateTime<Utc>>,
     server_muted: bool,
-    #[allow(dead_code)]
     server_deafened: bool,
     everyone_perms: Option<i64>,
     member_roles_perms: i64,
@@ -215,10 +230,11 @@ pub async fn pin_message(
         reaction.me_reacted = false;
     }
 
-    spawn_server_broadcast(
+    spawn_channel_viewers_broadcast(
         state.pool.clone(),
         state.ws_hub.clone(),
         channel.server_id,
+        channel_id,
         ServerWsEvent::MessagePinUpdate {
             server_id: channel.server_id,
             channel_id,
@@ -280,10 +296,11 @@ pub async fn unpin_message(
         reaction.me_reacted = false;
     }
 
-    spawn_server_broadcast(
+    spawn_channel_viewers_broadcast(
         state.pool.clone(),
         state.ws_hub.clone(),
         channel.server_id,
+        channel_id,
         ServerWsEvent::MessagePinUpdate {
             server_id: channel.server_id,
             channel_id,
@@ -370,6 +387,211 @@ pub async fn update_channel_notification(
     .await?;
 
     Ok(Json(read_state))
+}
+
+pub async fn update_channel(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(channel_id): Path<Uuid>,
+    Json(payload): Json<UpdateChannelRequest>,
+) -> AppResult<Json<Channel>> {
+    let (existing, ctx, ch_perms) =
+        load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
+
+    if !has_permission(ch_perms, perm::VIEW_CHANNEL)
+        || (!has_permission(ctx.base_permissions, perm::MANAGE_CHANNELS)
+            && !has_permission(ch_perms, perm::MANAGE_CHANNELS))
+    {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền chỉnh sửa kênh này.".to_string(),
+        ));
+    }
+    if !ctx.is_owner() {
+        ctx.ensure_not_timed_out()?;
+    }
+
+    let old_name = existing.name.clone();
+    let old_topic = existing.topic.clone();
+
+    let next_name = match payload.name {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() || trimmed.chars().count() > 100 {
+                return Err(AppError::BadRequest(
+                    "Tên kênh phải từ 1 đến 100 ký tự.".to_string(),
+                ));
+            }
+            trimmed
+        }
+        None => existing.name,
+    };
+
+    let next_topic = match payload.topic {
+        None => existing.topic,
+        Some(None) => None,
+        Some(Some(raw)) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.chars().count() > 500 {
+                return Err(AppError::BadRequest(
+                    "Chủ đề kênh không được vượt quá 500 ký tự.".to_string(),
+                ));
+            }
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        }
+    };
+
+    let mut updated = sqlx::query_as::<_, Channel>(
+        r#"
+        UPDATE channels
+        SET name = $2,
+            topic = $3,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, server_id, name, kind, topic, position, created_at, updated_at
+        "#,
+    )
+    .bind(channel_id)
+    .bind(&next_name)
+    .bind(&next_topic)
+    .fetch_one(&state.pool)
+    .await?;
+
+    updated.is_private = existing.is_private;
+
+    let event = ServerWsEvent::ChannelUpdated {
+        server_id: updated.server_id,
+        channel: updated.clone(),
+    };
+    if updated.is_private {
+        spawn_channel_viewers_broadcast(
+            state.pool.clone(),
+            state.ws_hub.clone(),
+            updated.server_id,
+            updated.id,
+            event,
+        );
+    } else {
+        spawn_server_broadcast(
+            state.pool.clone(),
+            state.ws_hub.clone(),
+            updated.server_id,
+            event,
+        );
+    }
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id: updated.server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "channel.update",
+            target_type: "channel",
+            target_id: Some(updated.id.to_string()),
+            target_name: Some(updated.name.clone()),
+            reason: None,
+            metadata: serde_json::json!({
+                "old_name": old_name,
+                "new_name": updated.name,
+                "old_topic": old_topic,
+                "new_topic": updated.topic,
+                "kind": updated.kind,
+            }),
+        },
+    )
+    .await;
+
+    Ok(Json(updated))
+}
+
+pub async fn delete_channel(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(channel_id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let (existing, ctx, ch_perms) =
+        load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
+
+    if !has_permission(ch_perms, perm::VIEW_CHANNEL)
+        || (!has_permission(ctx.base_permissions, perm::MANAGE_CHANNELS)
+            && !has_permission(ch_perms, perm::MANAGE_CHANNELS))
+    {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền xóa kênh này.".to_string(),
+        ));
+    }
+    if !ctx.is_owner() {
+        ctx.ensure_not_timed_out()?;
+    }
+
+    let viewer_ids_before_delete =
+        get_channel_viewer_ids(&state.pool, existing.server_id, channel_id)
+            .await
+            .unwrap_or_default();
+
+    let mut tx = state.pool.begin().await?;
+    let deleted = sqlx::query("DELETE FROM channels WHERE id = $1")
+        .bind(channel_id)
+        .execute(&mut *tx)
+        .await?;
+
+    if deleted.rows_affected() == 0 {
+        return Err(AppError::NotFound("Không tìm thấy kênh cần xóa.".to_string()));
+    }
+    tx.commit().await?;
+
+    let removed_voices = state
+        .ws_hub
+        .remove_channel_voice_states(existing.server_id, channel_id);
+
+    if !removed_voices.is_empty() && !viewer_ids_before_delete.is_empty() {
+        for vs in removed_voices {
+            state.ws_hub.broadcast_to_users(
+                &viewer_ids_before_delete,
+                &ServerWsEvent::VoiceStateUpdate {
+                    server_id: existing.server_id,
+                    channel_id: None,
+                    user_id: vs.user_id,
+                    state: None,
+                },
+            );
+        }
+    }
+
+    spawn_server_broadcast(
+        state.pool.clone(),
+        state.ws_hub.clone(),
+        existing.server_id,
+        ServerWsEvent::ChannelDeleted {
+            server_id: existing.server_id,
+            channel_id,
+        },
+    );
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id: existing.server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "channel.delete",
+            target_type: "channel",
+            target_id: Some(channel_id.to_string()),
+            target_name: Some(existing.name),
+            reason: None,
+            metadata: serde_json::json!({
+                "kind": existing.kind,
+            }),
+        },
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "deleted": true,
+        "id": channel_id,
+    })))
 }
 
 async fn fetch_voice_token_auth(
@@ -509,20 +731,25 @@ pub async fn create_voice_token(
     let row = fetch_voice_token_auth(&state.pool, channel_id, auth_user.user_id).await?;
     let ch_perms = resolve_voice_channel_perms(&row, auth_user.user_id)?;
 
-    let can_speak = !row.server_muted && has_permission(ch_perms, perm::SPEAK_VOICE);
-    let can_stream = !row.server_muted && has_permission(ch_perms, perm::STREAM_VIDEO);
-    let (can_publish, can_publish_sources) = match (can_speak, can_stream) {
-        (true, true) => (true, None),
-        (true, false) => (true, Some(vec!["microphone".to_string()])),
-        (false, true) => (
-            true,
-            Some(vec![
-                "camera".to_string(),
-                "screen_share".to_string(),
-                "screen_share_audio".to_string(),
-            ]),
-        ),
-        (false, false) => (false, None),
+    let (can_publish, can_publish_sources, can_subscribe) = if row.server_deafened {
+        (false, None, false)
+    } else {
+        let can_speak = !row.server_muted && has_permission(ch_perms, perm::SPEAK_VOICE);
+        let can_stream = !row.server_muted && has_permission(ch_perms, perm::STREAM_VIDEO);
+        let (pub_flag, pub_sources) = match (can_speak, can_stream) {
+            (true, true) => (true, None),
+            (true, false) => (true, Some(vec!["microphone".to_string()])),
+            (false, true) => (
+                true,
+                Some(vec![
+                    "camera".to_string(),
+                    "screen_share".to_string(),
+                    "screen_share_audio".to_string(),
+                ]),
+            ),
+            (false, false) => (false, None),
+        };
+        (pub_flag, pub_sources, true)
     };
     let username = row
         .username
@@ -549,7 +776,7 @@ pub async fn create_voice_token(
             room: row.channel_id.to_string(),
             can_publish,
             can_publish_sources,
-            can_subscribe: true,
+            can_subscribe,
             can_publish_data: true,
         },
     };
@@ -582,7 +809,7 @@ pub async fn create_screen_token(
     let row = fetch_voice_token_auth(&state.pool, payload.channel_id, auth_user.user_id).await?;
     let ch_perms = resolve_voice_channel_perms(&row, auth_user.user_id)?;
 
-    if row.server_muted || !has_permission(ch_perms, perm::STREAM_VIDEO) {
+    if row.server_muted || row.server_deafened || !has_permission(ch_perms, perm::STREAM_VIDEO) {
         return Err(AppError::Forbidden(
             "Bạn không có quyền chia sẻ màn hình trong phòng thoại này.".to_string(),
         ));

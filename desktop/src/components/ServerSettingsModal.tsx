@@ -1,15 +1,22 @@
-import { DragEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Ban,
+  Camera,
   Check,
+  ClipboardList,
+  Copy,
   Eye,
   GripVertical,
+  Link2,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
+  Settings,
   Shield,
   Smile,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -19,6 +26,7 @@ import { formatVietnameseError } from "../lib/errorMessages";
 import {
   getHighestRolePosition,
   hasPermission,
+  isTimedOut,
   PERM,
   PERMISSION_GROUPS,
 } from "../lib/permissions";
@@ -27,12 +35,15 @@ import { useChatStore } from "../stores/chatStore";
 import type {
   Role,
   ServerBan,
+  ServerInviteDetail,
   ServerMember,
   ServerWithChannels,
 } from "../types/api";
 import { Avatar } from "./Avatar";
+import { AuditLogPanel } from "./AuditLogPanel";
 import { ServerEmojisPanel } from "./ServerEmojisPanel";
 import { ZephordColorPicker } from "./ui/ZephordColorPicker";
+import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 
 interface ServerSettingsModalProps {
   isOpen: boolean;
@@ -56,8 +67,40 @@ const PRESET_COLORS = [
   "#e74c3c",
 ];
 
-type SettingsTab = "roles" | "emojis" | "bans";
+export type SettingsTab =
+  | "overview"
+  | "roles"
+  | "emojis"
+  | "invites"
+  | "bans"
+  | "audit_logs";
 type RoleSubTab = "permissions" | "members";
+
+function getServerInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0]}${words[1][0]}`.toUpperCase();
+}
+
+function formatInviteExpiryLabel(expiresAt: string | null): string {
+  if (!expiresAt) return "Không giới hạn thời gian";
+  const ts = Date.parse(expiresAt);
+  if (!Number.isFinite(ts)) return "Không xác định";
+  const diffMs = ts - Date.now();
+  if (diffMs <= 0) return "Đã hết hạn";
+  const totalMins = Math.max(1, Math.ceil(diffMs / 60_000));
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) {
+    return hours > 0 ? `Còn ${days} ngày ${hours} giờ` : `Còn ${days} ngày`;
+  }
+  if (hours > 0) {
+    return mins > 0 ? `Còn ${hours} giờ ${mins} phút` : `Còn ${hours} giờ`;
+  }
+  return `Còn ${mins} phút`;
+}
 
 const EMPTY_ROLES: Role[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
@@ -106,19 +149,48 @@ export function ServerSettingsModal({
   const loadServerMembers = useChatStore((s) => s.loadServerMembers);
   const loadServers = useChatStore((s) => s.loadServers);
   const startRolePreview = useChatStore((s) => s.startRolePreview);
+  const updateServer = useChatStore((s) => s.updateServer);
+  const deleteServer = useChatStore((s) => s.deleteServer);
 
   const isOwner = currentUser?.id === server.owner_id;
+  const canManageServer =
+    isOwner || hasPermission(server.my_permissions, PERM.MANAGE_SERVER);
   const canManageRoles =
     isOwner || hasPermission(server.my_permissions, PERM.MANAGE_ROLES);
-  const canManageEmojis =
-    isOwner || hasPermission(server.my_permissions, PERM.MANAGE_SERVER);
+  const canManageEmojis = canManageServer;
   const canManageBans =
     isOwner || hasPermission(server.my_permissions, PERM.BAN_MEMBERS);
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>("roles");
+  const [activeTab, setActiveTab] = useState<SettingsTab>("overview");
   const [roleSubTab, setRoleSubTab] = useState<RoleSubTab>("permissions");
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
   const lastSyncedRoleIdRef = useRef<string | null>(null);
+
+  // Overview state
+  const [draftServerName, setDraftServerName] = useState(server.name);
+  const [draftIconUrl, setDraftIconUrl] = useState<string | null>(
+    server.icon_url,
+  );
+  const [uploadingIcon, setUploadingIcon] = useState(false);
+  const [savingOverview, setSavingOverview] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [overviewSaved, setOverviewSaved] = useState(false);
+  const serverIconInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Delete server confirmation dialog state
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [confirmDeleteName, setConfirmDeleteName] = useState("");
+  const [deletingServer, setDeletingServer] = useState(false);
+  const [deleteServerError, setDeleteServerError] = useState<string | null>(
+    null,
+  );
+
+  // Invites tab state
+  const [serverInvites, setServerInvites] = useState<ServerInviteDetail[]>([]);
+  const [loadingInvites, setLoadingInvites] = useState(false);
+  const [invitesError, setInvitesError] = useState<string | null>(null);
+  const [copiedInviteCode, setCopiedInviteCode] = useState<string | null>(null);
+  const [revokingCode, setRevokingCode] = useState<string | null>(null);
 
   const [editName, setEditName] = useState("");
   const [editColor, setEditColor] = useState<string | null>(DEFAULT_ROLE_COLOR);
@@ -135,6 +207,16 @@ export function ServerSettingsModal({
   const [bans, setBans] = useState<ServerBan[]>([]);
   const [loadingBans, setLoadingBans] = useState(false);
   const [bansError, setBansError] = useState<string | null>(null);
+  const [confirmDeleteRole, setConfirmDeleteRole] = useState<Role | null>(null);
+  const [confirmUnbanUser, setConfirmUnbanUser] = useState<ServerBan | null>(
+    null,
+  );
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<
+    | { type: "close" }
+    | { type: "tab"; tab: SettingsTab }
+    | { type: "role"; roleId: string; subTab?: "permissions" | "members" }
+    | null
+  >(null);
 
   const myMember = useMemo(
     () => members.find((m) => m.user_id === currentUser?.id),
@@ -144,36 +226,58 @@ export function ServerSettingsModal({
     () => getHighestRolePosition(myMember?.role_ids, roles),
     [myMember?.role_ids, roles],
   );
+  const selfTimedOut = isTimedOut(myMember?.timeout_until);
   const isAdmin =
     isOwner || hasPermission(server.my_permissions, PERM.ADMINISTRATOR);
+  const canCreateCustomRole =
+    canManageRoles && !selfTimedOut && (isOwner || actorHighestPos > 1);
 
   useEffect(() => {
     if (!isOpen || !token) {
       lastSyncedRoleIdRef.current = null;
       return;
     }
+    setDraftServerName(server.name);
+    setDraftIconUrl(server.icon_url);
+    setOverviewError(null);
+    setOverviewSaved(false);
+    setDeleteDialogOpen(false);
+    setConfirmDeleteName("");
+    setDeleteServerError(null);
+    setInvitesError(null);
     setRoleError(null);
     setBansError(null);
     setRoleSaved(false);
     setPermSearch("");
-    if (initialTab === "emojis" && canManageEmojis) {
+    if (initialTab === "overview" && canManageServer) {
+      setActiveTab("overview");
+    } else if (initialTab === "roles" && canManageRoles) {
+      setActiveTab("roles");
+    } else if (initialTab === "emojis" && canManageEmojis) {
       setActiveTab("emojis");
+    } else if (initialTab === "invites" && canManageServer) {
+      setActiveTab("invites");
     } else if (initialTab === "bans" && canManageBans) {
       setActiveTab("bans");
+    } else if (initialTab === "audit_logs" && (canManageServer || isAdmin)) {
+      setActiveTab("audit_logs");
+    } else if (canManageServer) {
+      setActiveTab("overview");
     } else if (canManageRoles) {
       setActiveTab("roles");
-      void loadServerRoles(token, server.id);
-      void loadServerMembers(token, server.id);
     } else if (canManageBans) {
       setActiveTab("bans");
-    } else {
-      setActiveTab("emojis");
+    }
+    if (canManageRoles) {
+      void loadServerRoles(token, server.id);
+      void loadServerMembers(token, server.id);
     }
   }, [
     isOpen,
     token,
     server.id,
     initialTab,
+    canManageServer,
     canManageRoles,
     canManageEmojis,
     canManageBans,
@@ -181,16 +285,62 @@ export function ServerSettingsModal({
     loadServerMembers,
   ]);
 
+  const requestCloseRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        if (confirmDeleteRole || confirmUnbanUser || pendingDiscardAction) {
+          return;
+        }
+        if (deleteDialogOpen) {
+          if (!deletingServer) {
+            setDeleteDialogOpen(false);
+            setConfirmDeleteName("");
+            setDeleteServerError(null);
+          }
+          return;
+        }
+        requestCloseRef.current();
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [isOpen, onClose]);
+  }, [
+    isOpen,
+    deleteDialogOpen,
+    deletingServer,
+    confirmDeleteRole,
+    confirmUnbanUser,
+    pendingDiscardAction,
+  ]);
+
+  const fetchServerInvites = useMemo(
+    () => async () => {
+      if (!token || !canManageServer) return;
+      setLoadingInvites(true);
+      setInvitesError(null);
+      try {
+        const list = await api.listServerInvites(token, server.id);
+        setServerInvites(list);
+      } catch (err) {
+        setInvitesError(
+          formatVietnameseError(err, "Không thể tải danh sách lời mời."),
+        );
+      } finally {
+        setLoadingInvites(false);
+      }
+    },
+    [token, server.id, canManageServer],
+  );
+
+  useEffect(() => {
+    if (!isOpen || !token || activeTab !== "invites" || !canManageServer) {
+      return;
+    }
+    void fetchServerInvites();
+  }, [isOpen, token, activeTab, canManageServer, fetchServerInvites]);
 
   useEffect(() => {
     if (!isOpen || !token || activeTab !== "bans" || !canManageBans) return;
@@ -274,22 +424,160 @@ export function ServerSettingsModal({
     })).filter((group) => group.items.length > 0);
   }, [permSearch]);
 
-  if (!isOpen || (!canManageRoles && !canManageBans)) return null;
+  const hasOverviewChanges = useMemo(
+    () =>
+      draftServerName.trim() !== server.name ||
+      (draftIconUrl ?? null) !== (server.icon_url ?? null),
+    [draftServerName, draftIconUrl, server.name, server.icon_url],
+  );
+
+  if (
+    !isOpen ||
+    (!canManageServer && !canManageRoles && !canManageEmojis && !canManageBans)
+  ) {
+    return null;
+  }
+
+  const handleServerIconSelected = async (
+    e: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !token) return;
+
+    const allowedTypes = [
+      "image/png",
+      "image/jpeg",
+      "image/jpg",
+      "image/webp",
+      "image/gif",
+    ];
+    if (!allowedTypes.includes(file.type.toLowerCase())) {
+      setOverviewError(
+        "Ảnh đại diện máy chủ chỉ hỗ trợ định dạng PNG, JPG, WEBP hoặc GIF.",
+      );
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setOverviewError("Ảnh đại diện máy chủ không được vượt quá 2MB.");
+      return;
+    }
+
+    setUploadingIcon(true);
+    setOverviewError(null);
+    setOverviewSaved(false);
+    try {
+      const res = await api.uploadServerIcon(token, server.id, file);
+      setDraftIconUrl(res.icon_url);
+    } catch (err) {
+      setOverviewError(
+        formatVietnameseError(err, "Tải ảnh đại diện máy chủ thất bại."),
+      );
+    } finally {
+      setUploadingIcon(false);
+    }
+  };
+
+  const handleSaveOverview = async () => {
+    if (!token) return;
+    const trimmedName = draftServerName.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 64) {
+      setOverviewError("Tên máy chủ phải từ 2 đến 64 ký tự.");
+      return;
+    }
+
+    setSavingOverview(true);
+    setOverviewError(null);
+    setOverviewSaved(false);
+    try {
+      const updated = await updateServer(token, server.id, {
+        name: trimmedName,
+        ...(draftIconUrl
+          ? { icon_url: draftIconUrl }
+          : { clear_icon: true }),
+      });
+      setDraftServerName(updated.name);
+      setDraftIconUrl(updated.icon_url);
+      setOverviewSaved(true);
+    } catch (err) {
+      setOverviewError(
+        formatVietnameseError(err, "Không thể cập nhật thông tin máy chủ."),
+      );
+    } finally {
+      setSavingOverview(false);
+    }
+  };
+
+  const handleConfirmDeleteServer = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token || !isOwner) return;
+    if (confirmDeleteName !== server.name) {
+      setDeleteServerError(
+        "Tên máy chủ xác nhận không khớp với tên máy chủ hiện tại.",
+      );
+      return;
+    }
+
+    setDeletingServer(true);
+    setDeleteServerError(null);
+    try {
+      await deleteServer(token, server.id, confirmDeleteName);
+      setDeleteDialogOpen(false);
+      onClose();
+    } catch (err) {
+      setDeleteServerError(
+        formatVietnameseError(err, "Không thể xóa máy chủ."),
+      );
+    } finally {
+      setDeletingServer(false);
+    }
+  };
+
+  const handleCopyInviteCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedInviteCode(code);
+      window.setTimeout(() => {
+        setCopiedInviteCode((prev) => (prev === code ? null : prev));
+      }, 2000);
+    } catch {
+      // Ignore clipboard restriction
+    }
+  };
+
+  const handleRevokeInvite = async (code: string) => {
+    if (!token) return;
+    const prevList = serverInvites;
+    setRevokingCode(code);
+    setInvitesError(null);
+    setServerInvites((curr) => curr.filter((item) => item.code !== code));
+    try {
+      await api.revokeServerInvite(token, server.id, code);
+    } catch (err) {
+      setServerInvites(prevList);
+      setInvitesError(
+        formatVietnameseError(err, "Không thể thu hồi mã mời."),
+      );
+    } finally {
+      setRevokingCode(null);
+    }
+  };
 
   const canEditRole = (role: Role) => {
-    if (!canManageRoles) return false;
+    if (!canManageRoles || selfTimedOut) return false;
     if (isOwner) return true;
-    return role.position < actorHighestPos;
+    if (role.is_default) return true;
+    return actorHighestPos > role.position;
   };
 
   const handleCreateRole = () => {
-    if (!token) return;
+    if (!token || !canCreateCustomRole) return;
     const prevRoles = roles;
     const customList = roles.filter((r) => !r.is_default);
     const maxPos = customList.reduce((acc, r) => Math.max(acc, r.position), 0);
     const nextPos = isOwner
       ? maxPos + 1
-      : Math.max(1, Math.min(maxPos + 1, actorHighestPos - 1));
+      : Math.min(maxPos + 1, actorHighestPos - 1);
     const tempRoleId = `temp-role-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     const optimisticRole: Role = {
@@ -342,7 +630,7 @@ export function ServerSettingsModal({
   };
 
   const handleSaveRole = () => {
-    if (!token || !selectedRole) return;
+    if (!token || !selectedRole || !canEditRole(selectedRole)) return;
     if (selectedRole.id.startsWith("temp-role-")) return;
 
     const targetRole = selectedRole;
@@ -623,11 +911,54 @@ export function ServerSettingsModal({
 
   const customRoles = roles.filter((r) => !r.is_default);
   const everyoneRole = roles.find((r) => r.is_default) ?? null;
+  const hasAnyUnsavedChanges = hasOverviewChanges || hasUnsavedChanges;
+
+  const discardUnsavedEdits = () => {
+    setDraftServerName(server.name);
+    setDraftIconUrl(server.icon_url);
+    if (selectedRole) {
+      setEditName(selectedRole.name);
+      setEditColor(selectedRole.color ?? "");
+      setEditHoist(selectedRole.hoist);
+      setEditPermissions(selectedRole.permissions);
+    }
+  };
+
+  const requestClose = () => {
+    if (hasAnyUnsavedChanges) {
+      setPendingDiscardAction({ type: "close" });
+      return;
+    }
+    onClose();
+  };
+  requestCloseRef.current = requestClose;
+
+  const requestTabSwitch = (tab: SettingsTab) => {
+    if (tab === activeTab) return;
+    if (hasAnyUnsavedChanges) {
+      setPendingDiscardAction({ type: "tab", tab });
+      return;
+    }
+    setActiveTab(tab);
+  };
+
+  const requestRoleSelect = (
+    roleId: string,
+    subTab?: "permissions" | "members",
+  ) => {
+    if (roleId === selectedRoleId && (!subTab || subTab === roleSubTab)) return;
+    if (roleId !== selectedRoleId && hasUnsavedChanges) {
+      setPendingDiscardAction({ type: "role", roleId, subTab });
+      return;
+    }
+    setSelectedRoleId(roleId);
+    if (subTab) setRoleSubTab(subTab);
+  };
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f0b16]/95 p-3 sm:p-5"
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
         className="flex h-[92vh] w-[94vw] max-w-6xl overflow-hidden rounded-2xl border border-[#1e1f22] bg-[#313338] shadow-2xl"
@@ -645,10 +976,24 @@ export function ServerSettingsModal({
           </div>
 
           <div className="space-y-1.5">
+            {canManageServer && (
+              <button
+                type="button"
+                onClick={() => requestTabSwitch("overview")}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
+                  activeTab === "overview"
+                    ? "btn-accent-gradient text-white"
+                    : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
+                }`}
+              >
+                <Settings className="h-4 w-4" />
+                Tổng quan
+              </button>
+            )}
             {canManageRoles && (
               <button
                 type="button"
-                onClick={() => setActiveTab("roles")}
+                onClick={() => requestTabSwitch("roles")}
                 className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
                   activeTab === "roles"
                     ? "btn-accent-gradient text-white"
@@ -659,22 +1004,38 @@ export function ServerSettingsModal({
                 Vai trò
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setActiveTab("emojis")}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
-                activeTab === "emojis"
-                  ? "btn-accent-gradient text-white"
-                  : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
-              }`}
-            >
-              <Smile className="h-4 w-4" />
-              Biểu cảm (Emoji)
-            </button>
+            {canManageEmojis && (
+              <button
+                type="button"
+                onClick={() => requestTabSwitch("emojis")}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
+                  activeTab === "emojis"
+                    ? "btn-accent-gradient text-white"
+                    : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
+                }`}
+              >
+                <Smile className="h-4 w-4" />
+                Biểu cảm (Emoji)
+              </button>
+            )}
+            {canManageServer && (
+              <button
+                type="button"
+                onClick={() => requestTabSwitch("invites")}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
+                  activeTab === "invites"
+                    ? "btn-accent-gradient text-white"
+                    : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
+                }`}
+              >
+                <Link2 className="h-4 w-4" />
+                Lời mời
+              </button>
+            )}
             {canManageBans && (
               <button
                 type="button"
-                onClick={() => setActiveTab("bans")}
+                onClick={() => requestTabSwitch("bans")}
                 className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
                   activeTab === "bans"
                     ? "btn-accent-gradient text-white"
@@ -685,6 +1046,20 @@ export function ServerSettingsModal({
                 Danh sách cấm
               </button>
             )}
+            {(canManageServer || isAdmin) && (
+              <button
+                type="button"
+                onClick={() => requestTabSwitch("audit_logs")}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
+                  activeTab === "audit_logs"
+                    ? "btn-accent-gradient text-white"
+                    : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
+                }`}
+              >
+                <ClipboardList className="h-4 w-4" />
+                Nhật ký kiểm tra
+              </button>
+            )}
           </div>
         </div>
 
@@ -692,15 +1067,21 @@ export function ServerSettingsModal({
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center justify-between border-b border-[#1e1f22] px-6 py-4">
             <h2 className="text-lg font-bold text-white">
-              {activeTab === "roles"
-                ? "Quản lý Vai trò"
-                : activeTab === "emojis"
-                  ? "Biểu cảm (Emoji)"
-                  : "Danh sách bị cấm"}
+              {activeTab === "overview"
+                ? "Tổng quan Máy chủ"
+                : activeTab === "roles"
+                  ? "Quản lý Vai trò"
+                  : activeTab === "emojis"
+                    ? "Biểu cảm (Emoji)"
+                    : activeTab === "invites"
+                      ? "Quản lý Lời mời"
+                      : activeTab === "audit_logs"
+                        ? "Nhật ký kiểm tra"
+                        : "Danh sách bị cấm"}
             </h2>
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               className="flex items-center gap-1.5 rounded-lg border border-[#3f4147] bg-[#2b2d31] px-3 py-1.5 text-xs font-semibold text-[#ede9fe] transition hover:bg-[#404249] hover:text-white"
             >
               <span>Đóng</span>
@@ -711,14 +1092,209 @@ export function ServerSettingsModal({
             </button>
           </div>
 
-          {activeTab === "roles" ? (
+          {activeTab === "overview" ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex-1 space-y-6 overflow-y-auto p-6">
+                {overviewError && (
+                  <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
+                    {overviewError}
+                  </div>
+                )}
+
+                <div className="grid gap-6 rounded-2xl border border-[#3f4147] bg-[#2b2d31] p-5 md:grid-cols-[auto_minmax(0,1fr)]">
+                  {/* Server Icon Controls */}
+                  <div className="flex flex-col items-center gap-3 sm:flex-row md:flex-col">
+                    <div className="relative flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-3xl border border-purple-500/30 bg-[#1e1f22] text-2xl font-bold text-white shadow-lg">
+                      {draftIconUrl ? (
+                        <img
+                          src={draftIconUrl}
+                          alt={draftServerName || server.name}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <span>
+                          {getServerInitials(draftServerName || server.name)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <input
+                        ref={serverIconInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        onChange={(e) => void handleServerIconSelected(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingIcon || savingOverview}
+                        onClick={() => serverIconInputRef.current?.click()}
+                        className="btn-accent-gradient inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition disabled:opacity-60"
+                      >
+                        {uploadingIcon ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Camera className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {uploadingIcon
+                            ? "Đang tải..."
+                            : draftIconUrl
+                              ? "Đổi ảnh"
+                              : "Tải ảnh lên"}
+                        </span>
+                      </button>
+
+                      {draftIconUrl && (
+                        <button
+                          type="button"
+                          disabled={uploadingIcon || savingOverview}
+                          onClick={() => {
+                            setDraftIconUrl(null);
+                            setOverviewSaved(false);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#232428] px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Xóa ảnh</span>
+                        </button>
+                      )}
+                    </div>
+                    <p className="max-w-[200px] text-center text-[11px] leading-relaxed text-[#949ba4]">
+                      Khuyên dùng ảnh vuông tối thiểu 256×256px (PNG, JPG, WEBP, GIF · tối đa 2MB).
+                    </p>
+                  </div>
+
+                  {/* Server Name Field */}
+                  <div className="space-y-4">
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <label className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
+                          Tên máy chủ
+                        </label>
+                        <span className="font-mono text-[11px] text-[#949ba4]">
+                          {draftServerName.trim().length}/64
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={64}
+                        value={draftServerName}
+                        onChange={(e) => {
+                          setDraftServerName(e.target.value);
+                          setOverviewSaved(false);
+                          if (overviewError) setOverviewError(null);
+                        }}
+                        placeholder="Nhập tên máy chủ (2 - 64 ký tự)"
+                        className="w-full rounded-xl border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[#5865f2]"
+                      />
+                      <p className="mt-1.5 text-xs text-[#949ba4]">
+                        Tên và ảnh đại diện máy chủ sẽ đồng bộ tức thì cho toàn bộ thành viên đang trực tuyến.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Danger Zone: Delete Server (Owner only) */}
+                {isOwner && (
+                  <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 text-sm font-bold text-rose-300">
+                          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+                          <span>Xóa máy chủ</span>
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-rose-200/85">
+                          Hành động này sẽ xóa vĩnh viễn máy chủ{" "}
+                          <strong className="text-white">{server.name}</strong>,
+                          bao gồm toàn bộ kênh chat, phòng thoại, tin nhắn, vai trò và biểu cảm. Không thể khôi phục sau khi xóa.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteName("");
+                          setDeleteServerError(null);
+                          setDeleteDialogOpen(true);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white shadow transition hover:bg-rose-500"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        <span>Xóa máy chủ</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Overview Save Footer */}
+              <div className="flex items-center justify-between gap-3 border-t border-[#1e1f22] bg-[#2b2d31] px-6 py-3.5">
+                <div>
+                  {hasOverviewChanges ? (
+                    <span className="text-xs font-medium text-amber-300">
+                      Bạn có thay đổi chưa lưu
+                    </span>
+                  ) : overviewSaved ? (
+                    <span className="flex items-center gap-1 text-xs font-medium text-[#23a55a]">
+                      <Check className="h-3.5 w-3.5" />
+                      Đã lưu cài đặt máy chủ
+                    </span>
+                  ) : (
+                    <span className="text-xs text-[#949ba4]">
+                      Mọi thông tin đang được đồng bộ mới nhất
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  {hasOverviewChanges && (
+                    <button
+                      type="button"
+                      disabled={savingOverview || uploadingIcon}
+                      onClick={() => {
+                        setDraftServerName(server.name);
+                        setDraftIconUrl(server.icon_url);
+                        setOverviewError(null);
+                        setOverviewSaved(false);
+                      }}
+                      className="rounded-lg border border-[#3f4147] bg-[#232428] px-3.5 py-2 text-xs font-semibold text-[#ede9fe] transition hover:text-white disabled:opacity-50"
+                    >
+                      Đặt lại
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={
+                      !hasOverviewChanges || savingOverview || uploadingIcon
+                    }
+                    onClick={() => void handleSaveOverview()}
+                    className="btn-accent-gradient inline-flex items-center gap-1.5 rounded-lg px-5 py-2 text-xs font-semibold text-white transition disabled:opacity-50"
+                  >
+                    {savingOverview && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    <span>Lưu thay đổi</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : activeTab === "roles" ? (
             <div className="flex min-h-0 flex-1">
               {/* Role List Column (Drag & Drop) */}
               <div className="flex w-64 shrink-0 flex-col border-r border-[#1e1f22] bg-[#232428] p-3">
                 <button
                   type="button"
+                  disabled={!canCreateCustomRole}
+                  title={
+                    canCreateCustomRole
+                      ? undefined
+                      : selfTimedOut
+                        ? "Bạn đang bị tạm khóa (Timeout) nên không thể tạo vai trò."
+                        : "Bạn cần giữ vai trò có thứ bậc lớn hơn 1 để tạo vai trò thấp hơn mình."
+                  }
                   onClick={handleCreateRole}
-                  className="btn-accent-gradient mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition"
+                  className="btn-accent-gradient mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Tạo vai trò mới
@@ -776,7 +1352,7 @@ export function ServerSettingsModal({
 
                         <button
                           type="button"
-                          onClick={() => setSelectedRoleId(role.id)}
+                          onClick={() => requestRoleSelect(role.id)}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
                           <span
@@ -796,10 +1372,9 @@ export function ServerSettingsModal({
                   {everyoneRole && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelectedRoleId(everyoneRole.id);
-                        setRoleSubTab("permissions");
-                      }}
+                      onClick={() =>
+                        requestRoleSelect(everyoneRole.id, "permissions")
+                      }
                       className={`mt-2 flex w-full items-center gap-2 rounded-lg border-t border-[#3f4147] px-2.5 pt-2.5 pb-2 text-left text-sm transition ${
                         selectedRoleId === everyoneRole.id
                           ? "bg-[#404249] text-white"
@@ -867,7 +1442,7 @@ export function ServerSettingsModal({
                           canEditRole(selectedRole) && (
                             <button
                               type="button"
-                              onClick={() => handleDeleteRole(selectedRole)}
+                              onClick={() => setConfirmDeleteRole(selectedRole)}
                               className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-400 transition hover:bg-rose-500/15"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -988,7 +1563,9 @@ export function ServerSettingsModal({
 
                         {!canEditRole(selectedRole) && (
                           <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-                            Vai trò này có thứ bậc bằng hoặc cao hơn vai trò cao nhất của bạn, chỉ có thể xem.
+                            {selfTimedOut
+                              ? "Bạn đang bị tạm khóa (Timeout) nên hiện không thể chỉnh sửa vai trò."
+                              : "Vai trò này có thứ bậc bằng hoặc cao hơn vai trò cao nhất của bạn, chỉ có thể xem."}
                           </div>
                         )}
 
@@ -1133,10 +1710,16 @@ export function ServerSettingsModal({
                             roles,
                           );
                           const canAssignTarget =
-                            isOwner ||
-                            (!targetIsOwner &&
-                              actorHighestPos > targetHighest &&
-                              canEditRole(selectedRole));
+                            !selfTimedOut &&
+                            (isOwner ||
+                              (!targetIsOwner &&
+                                (member.user_id === currentUser?.id ||
+                                  actorHighestPos > targetHighest) &&
+                                canEditRole(selectedRole) &&
+                                (isAdmin ||
+                                  (selectedRole.permissions &
+                                    ~server.my_permissions) ===
+                                    0)));
 
                           return (
                             <div
@@ -1238,6 +1821,135 @@ export function ServerSettingsModal({
             </div>
           ) : activeTab === "emojis" ? (
             <ServerEmojisPanel serverId={server.id} canManage={canManageEmojis} />
+          ) : activeTab === "invites" ? (
+            <div className="flex-1 overflow-y-auto p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-[#949ba4]">
+                  Danh sách toàn bộ mã mời đang hoạt động của máy chủ. Thu hồi mã mời sẽ vô hiệu hóa mã đó ngay lập tức.
+                </p>
+                <button
+                  type="button"
+                  disabled={loadingInvites}
+                  onClick={() => void fetchServerInvites()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#3f4147] bg-[#2b2d31] px-3 py-1.5 text-xs font-semibold text-[#ede9fe] transition hover:bg-[#35373c] hover:text-white disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${loadingInvites ? "animate-spin" : ""}`}
+                  />
+                  <span>Làm mới</span>
+                </button>
+              </div>
+
+              {invitesError && (
+                <div className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
+                  {invitesError}
+                </div>
+              )}
+
+              {loadingInvites ? (
+                <div className="flex items-center justify-center py-12 text-sm text-[#949ba4]">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Đang tải danh sách lời mời...
+                </div>
+              ) : serverInvites.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[#3f4147] py-12 text-center text-sm text-[#949ba4]">
+                  Hiện chưa có mã mời nào đang hoạt động trong máy chủ này.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {serverInvites.map((inv) => {
+                    const creatorName =
+                      inv.creator_display_name || inv.creator_username;
+                    const isCopied = copiedInviteCode === inv.code;
+                    const isRevoking = revokingCode === inv.code;
+                    return (
+                      <div
+                        key={inv.code}
+                        className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#3f4147] bg-[#2b2d31] px-4 py-3"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <Avatar
+                            name={creatorName}
+                            avatarUrl={inv.creator_avatar_url}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-[#1e1f22] px-2 py-0.5 font-mono text-sm font-bold text-[#e879f9]">
+                                {inv.code}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyInviteCode(inv.code)}
+                                className="inline-flex items-center gap-1 rounded bg-[#35373c] px-2 py-0.5 text-[11px] font-medium text-[#dbdee1] transition hover:bg-[#404249] hover:text-white"
+                              >
+                                {isCopied ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-[#4ade80]" />
+                                    <span>Đã chép</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" />
+                                    <span>Sao chép</span>
+                                  </>
+                                )}
+                              </button>
+                              {inv.is_permanent && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-[#b545f0]/40 bg-[#b545f0]/15 px-2 py-0.5 text-[10px] font-semibold text-[#f0abfc]">
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  Vĩnh viễn
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 truncate text-xs text-[#b5bac1]">
+                              Người tạo:{" "}
+                              <span className="font-semibold text-white">
+                                {creatorName}
+                              </span>{" "}
+                              <span className="text-[#949ba4]">
+                                (@{inv.creator_username})
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-4">
+                          <div className="text-right text-xs">
+                            <div className="font-semibold text-white">
+                              {inv.uses} /{" "}
+                              {inv.max_uses !== null
+                                ? inv.max_uses
+                                : "Không giới hạn"}{" "}
+                              lượt
+                            </div>
+                            <div className="text-[11px] text-[#949ba4]">
+                              {formatInviteExpiryLabel(inv.expires_at)}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isRevoking}
+                            onClick={() => void handleRevokeInvite(inv.code)}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-600 hover:text-white disabled:opacity-50"
+                          >
+                            {isRevoking ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                            <span>Thu hồi</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : activeTab === "audit_logs" ? (
+            <AuditLogPanel serverId={server.id} />
           ) : (
             <div className="flex-1 overflow-y-auto p-6">
               {bansError && (
@@ -1283,7 +1995,7 @@ export function ServerSettingsModal({
 
                       <button
                         type="button"
-                        onClick={() => handleUnban(ban.user_id)}
+                        onClick={() => setConfirmUnbanUser(ban)}
                         className="shrink-0 rounded-lg bg-[#404249] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#5865f2]"
                       >
                         Gỡ cấm
@@ -1296,6 +2008,166 @@ export function ServerSettingsModal({
           )}
         </div>
       </div>
+
+      {/* Owner Delete Server Confirmation Modal */}
+      {deleteDialogOpen && isOwner && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!deletingServer) {
+              setDeleteDialogOpen(false);
+              setConfirmDeleteName("");
+              setDeleteServerError(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-rose-500/40 bg-[#160f26] shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-rose-500/20 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400">
+                  <AlertTriangle className="h-4 w-4" />
+                </span>
+                <h3 className="text-base font-bold text-white">
+                  Xóa máy chủ &ldquo;{server.name}&rdquo;
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={deletingServer}
+                onClick={() => {
+                  setDeleteDialogOpen(false);
+                  setConfirmDeleteName("");
+                  setDeleteServerError(null);
+                }}
+                className="rounded-lg p-1 text-[#9a8ec2] transition hover:bg-[#251c38] hover:text-white disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleConfirmDeleteServer(e)}
+              className="space-y-4 px-5 py-4"
+            >
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-200">
+                Bạn có chắc chắn muốn xóa vĩnh viễn{" "}
+                <strong className="text-white">{server.name}</strong>? Hành động
+                này không thể hoàn tác.
+              </div>
+
+              {deleteServerError && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {deleteServerError}
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-[#c4b5fd]">
+                  Nhập chính xác tên máy chủ để xác nhận
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={confirmDeleteName}
+                  onChange={(e) => {
+                    setConfirmDeleteName(e.target.value);
+                    if (deleteServerError) setDeleteServerError(null);
+                  }}
+                  placeholder={server.name}
+                  className="w-full rounded-xl border border-purple-500/25 bg-[#120d1d] px-3.5 py-2.5 text-sm text-white placeholder-[#6f5f99] outline-none focus:border-rose-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={deletingServer}
+                  onClick={() => {
+                    setDeleteDialogOpen(false);
+                    setConfirmDeleteName("");
+                    setDeleteServerError(null);
+                  }}
+                  className="rounded-xl border border-purple-500/20 bg-[#1c152b] px-4 py-2 text-xs font-semibold text-[#ede9fe] transition hover:bg-[#251c38] disabled:opacity-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    deletingServer || confirmDeleteName !== server.name
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {deletingServer && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  <span>Xóa máy chủ</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <ZephordConfirmModal
+        open={confirmDeleteRole !== null}
+        variant="danger"
+        title="Xóa vai trò?"
+        description={`Bạn có chắc chắn muốn xóa vai trò "${confirmDeleteRole?.name ?? ""}" không? Mọi thành viên đang giữ vai trò này sẽ mất quyền tương ứng.`}
+        confirmLabel="Xóa vai trò"
+        onCancel={() => setConfirmDeleteRole(null)}
+        onConfirm={() => {
+          if (confirmDeleteRole) {
+            handleDeleteRole(confirmDeleteRole);
+            setConfirmDeleteRole(null);
+          }
+        }}
+      />
+
+      <ZephordConfirmModal
+        open={confirmUnbanUser !== null}
+        variant="danger"
+        title="Gỡ cấm thành viên?"
+        description={`Bạn có chắc chắn muốn gỡ cấm cho ${confirmUnbanUser?.display_name || confirmUnbanUser?.username || "người dùng này"} không? Họ sẽ có thể tham gia lại máy chủ nếu có lời mời.`}
+        confirmLabel="Gỡ cấm"
+        onCancel={() => setConfirmUnbanUser(null)}
+        onConfirm={() => {
+          if (confirmUnbanUser) {
+            handleUnban(confirmUnbanUser.user_id);
+            setConfirmUnbanUser(null);
+          }
+        }}
+      />
+
+      <ZephordConfirmModal
+        open={pendingDiscardAction !== null}
+        variant="danger"
+        title="Thay đổi chưa lưu"
+        description="Bạn có thay đổi chưa lưu, bỏ qua và thoát?"
+        confirmLabel="Bỏ qua và tiếp tục"
+        cancelLabel="Ở lại chỉnh sửa"
+        onCancel={() => setPendingDiscardAction(null)}
+        onConfirm={() => {
+          const action = pendingDiscardAction;
+          setPendingDiscardAction(null);
+          discardUnsavedEdits();
+          if (!action) return;
+          if (action.type === "close") {
+            onClose();
+          } else if (action.type === "tab") {
+            setActiveTab(action.tab);
+          } else if (action.type === "role") {
+            setSelectedRoleId(action.roleId);
+            if (action.subTab) setRoleSubTab(action.subTab);
+          }
+        }}
+      />
     </div>
   );
 }

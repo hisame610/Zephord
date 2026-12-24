@@ -45,12 +45,6 @@ const DEFAULT_GAMING_CONFIG: GamingModePersistedConfig = {
 // Track temporary preview blob URLs that can be safely revoked when no longer mounted
 const unusedTempBlobUrls = new Set<string>();
 
-export function queueRevocableTempBlobUrl(blobUrl: string): void {
-  if (blobUrl && blobUrl.startsWith("blob:")) {
-    unusedTempBlobUrls.add(blobUrl);
-  }
-}
-
 export function revokeQueuedTempBlobUrls(): number {
   let count = 0;
   for (const url of unusedTempBlobUrls) {
@@ -152,34 +146,84 @@ function savePersistedGamingConfig(cfg: GamingModePersistedConfig): void {
   }
 }
 
-function readSavedPreGamingStatus(): UserStatus | null {
-  if (typeof window === "undefined") return null;
+interface SavedPreGamingStatusPayload {
+  userId: string;
+  status: UserStatus;
+}
+
+function isValidUserStatus(val: unknown): val is UserStatus {
+  return (
+    val === "online" ||
+    val === "idle" ||
+    val === "dnd" ||
+    val === "offline"
+  );
+}
+
+function readSavedPreGamingStatus(expectedUserId: string): UserStatus | null {
+  if (typeof window === "undefined" || !expectedUserId) return null;
   try {
     const raw = localStorage.getItem(PRE_GAMING_STATUS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedPreGamingStatusPayload>;
     if (
-      raw === "online" ||
-      raw === "idle" ||
-      raw === "dnd" ||
-      raw === "offline"
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof parsed.userId !== "string"
     ) {
-      return raw;
+      localStorage.removeItem(PRE_GAMING_STATUS_KEY);
+      return null;
     }
-    return null;
+    if (parsed.userId !== expectedUserId) {
+      return null;
+    }
+    return isValidUserStatus(parsed.status) ? parsed.status : null;
   } catch {
+    try {
+      localStorage.removeItem(PRE_GAMING_STATUS_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     return null;
   }
 }
 
-function writeSavedPreGamingStatus(status: UserStatus | null): void {
+function writeSavedPreGamingStatus(
+  payload: SavedPreGamingStatusPayload | null,
+): void {
   if (typeof window === "undefined") return;
   try {
-    if (status) {
-      localStorage.setItem(PRE_GAMING_STATUS_KEY, status);
+    if (payload) {
+      localStorage.setItem(PRE_GAMING_STATUS_KEY, JSON.stringify(payload));
     } else {
       localStorage.removeItem(PRE_GAMING_STATUS_KEY);
     }
   } catch {
     // Ignore storage errors
+  }
+}
+
+export function clearSavedPreGamingStatusForUser(
+  userId?: string | null,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!userId) {
+      localStorage.removeItem(PRE_GAMING_STATUS_KEY);
+      return;
+    }
+    const raw = localStorage.getItem(PRE_GAMING_STATUS_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<SavedPreGamingStatusPayload>;
+    if (!parsed?.userId || parsed.userId === userId) {
+      localStorage.removeItem(PRE_GAMING_STATUS_KEY);
+    }
+  } catch {
+    try {
+      localStorage.removeItem(PRE_GAMING_STATUS_KEY);
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -262,11 +306,14 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
     if (enteringGaming) {
       if (!get().autoDndWhileGaming) return;
       if (currentUser.status !== "dnd") {
-        writeSavedPreGamingStatus(currentUser.status);
+        writeSavedPreGamingStatus({
+          userId: currentUser.id,
+          status: currentUser.status,
+        });
         void auth.updateProfile({ status: "dnd" }).catch(() => {});
       }
     } else {
-      const savedStatus = readSavedPreGamingStatus();
+      const savedStatus = readSavedPreGamingStatus(currentUser.id);
       if (savedStatus) {
         writeSavedPreGamingStatus(null);
         if (currentUser.status === "dnd" && savedStatus !== "dnd") {
@@ -322,18 +369,34 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
     }
   };
 
+  const computeCurrentMediaFlags = () => {
+    const voice = useVoiceStore.getState();
+    const dmCall = useDmCallStore.getState();
+    return {
+      isScreenSharing: Boolean(
+        voice.isScreenSharing || dmCall.pendingScreenShare,
+      ),
+      isCameraOn: Boolean(voice.isCameraOn),
+      isInVoice: Boolean(
+        (voice.connectionState !== "disconnected" &&
+          voice.activeCallMode !== "none") ||
+          dmCall.status === "active",
+      ),
+    };
+  };
+
   const pushConfigToRust = async (override?: {
     isScreenSharing?: boolean;
+    isCameraOn?: boolean;
+    isInVoice?: boolean;
     settingsOpen?: boolean;
   }) => {
     if (!isTauriRuntime()) return;
     const s = get();
-    const isScreenSharing =
-      override?.isScreenSharing ??
-      Boolean(
-        useVoiceStore.getState().isScreenSharing ||
-          useDmCallStore.getState().pendingScreenShare,
-      );
+    const media = computeCurrentMediaFlags();
+    const isScreenSharing = override?.isScreenSharing ?? media.isScreenSharing;
+    const isCameraOn = override?.isCameraOn ?? media.isCameraOn;
+    const isInVoice = override?.isInVoice ?? media.isInVoice;
     const settingsOpen = override?.settingsOpen ?? s.settingsOpen;
 
     const status = await updateGamingModeConfig({
@@ -342,6 +405,8 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
       custom_games: s.customGames,
       ignored_exes: s.ignoredExes,
       is_screen_sharing: isScreenSharing,
+      is_camera_on: isCameraOn,
+      is_in_voice: isInVoice,
       settings_open: settingsOpen,
     });
     if (status) {
@@ -614,31 +679,39 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
         recomputeWindowBackgrounded();
       });
 
-      let lastScreenSharing = Boolean(
-        useVoiceStore.getState().isScreenSharing ||
-          useDmCallStore.getState().pendingScreenShare,
-      );
+      let lastMediaFlags = computeCurrentMediaFlags();
 
-      const checkScreenShareSync = () => {
+      const checkMediaStateSync = () => {
         if (disposed || !isTauriRuntime()) return;
-        const nextSharing = Boolean(
-          useVoiceStore.getState().isScreenSharing ||
-            useDmCallStore.getState().pendingScreenShare,
-        );
-        if (nextSharing === lastScreenSharing) return;
-        lastScreenSharing = nextSharing;
-        void updateGamingModeConfig({ is_screen_sharing: nextSharing });
+        const nextMedia = computeCurrentMediaFlags();
+        if (
+          nextMedia.isScreenSharing === lastMediaFlags.isScreenSharing &&
+          nextMedia.isCameraOn === lastMediaFlags.isCameraOn &&
+          nextMedia.isInVoice === lastMediaFlags.isInVoice
+        ) {
+          return;
+        }
+        lastMediaFlags = nextMedia;
+        void updateGamingModeConfig({
+          is_screen_sharing: nextMedia.isScreenSharing,
+          is_camera_on: nextMedia.isCameraOn,
+          is_in_voice: nextMedia.isInVoice,
+        });
       };
 
-      const unsubVoice = useVoiceStore.subscribe(checkScreenShareSync);
-      const unsubDmCall = useDmCallStore.subscribe(checkScreenShareSync);
+      const unsubVoice = useVoiceStore.subscribe(checkMediaStateSync);
+      const unsubDmCall = useDmCallStore.subscribe(checkMediaStateSync);
 
       let unlistenModeChanged: (() => void) | null = null;
       let unlistenRamStats: (() => void) | null = null;
       let unlistenFocusChanged: (() => void) | null = null;
 
       if (isTauriRuntime()) {
-        void pushConfigToRust({ isScreenSharing: lastScreenSharing });
+        void pushConfigToRust({
+          isScreenSharing: lastMediaFlags.isScreenSharing,
+          isCameraOn: lastMediaFlags.isCameraOn,
+          isInVoice: lastMediaFlags.isInVoice,
+        });
 
         void listenTauri<NativeGamingModeStatus>(
           TAURI_EVENTS.GAMING_MODE_CHANGED,

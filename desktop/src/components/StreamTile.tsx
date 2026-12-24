@@ -31,8 +31,8 @@ export interface StreamTileProps {
   isSpotlight: boolean;
   compact?: boolean;
   nativeStats?: NativeScreenStats | null;
-  onPinSpotlight: (streamId: string) => void;
-  onBackToGrid: () => void;
+  onPinSpotlight?: (streamId: string) => void;
+  onBackToGrid?: () => void;
   onOpenVoiceContextMenu?: (menu: VoiceContextMenuState) => void;
 }
 
@@ -262,12 +262,14 @@ export const StreamTile = memo(function StreamTile({
   const handleDoubleClick = useCallback(() => {
     if (!item.track) return;
     if (watchedCount >= 2 && !isFullscreen) {
-      if (isSpotlight) {
+      if (isSpotlight && onBackToGrid) {
         onBackToGrid();
-      } else {
-        onPinSpotlight(streamId);
+        return;
       }
-      return;
+      if (!isSpotlight && onPinSpotlight) {
+        onPinSpotlight(streamId);
+        return;
+      }
     }
     void toggleFullscreen();
   }, [
@@ -401,12 +403,14 @@ export const StreamTile = memo(function StreamTile({
 
         {/* Top-right */}
         <div className="flex shrink-0 items-center gap-1">
-          {watchedCount >= 2 && !isFullscreen && (
-            <button
-              type="button"
-              onClick={() =>
-                isSpotlight ? onBackToGrid() : onPinSpotlight(streamId)
-              }
+          {watchedCount >= 2 &&
+            !isFullscreen &&
+            (isSpotlight ? onBackToGrid : onPinSpotlight) && (
+              <button
+                type="button"
+                onClick={() =>
+                  isSpotlight ? onBackToGrid?.() : onPinSpotlight?.(streamId)
+                }
               title={
                 isSpotlight
                   ? "Thu về lưới đều"

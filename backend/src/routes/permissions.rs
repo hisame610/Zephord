@@ -1,5 +1,8 @@
 use sqlx::PgPool;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -7,7 +10,9 @@ use crate::{
     models::{
         attachment::Attachment,
         message::{MessageReactionSummary, MessageResponse, MessageRow},
+        role::{ChannelPermissionOverwrite, Role},
     },
+    permissions::{compute_base_permissions, compute_channel_permissions, has_permission, perm},
     ws::{hub::WsHub, protocol::ServerWsEvent},
 };
 
@@ -63,6 +68,277 @@ pub fn spawn_server_broadcast(
             Ok(member_ids) => ws_hub.broadcast_to_users(&member_ids, &event),
             Err(err) => {
                 tracing::warn!(server_id = %server_id, error = %err, "Async WS broadcast member lookup failed");
+            }
+        }
+    });
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ChannelBroadcastMemberRoleRow {
+    user_id: Uuid,
+    role_id: Uuid,
+}
+
+pub async fn get_channel_viewer_ids(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    let (owner_opt, member_ids, server_roles, role_pairs, overwrites) = tokio::try_join!(
+        async {
+            sqlx::query_scalar::<_, Uuid>("SELECT owner_id FROM servers WHERE id = $1")
+                .bind(server_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(AppError::from)
+        },
+        get_server_member_ids(pool, server_id),
+        async {
+            sqlx::query_as::<_, Role>(
+                r#"
+                SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
+                FROM roles
+                WHERE server_id = $1
+                "#,
+            )
+            .bind(server_id)
+            .fetch_all(pool)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, ChannelBroadcastMemberRoleRow>(
+                "SELECT user_id, role_id FROM member_roles WHERE server_id = $1",
+            )
+            .bind(server_id)
+            .fetch_all(pool)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, ChannelPermissionOverwrite>(
+                "SELECT channel_id, role_id, allow_bits, deny_bits FROM channel_permission_overwrites WHERE channel_id = $1",
+            )
+            .bind(channel_id)
+            .fetch_all(pool)
+            .await
+            .map_err(AppError::from)
+        },
+    )?;
+
+    let Some(owner_id) = owner_opt else {
+        return Ok(Vec::new());
+    };
+
+    let default_role_id = server_roles.iter().find(|r| r.is_default).map(|r| r.id);
+    let mut roles_by_user: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for pair in role_pairs {
+        roles_by_user
+            .entry(pair.user_id)
+            .or_default()
+            .push(pair.role_id);
+    }
+
+    let viewers = member_ids
+        .into_iter()
+        .filter(|uid| {
+            let is_owner = *uid == owner_id;
+            let user_roles = roles_by_user.get(uid).map(Vec::as_slice).unwrap_or(&[]);
+            let base = compute_base_permissions(is_owner, &server_roles, user_roles);
+            let ch_perms = compute_channel_permissions(
+                is_owner,
+                base,
+                default_role_id,
+                user_roles,
+                &overwrites,
+            );
+            has_permission(ch_perms, perm::VIEW_CHANNEL)
+        })
+        .collect();
+
+    Ok(viewers)
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct UserServerOwnerRow {
+    id: Uuid,
+    owner_id: Uuid,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ChannelServerPairRow {
+    id: Uuid,
+    server_id: Uuid,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct UserMemberRoleServerRow {
+    server_id: Uuid,
+    role_id: Uuid,
+}
+
+pub async fn get_viewable_channel_ids_for_user(
+    pool: &PgPool,
+    user_id: Uuid,
+    server_filter: Option<Uuid>,
+) -> AppResult<HashSet<Uuid>> {
+    let servers = sqlx::query_as::<_, UserServerOwnerRow>(
+        r#"
+        SELECT s.id, s.owner_id
+        FROM servers s
+        INNER JOIN server_members sm ON sm.server_id = s.id
+        WHERE sm.user_id = $1
+          AND ($2::uuid IS NULL OR s.id = $2)
+        "#,
+    )
+    .bind(user_id)
+    .bind(server_filter)
+    .fetch_all(pool)
+    .await?;
+
+    if servers.is_empty() {
+        return Ok(HashSet::new());
+    }
+
+    let server_ids: Vec<Uuid> = servers.iter().map(|s| s.id).collect();
+
+    let (channels, roles, my_roles, overwrites) = tokio::try_join!(
+        async {
+            sqlx::query_as::<_, ChannelServerPairRow>(
+                "SELECT id, server_id FROM channels WHERE server_id = ANY($1)",
+            )
+            .bind(&server_ids)
+            .fetch_all(pool)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, Role>(
+                r#"
+                SELECT id, server_id, name, color, permissions, position, is_default, hoist, created_at
+                FROM roles
+                WHERE server_id = ANY($1)
+                "#,
+            )
+            .bind(&server_ids)
+            .fetch_all(pool)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, UserMemberRoleServerRow>(
+                "SELECT server_id, role_id FROM member_roles WHERE server_id = ANY($1) AND user_id = $2",
+            )
+            .bind(&server_ids)
+            .bind(user_id)
+            .fetch_all(pool)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, ChannelPermissionOverwrite>(
+                r#"
+                SELECT cpo.channel_id, cpo.role_id, cpo.allow_bits, cpo.deny_bits
+                FROM channel_permission_overwrites cpo
+                INNER JOIN channels c ON c.id = cpo.channel_id
+                WHERE c.server_id = ANY($1)
+                "#,
+            )
+            .bind(&server_ids)
+            .fetch_all(pool)
+            .await
+            .map_err(AppError::from)
+        },
+    )?;
+
+    let owner_by_server: HashMap<Uuid, Uuid> =
+        servers.into_iter().map(|s| (s.id, s.owner_id)).collect();
+
+    let mut roles_by_server: HashMap<Uuid, Vec<Role>> = HashMap::new();
+    for role in roles {
+        roles_by_server
+            .entry(role.server_id)
+            .or_default()
+            .push(role);
+    }
+
+    let mut my_roles_by_server: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for mr in my_roles {
+        my_roles_by_server
+            .entry(mr.server_id)
+            .or_default()
+            .push(mr.role_id);
+    }
+
+    let mut overwrites_by_channel: HashMap<Uuid, Vec<ChannelPermissionOverwrite>> = HashMap::new();
+    for ow in overwrites {
+        overwrites_by_channel
+            .entry(ow.channel_id)
+            .or_default()
+            .push(ow);
+    }
+
+    let mut base_info_by_server: HashMap<Uuid, (bool, i64, Option<Uuid>)> =
+        HashMap::with_capacity(owner_by_server.len());
+    for (&sid, &owner_id) in &owner_by_server {
+        let is_owner = owner_id == user_id;
+        let srv_roles = roles_by_server.get(&sid).map(Vec::as_slice).unwrap_or(&[]);
+        let my_role_ids = my_roles_by_server
+            .get(&sid)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let default_role_id = srv_roles.iter().find(|r| r.is_default).map(|r| r.id);
+        let base_perms = compute_base_permissions(is_owner, srv_roles, my_role_ids);
+        base_info_by_server.insert(sid, (is_owner, base_perms, default_role_id));
+    }
+
+    let mut viewable = HashSet::with_capacity(channels.len());
+    for ch in channels {
+        let Some(&(is_owner, base_perms, default_role_id)) =
+            base_info_by_server.get(&ch.server_id)
+        else {
+            continue;
+        };
+        let my_role_ids = my_roles_by_server
+            .get(&ch.server_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let ch_overwrites = overwrites_by_channel
+            .get(&ch.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let ch_perms = compute_channel_permissions(
+            is_owner,
+            base_perms,
+            default_role_id,
+            my_role_ids,
+            ch_overwrites,
+        );
+        if has_permission(ch_perms, perm::VIEW_CHANNEL) {
+            viewable.insert(ch.id);
+        }
+    }
+
+    Ok(viewable)
+}
+
+pub fn spawn_channel_viewers_broadcast(
+    pool: PgPool,
+    ws_hub: Arc<WsHub>,
+    server_id: Uuid,
+    channel_id: Uuid,
+    event: ServerWsEvent,
+) {
+    tokio::spawn(async move {
+        match get_channel_viewer_ids(&pool, server_id, channel_id).await {
+            Ok(viewer_ids) => ws_hub.broadcast_to_users(&viewer_ids, &event),
+            Err(err) => {
+                tracing::warn!(
+                    server_id = %server_id,
+                    channel_id = %channel_id,
+                    error = %err,
+                    "Async WS broadcast channel viewers lookup failed"
+                );
             }
         }
     });

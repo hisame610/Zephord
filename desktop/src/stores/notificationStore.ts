@@ -9,8 +9,9 @@ import type {
 } from "../types/api";
 import { useAuthStore } from "./authStore";
 
-const MUTED_CHANNELS_STORAGE_KEY = "zephord_muted_channels";
-const MUTED_SERVERS_STORAGE_KEY = "zephord_muted_servers";
+const LEGACY_MUTED_CHANNELS_STORAGE_KEY = "zephord_muted_channels";
+const LEGACY_MUTED_SERVERS_STORAGE_KEY = "zephord_muted_servers";
+const MUTED_SERVERS_STORAGE_PREFIX = "zephord_muted_servers:";
 
 function loadIdList(key: string): string[] {
   if (typeof window === "undefined") return [];
@@ -31,6 +32,39 @@ function saveIdList(key: string, ids: string[]): void {
     window.localStorage.setItem(key, JSON.stringify(ids));
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+function removeStorageKey(key: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function getMutedServersKey(userId: string): string {
+  return `${MUTED_SERVERS_STORAGE_PREFIX}${userId}`;
+}
+
+function loadUserMutedServers(userId: string | null): string[] {
+  if (!userId || typeof window === "undefined") return [];
+  const scopedKey = getMutedServersKey(userId);
+  try {
+    const raw = window.localStorage.getItem(scopedKey);
+    if (raw !== null) {
+      return loadIdList(scopedKey);
+    }
+    const legacy = loadIdList(LEGACY_MUTED_SERVERS_STORAGE_KEY);
+    if (legacy.length > 0) {
+      saveIdList(scopedKey, legacy);
+    }
+    removeStorageKey(LEGACY_MUTED_SERVERS_STORAGE_KEY);
+    removeStorageKey(LEGACY_MUTED_CHANNELS_STORAGE_KEY);
+    return legacy;
+  } catch {
+    return [];
   }
 }
 
@@ -58,6 +92,7 @@ export interface PendingJumpMessage {
 }
 
 interface NotificationState {
+  activeUserId: string | null;
   unreadByChannel: Record<string, boolean>;
   mentionsByChannel: Record<string, number>;
   channelToServer: Record<string, string>;
@@ -67,6 +102,8 @@ interface NotificationState {
   isLoadingInbox: boolean;
   pendingJumpMessage: PendingJumpMessage | null;
 
+  setActiveUser: (userId: string | null) => void;
+  clearUserStorage: (userId: string) => void;
   syncChannelToServer: (servers: ServerWithChannels[]) => void;
   fetchReadStates: (token?: string | null) => Promise<void>;
   fetchInbox: (token?: string | null) => Promise<void>;
@@ -77,6 +114,7 @@ interface NotificationState {
   markServerRead: (serverId: string, token?: string | null) => Promise<void>;
   markInboxItemRead: (id: string, token?: string | null) => Promise<void>;
   markAllInboxRead: (token?: string | null) => Promise<void>;
+  setChannelMuted: (channelId: string, muted: boolean) => void;
   toggleMuteChannel: (channelId: string) => void;
   toggleMuteServer: (serverId: string) => void;
   setPendingJumpMessage: (target: PendingJumpMessage | null) => void;
@@ -90,23 +128,55 @@ interface NotificationState {
 }
 
 export const useNotificationStore = create<NotificationState>((set, get) => ({
+  activeUserId: null,
   unreadByChannel: {},
   mentionsByChannel: {},
   channelToServer: {},
   inboxItems: [],
-  mutedChannelIds: loadIdList(MUTED_CHANNELS_STORAGE_KEY),
-  mutedServerIds: loadIdList(MUTED_SERVERS_STORAGE_KEY),
+  mutedChannelIds: [],
+  mutedServerIds: [],
   isLoadingInbox: false,
   pendingJumpMessage: null,
 
+  setActiveUser: (userId) => {
+    removeStorageKey(LEGACY_MUTED_CHANNELS_STORAGE_KEY);
+    if (!userId) {
+      set({
+        activeUserId: null,
+        mutedChannelIds: [],
+        mutedServerIds: [],
+      });
+      return;
+    }
+    set((state) => ({
+      activeUserId: userId,
+      mutedChannelIds: state.activeUserId === userId ? state.mutedChannelIds : [],
+      mutedServerIds: loadUserMutedServers(userId),
+    }));
+  },
+
+  clearUserStorage: (userId) => {
+    if (!userId) return;
+    removeStorageKey(getMutedServersKey(userId));
+    removeStorageKey(LEGACY_MUTED_CHANNELS_STORAGE_KEY);
+    removeStorageKey(LEGACY_MUTED_SERVERS_STORAGE_KEY);
+  },
+
   syncChannelToServer: (servers) => {
     const nextMap: Record<string, string> = {};
+    const nextMutedChannels: string[] = [];
     for (const server of servers) {
       for (const ch of server.channels) {
         nextMap[ch.id] = server.id;
+        if (ch.muted) {
+          nextMutedChannels.push(ch.id);
+        }
       }
     }
-    set({ channelToServer: nextMap });
+    set({
+      channelToServer: nextMap,
+      mutedChannelIds: nextMutedChannels,
+    });
   },
 
   fetchReadStates: async (token) => {
@@ -254,15 +324,33 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     }
   },
 
-  toggleMuteChannel: (channelId) => {
+  setChannelMuted: (channelId, muted) => {
     set((state) => {
       const exists = state.mutedChannelIds.includes(channelId);
-      const next = exists
-        ? state.mutedChannelIds.filter((id) => id !== channelId)
-        : [...state.mutedChannelIds, channelId];
-      saveIdList(MUTED_CHANNELS_STORAGE_KEY, next);
+      if (muted && exists) return state;
+      if (!muted && !exists) return state;
+      const next = muted
+        ? [...state.mutedChannelIds, channelId]
+        : state.mutedChannelIds.filter((id) => id !== channelId);
       return { mutedChannelIds: next };
     });
+  },
+
+  toggleMuteChannel: (channelId) => {
+    const prevMuted = get().mutedChannelIds.includes(channelId);
+    const nextMuted = !prevMuted;
+    get().setChannelMuted(channelId, nextMuted);
+    const token = useAuthStore.getState().token;
+    if (token) {
+      void api
+        .updateChannelNotification(token, channelId, nextMuted)
+        .then((updated) => {
+          get().setChannelMuted(channelId, updated.muted);
+        })
+        .catch(() => {
+          get().setChannelMuted(channelId, prevMuted);
+        });
+    }
   },
 
   toggleMuteServer: (serverId) => {
@@ -271,7 +359,10 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       const next = exists
         ? state.mutedServerIds.filter((id) => id !== serverId)
         : [...state.mutedServerIds, serverId];
-      saveIdList(MUTED_SERVERS_STORAGE_KEY, next);
+      const uid = state.activeUserId ?? useAuthStore.getState().user?.id ?? null;
+      if (uid) {
+        saveIdList(getMutedServersKey(uid), next);
+      }
       return { mutedServerIds: next };
     });
   },
@@ -285,11 +376,16 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       window.clearTimeout(timer);
     }
     markReadTimers.clear();
+    removeStorageKey(LEGACY_MUTED_CHANNELS_STORAGE_KEY);
+    removeStorageKey(LEGACY_MUTED_SERVERS_STORAGE_KEY);
     set({
+      activeUserId: null,
       unreadByChannel: {},
       mentionsByChannel: {},
       channelToServer: {},
       inboxItems: [],
+      mutedChannelIds: [],
+      mutedServerIds: [],
       isLoadingInbox: false,
       pendingJumpMessage: null,
     });
@@ -405,7 +501,61 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
             ...prev.channelToServer,
             [event.channel.id]: event.server_id,
           },
+          mutedChannelIds: event.channel.muted
+            ? prev.mutedChannelIds.includes(event.channel.id)
+              ? prev.mutedChannelIds
+              : [...prev.mutedChannelIds, event.channel.id]
+            : prev.mutedChannelIds,
         }));
+        break;
+      }
+
+      case "channel_deleted": {
+        set((prev) => {
+          const { [event.channel_id]: _u, ...restUnread } = prev.unreadByChannel;
+          const { [event.channel_id]: _m, ...restMentions } =
+            prev.mentionsByChannel;
+          const { [event.channel_id]: _c, ...restMap } = prev.channelToServer;
+          return {
+            unreadByChannel: restUnread,
+            mentionsByChannel: restMentions,
+            channelToServer: restMap,
+            mutedChannelIds: prev.mutedChannelIds.filter(
+              (id) => id !== event.channel_id,
+            ),
+            inboxItems: prev.inboxItems.filter(
+              (item) => item.channel_id !== event.channel_id,
+            ),
+          };
+        });
+        break;
+      }
+
+      case "server_deleted": {
+        set((prev) => {
+          const nextUnread: Record<string, boolean> = {};
+          const nextMentions: Record<string, number> = {};
+          const nextMap: Record<string, string> = {};
+          for (const [cid, sid] of Object.entries(prev.channelToServer)) {
+            if (sid !== event.server_id) {
+              nextMap[cid] = sid;
+              if (cid in prev.unreadByChannel) {
+                nextUnread[cid] = prev.unreadByChannel[cid];
+              }
+              if (cid in prev.mentionsByChannel) {
+                nextMentions[cid] = prev.mentionsByChannel[cid];
+              }
+            }
+          }
+          return {
+            unreadByChannel: nextUnread,
+            mentionsByChannel: nextMentions,
+            channelToServer: nextMap,
+            inboxItems: prev.inboxItems.filter(
+              (item) => item.server_id !== event.server_id,
+            ),
+          };
+        });
         break;
       }
     }

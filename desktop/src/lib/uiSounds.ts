@@ -158,7 +158,7 @@ export function playVoiceLeave(preview = false): void {
 export function playPeerVoiceJoin(): void {
   try {
     const settings = useSettingsStore.getState();
-    if (!settings.soundEnabled || !settings.soundVoiceEnabled) return;
+    if (!settings.soundEnabled || !settings.voiceSoundsEnabled) return;
     const vol = getNormalizedVolume();
     if (vol <= 0) return;
 
@@ -186,7 +186,7 @@ export function playPeerVoiceJoin(): void {
 export function playPeerVoiceLeave(): void {
   try {
     const settings = useSettingsStore.getState();
-    if (!settings.soundEnabled || !settings.soundVoiceEnabled) return;
+    if (!settings.soundEnabled || !settings.voiceSoundsEnabled) return;
     const vol = getNormalizedVolume();
     if (vol <= 0) return;
 

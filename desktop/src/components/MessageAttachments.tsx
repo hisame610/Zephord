@@ -76,7 +76,7 @@ export function MessageAttachments({
                 >
                   <ImageIcon className="h-4 w-4 text-[#5865f2]" />
                   <span>
-                    Gaming Mode: Bấm để phát GIF ({att.filename})
+                    Chế độ Chơi game: Bấm để phát GIF ({att.filename})
                   </span>
                 </button>
               );

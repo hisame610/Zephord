@@ -20,15 +20,20 @@ use crate::{
         sound::ServerSound,
     },
     permissions::{
-        has_permission, highest_role_color, load_channel_perm_context, load_member_perm_context,
-        perm,
+        has_permission, highest_role_color, load_channel_perm_context, perm,
     },
-    routes::permissions::{
-        fetch_message_response, fetch_reactions_rows, get_server_member_ids,
-        group_reactions_for_user,
+    routes::{
+        dms::end_dm_calls_for_user,
+        permissions::{
+            fetch_message_response, fetch_reactions_rows, get_channel_viewer_ids,
+            get_viewable_channel_ids_for_user, group_reactions_for_user,
+        },
     },
     state::AppState,
-    ws::protocol::{ClientWsEvent, ServerWsEvent, VoiceParticipantState},
+    ws::{
+        hub::MAX_WS_CONNECTIONS_PER_USER,
+        protocol::{ClientWsEvent, ServerWsEvent, VoiceParticipantState},
+    },
 };
 
 #[derive(Debug, Deserialize)]
@@ -57,28 +62,38 @@ struct VoiceUserRow {
     avatar_url: Option<String>,
 }
 
-fn contains_mass_mention(content: &str) -> bool {
+fn contains_word_bounded_mention(content: &str, needle: &str) -> bool {
     let lower = content.to_ascii_lowercase();
-    for needle in ["@everyone", "@here"] {
-        let mut search_from = 0;
-        while let Some(rel_idx) = lower[search_from..].find(needle) {
-            let start = search_from + rel_idx;
-            let end = start + needle.len();
-            let valid_prev = content[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-            let valid_next = content[end..]
-                .chars()
-                .next()
-                .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-');
-            if valid_prev && valid_next {
-                return true;
-            }
-            search_from = end;
+    let mut search_from = 0;
+    while let Some(rel_idx) = lower[search_from..].find(needle) {
+        let start = search_from + rel_idx;
+        let end = start + needle.len();
+        let valid_prev = content[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let valid_next = content[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-');
+        if valid_prev && valid_next {
+            return true;
         }
+        search_from = end;
     }
     false
+}
+
+fn contains_everyone_mention(content: &str) -> bool {
+    contains_word_bounded_mention(content, "@everyone")
+}
+
+fn contains_here_mention(content: &str) -> bool {
+    contains_word_bounded_mention(content, "@here")
+}
+
+fn contains_mass_mention(content: &str) -> bool {
+    contains_everyone_mention(content) || contains_here_mention(content)
 }
 
 fn extract_mentioned_usernames(content: &str) -> Vec<String> {
@@ -152,7 +167,7 @@ struct MessageNotificationContext<'a> {
     sender_id: Uuid,
     reply_to_id: Option<Uuid>,
     content: &'a str,
-    member_ids: &'a [Uuid],
+    viewer_ids: &'a [Uuid],
     message: &'a MessageResponse,
 }
 
@@ -173,6 +188,7 @@ async fn dispatch_message_notifications(
     .execute(&state.pool)
     .await?;
 
+    let viewer_set: HashSet<Uuid> = ctx.viewer_ids.iter().copied().collect();
     let mut seen: HashSet<Uuid> = HashSet::new();
     seen.insert(ctx.sender_id);
     let mut recipients: Vec<(Uuid, &'static str)> = Vec::new();
@@ -196,7 +212,7 @@ async fn dispatch_message_notifications(
         .await?;
 
         for uid in mentioned_ids {
-            if seen.insert(uid) {
+            if viewer_set.contains(&uid) && seen.insert(uid) {
                 recipients.push((uid, "mention"));
             }
         }
@@ -212,16 +228,22 @@ async fn dispatch_message_notifications(
         .await?;
 
         if let Some(author_id) = reply_author_id {
-            if ctx.member_ids.contains(&author_id) && seen.insert(author_id) {
+            if viewer_set.contains(&author_id) && seen.insert(author_id) {
                 recipients.push((author_id, "reply"));
             }
         }
     }
 
-    if contains_mass_mention(ctx.content) {
-        for &member_id in ctx.member_ids {
-            if seen.insert(member_id) {
-                recipients.push((member_id, "everyone"));
+    if contains_everyone_mention(ctx.content) {
+        for &viewer_id in ctx.viewer_ids {
+            if seen.insert(viewer_id) {
+                recipients.push((viewer_id, "everyone"));
+            }
+        }
+    } else if contains_here_mention(ctx.content) {
+        for &viewer_id in ctx.viewer_ids {
+            if state.ws_hub.is_user_online(viewer_id) && seen.insert(viewer_id) {
+                recipients.push((viewer_id, "everyone"));
             }
         }
     }
@@ -309,8 +331,18 @@ pub async fn ws_handler(
         .ok_or_else(|| AppError::Unauthorized("Thiếu thông tin xác thực WebSocket.".to_string()))?;
 
     let claims = jwt::verify_token(token, &state.config.jwt_secret)?;
+    state.ensure_token_not_revoked(claims.sub, claims.iat)?;
 
-    Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, claims.sub, claims.username)))
+    if state.ws_hub.connection_count(claims.sub) >= MAX_WS_CONNECTIONS_PER_USER {
+        return Err(AppError::TooManyRequests(
+            "Bạn chỉ được phép mở tối đa 5 kết nối WebSocket đồng thời.".to_string(),
+        ));
+    }
+
+    Ok(ws
+        .max_message_size(64 * 1024)
+        .max_frame_size(64 * 1024)
+        .on_upgrade(move |socket| handle_socket(socket, state, claims.sub, claims.username)))
 }
 
 async fn broadcast_presence_update(state: &AppState, user_id: Uuid, online: bool) {
@@ -369,7 +401,15 @@ async fn broadcast_presence_update(state: &AppState, user_id: Uuid, online: bool
 async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, username: String) {
     let was_online = state.ws_hub.is_user_online(user_id);
     let (mut sender, mut receiver) = socket.split();
-    let (conn_id, mut rx) = state.ws_hub.register(user_id);
+    let Some((conn_id, mut rx)) = state
+        .ws_hub
+        .try_register(user_id, MAX_WS_CONNECTIONS_PER_USER)
+    else {
+        let _ = sender
+            .send(Message::Close(None))
+            .await;
+        return;
+    };
 
     let writer_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -388,15 +428,11 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
         },
     );
 
-    match sqlx::query_scalar::<_, Uuid>(
-        "SELECT server_id FROM server_members WHERE user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_all(&state.pool)
-    .await
-    {
-        Ok(server_ids) => {
-            let states = state.ws_hub.get_voice_states_for_servers(&server_ids);
+    match get_viewable_channel_ids_for_user(&state.pool, user_id, None).await {
+        Ok(viewable_channels) => {
+            let states = state
+                .ws_hub
+                .get_voice_states_for_channels(&viewable_channels);
             state.ws_hub.send_to_connection(
                 user_id,
                 conn_id,
@@ -404,7 +440,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
             );
         }
         Err(err) => {
-            tracing::error!(user_id = %user_id, error = %err, "Failed to sync voice states on WS connect");
+            tracing::error!(user_id = %user_id, error = ?err, "Failed to sync voice states on WS connect");
         }
     }
 
@@ -469,6 +505,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
     writer_task.abort();
 
     if !state.ws_hub.is_user_online(user_id) {
+        end_dm_calls_for_user(&state, user_id);
         broadcast_presence_update(&state, user_id, false).await;
     }
 
@@ -476,10 +513,11 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
         .ws_hub
         .remove_voice_state_on_disconnect(user_id, conn_id)
     {
-        match get_server_member_ids(&state.pool, prev_voice.server_id).await {
-            Ok(member_ids) => {
+        match get_channel_viewer_ids(&state.pool, prev_voice.server_id, prev_voice.channel_id).await
+        {
+            Ok(viewer_ids) => {
                 state.ws_hub.broadcast_to_users(
-                    &member_ids,
+                    &viewer_ids,
                     &ServerWsEvent::VoiceStateUpdate {
                         server_id: prev_voice.server_id,
                         channel_id: None,
@@ -630,15 +668,15 @@ async fn handle_client_event(
                 .bind(reply_to_id)
                 .fetch_one(&state.pool);
 
-                let (row, member_ids) = tokio::try_join!(
+                let (row, viewer_ids) = tokio::try_join!(
                     async { insert_fut.await.map_err(AppError::from) },
-                    get_server_member_ids(&state.pool, channel.server_id),
+                    get_channel_viewer_ids(&state.pool, channel.server_id, channel.id),
                 )?;
 
                 let role_color = highest_role_color(&ctx.server_roles, &ctx.member_role_ids);
                 (
                     row.into_response(Vec::new(), Vec::new(), role_color),
-                    member_ids,
+                    viewer_ids,
                 )
             } else {
                 let mut tx = state.pool.begin().await?;
@@ -664,6 +702,7 @@ async fn handle_client_event(
                     WHERE id = ANY($2)
                       AND uploader_id = $3
                       AND message_id IS NULL
+                      AND dm_message_id IS NULL
                     "#,
                 )
                 .bind(inserted_id)
@@ -682,7 +721,7 @@ async fn handle_client_event(
 
                 tokio::try_join!(
                     fetch_message_response(&state.pool, channel.server_id, inserted_id, None),
-                    get_server_member_ids(&state.pool, channel.server_id),
+                    get_channel_viewer_ids(&state.pool, channel.server_id, channel.id),
                 )?
             };
 
@@ -705,7 +744,7 @@ async fn handle_client_event(
                     sender_id: user_id,
                     reply_to_id,
                     content: &content,
-                    member_ids: &member_ids,
+                    viewer_ids: &member_ids,
                     message: &message,
                 },
             )
@@ -739,7 +778,13 @@ async fn handle_client_event(
             .await?
             .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
-            let ctx = load_member_perm_context(&state.pool, lookup.server_id, user_id).await?;
+            let (_channel, ctx, ch_perms) =
+                load_channel_perm_context(&state.pool, lookup.channel_id, user_id).await?;
+            if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
+                return Err(AppError::Forbidden(
+                    "Bạn không có quyền truy cập kênh này.".to_string(),
+                ));
+            }
             ctx.ensure_not_timed_out()?;
 
             if lookup.author_id != user_id {
@@ -747,8 +792,6 @@ async fn handle_client_event(
                     "Bạn không có quyền thực hiện thao tác này.".to_string(),
                 ));
             }
-
-            let _ = lookup.channel_id;
 
             sqlx::query(
                 r#"
@@ -762,13 +805,13 @@ async fn handle_client_event(
             .execute(&state.pool)
             .await?;
 
-            let (message, member_ids) = tokio::try_join!(
+            let (message, viewer_ids) = tokio::try_join!(
                 fetch_message_response(&state.pool, lookup.server_id, message_id, None),
-                get_server_member_ids(&state.pool, lookup.server_id),
+                get_channel_viewer_ids(&state.pool, lookup.server_id, lookup.channel_id),
             )?;
 
             state.ws_hub.broadcast_to_users(
-                &member_ids,
+                &viewer_ids,
                 &ServerWsEvent::MessageUpdated {
                     server_id: lookup.server_id,
                     message,
@@ -792,8 +835,14 @@ async fn handle_client_event(
             .await?
             .ok_or_else(|| AppError::NotFound("Không tìm thấy dữ liệu yêu cầu.".to_string()))?;
 
-            let (_channel, _ctx, ch_perms) =
+            let (_channel, ctx, ch_perms) =
                 load_channel_perm_context(&state.pool, lookup.channel_id, user_id).await?;
+            if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
+                return Err(AppError::Forbidden(
+                    "Bạn không có quyền truy cập kênh này.".to_string(),
+                ));
+            }
+            ctx.ensure_not_timed_out()?;
 
             if lookup.author_id != user_id && !has_permission(ch_perms, perm::MANAGE_MESSAGES) {
                 return Err(AppError::Forbidden(
@@ -806,10 +855,11 @@ async fn handle_client_event(
                 .execute(&state.pool)
                 .await?;
 
-            let member_ids = get_server_member_ids(&state.pool, lookup.server_id).await?;
+            let viewer_ids =
+                get_channel_viewer_ids(&state.pool, lookup.server_id, lookup.channel_id).await?;
 
             state.ws_hub.broadcast_to_users(
-                &member_ids,
+                &viewer_ids,
                 &ServerWsEvent::MessageDeleted {
                     server_id: lookup.server_id,
                     channel_id: lookup.channel_id,
@@ -829,14 +879,15 @@ async fn handle_client_event(
             }
             ctx.ensure_not_timed_out()?;
 
-            let member_ids: Vec<Uuid> = get_server_member_ids(&state.pool, channel.server_id)
-                .await?
-                .into_iter()
-                .filter(|id| *id != user_id)
-                .collect();
+            let viewer_ids: Vec<Uuid> =
+                get_channel_viewer_ids(&state.pool, channel.server_id, channel.id)
+                    .await?
+                    .into_iter()
+                    .filter(|id| *id != user_id)
+                    .collect();
 
             state.ws_hub.broadcast_to_users(
-                &member_ids,
+                &viewer_ids,
                 &ServerWsEvent::Typing {
                     server_id: channel.server_id,
                     channel_id: channel.id,
@@ -921,12 +972,12 @@ async fn handle_client_event(
             }
 
             let message_ids = [message_id];
-            let (reaction_rows, member_ids) = tokio::try_join!(
+            let (reaction_rows, viewer_ids) = tokio::try_join!(
                 fetch_reactions_rows(&state.pool, &message_ids),
-                get_server_member_ids(&state.pool, channel.server_id),
+                get_channel_viewer_ids(&state.pool, channel.server_id, channel.id),
             )?;
 
-            for member_id in member_ids {
+            for member_id in viewer_ids {
                 if !state.ws_hub.is_user_online(member_id) {
                     continue;
                 }
@@ -995,26 +1046,39 @@ async fn handle_client_event(
             };
 
             let prev_state = state.ws_hub.set_voice_state(voice_state.clone());
+            let viewer_ids =
+                get_channel_viewer_ids(&state.pool, channel.server_id, channel.id).await?;
 
             if let Some(prev) = prev_state {
-                if prev.server_id != channel.server_id {
-                    let prev_members =
-                        get_server_member_ids(&state.pool, prev.server_id).await?;
-                    state.ws_hub.broadcast_to_users(
-                        &prev_members,
-                        &ServerWsEvent::VoiceStateUpdate {
-                            server_id: prev.server_id,
-                            channel_id: None,
-                            user_id,
-                            state: None,
-                        },
-                    );
+                if prev.channel_id != channel.id {
+                    let prev_viewers =
+                        get_channel_viewer_ids(&state.pool, prev.server_id, prev.channel_id)
+                            .await?;
+                    let recipients: Vec<Uuid> = if prev.server_id != channel.server_id {
+                        prev_viewers
+                    } else {
+                        let new_set: HashSet<Uuid> = viewer_ids.iter().copied().collect();
+                        prev_viewers
+                            .into_iter()
+                            .filter(|uid| !new_set.contains(uid))
+                            .collect()
+                    };
+                    if !recipients.is_empty() {
+                        state.ws_hub.broadcast_to_users(
+                            &recipients,
+                            &ServerWsEvent::VoiceStateUpdate {
+                                server_id: prev.server_id,
+                                channel_id: None,
+                                user_id,
+                                state: None,
+                            },
+                        );
+                    }
                 }
             }
 
-            let member_ids = get_server_member_ids(&state.pool, channel.server_id).await?;
             state.ws_hub.broadcast_to_users(
-                &member_ids,
+                &viewer_ids,
                 &ServerWsEvent::VoiceStateUpdate {
                     server_id: channel.server_id,
                     channel_id: Some(channel.id),
@@ -1025,9 +1089,13 @@ async fn handle_client_event(
         }
         ClientWsEvent::VoiceLeave => {
             if let Some(prev) = state.ws_hub.remove_voice_state(user_id) {
-                let member_ids = get_server_member_ids(&state.pool, prev.server_id).await?;
+                let mut viewer_ids =
+                    get_channel_viewer_ids(&state.pool, prev.server_id, prev.channel_id).await?;
+                if !viewer_ids.contains(&user_id) {
+                    viewer_ids.push(user_id);
+                }
                 state.ws_hub.broadcast_to_users(
-                    &member_ids,
+                    &viewer_ids,
                     &ServerWsEvent::VoiceStateUpdate {
                         server_id: prev.server_id,
                         channel_id: None,
@@ -1060,9 +1128,14 @@ async fn handle_client_event(
                         can_speak,
                         server_muted,
                     ) {
-                        let member_ids = get_server_member_ids(&state.pool, updated.server_id).await?;
+                        let viewer_ids = get_channel_viewer_ids(
+                            &state.pool,
+                            updated.server_id,
+                            updated.channel_id,
+                        )
+                        .await?;
                         state.ws_hub.broadcast_to_users(
-                            &member_ids,
+                            &viewer_ids,
                             &ServerWsEvent::VoiceStateUpdate {
                                 server_id: updated.server_id,
                                 channel_id: Some(updated.channel_id),

@@ -5,11 +5,9 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "global-shortcut:default",
     "updater:default",
     "process:default",
     "process:allow-restart",
-    "notification:default",
-    "autostart:default"
+    "notification:default"
   ]
 }

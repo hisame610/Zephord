@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, Monitor } from "lucide-react";
+import { Download, Loader2, Monitor, ShieldCheck } from "lucide-react";
 import { formatVietnameseError } from "../../lib/errorMessages";
 import {
   getWindowsPrefs,
@@ -9,6 +9,7 @@ import {
   type WindowsPrefsUpdatePayload,
 } from "../../lib/tauriBridge";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { useUpdaterStore } from "../../stores/updaterStore";
 
 interface ZephordToggleProps {
   checked: boolean;
@@ -45,7 +46,7 @@ function ZephordToggle({
     >
       <span
         className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-          checked ? "translate-x-4.5" : "translate-x-0.5"
+          checked ? "translate-x-[18px]" : "translate-x-0.5"
         }`}
       />
     </button>
@@ -65,6 +66,14 @@ export function WindowsAppTab() {
     keyof WindowsPrefsUpdatePayload | null
   >(null);
   const [error, setError] = useState<string | null>(null);
+
+  const currentVersion = useUpdaterStore((s) => s.currentVersion);
+  const updaterStatus = useUpdaterStore((s) => s.status);
+  const availableVersion = useUpdaterStore((s) => s.availableVersion);
+  const downloadProgress = useUpdaterStore((s) => s.downloadProgress);
+  const updaterError = useUpdaterStore((s) => s.errorMessage);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
+  const installUpdate = useUpdaterStore((s) => s.installUpdate);
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -226,6 +235,65 @@ export function WindowsAppTab() {
               ariaLabel="Thu gọn xuống khay hệ thống khi bấm nút đóng (X)"
             />
           </div>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
+          Cập nhật ứng dụng
+        </h3>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1e1f22] bg-[#2b2d31] p-4">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-white">
+              <ShieldCheck className="h-4 w-4 text-[#e879f9]" />
+              Phiên bản ứng dụng: v{currentVersion}
+            </div>
+            {updaterStatus === "up_to_date" && (
+              <div className="text-[11px] text-[#23a55a]">
+                Bạn đang sử dụng phiên bản Zephord mới nhất.
+              </div>
+            )}
+            {updaterStatus === "error" && updaterError && (
+              <div className="text-[11px] text-rose-400">{updaterError}</div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={
+              updaterStatus === "checking" ||
+              updaterStatus === "downloading" ||
+              updaterStatus === "installing"
+            }
+            onClick={() => {
+              if (updaterStatus === "available") {
+                void installUpdate();
+              } else {
+                void checkForUpdates({ silent: false });
+              }
+            }}
+            className="btn-accent-gradient inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-60"
+          >
+            {updaterStatus === "checking" ||
+            updaterStatus === "downloading" ||
+            updaterStatus === "installing" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {updaterStatus === "checking"
+                ? "Đang kiểm tra..."
+                : updaterStatus === "available"
+                  ? `Cài đặt bản v${availableVersion}`
+                  : updaterStatus === "downloading"
+                    ? `Đang tải ${downloadProgress ?? 0}%`
+                    : updaterStatus === "installing"
+                      ? "Đang cài đặt..."
+                      : "Kiểm tra cập nhật"}
+            </span>
+          </button>
         </div>
       </section>
     </div>

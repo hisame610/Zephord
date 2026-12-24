@@ -8,11 +8,18 @@ import {
 import type { CameraQuality, MicMode } from "../types/api";
 
 const SETTINGS_STORAGE_KEY = "zephord_settings_v1";
+const USER_AUDIO_PREFS_PREFIX = "zephord_user_audio_prefs_v1:";
 const LEGACY_MIC_MODE_KEY = "zephord_mic_mode";
 const LEGACY_PTT_KEY = "zephord_ptt_key";
 const LEGACY_VOLUMES_KEY = "zephord_participant_volumes";
 const CUSTOM_CURSOR_KEY = "zephord_custom_cursor";
 const LEGACY_CURSOR_STYLE_KEY = "zephord_cursor_style";
+
+interface UserScopedAudioPrefs {
+  userVolumes: Record<string, number>;
+  localMutedUsers: Record<string, boolean>;
+  streamVolumes: Record<string, number>;
+}
 
 export function applyCustomCursorClass(enabled: boolean): void {
   if (typeof document === "undefined") return;
@@ -161,6 +168,87 @@ function clampVolume(vol: number): number {
   return Math.max(0, Math.min(200, Math.round(vol)));
 }
 
+function clampStreamVolumePercent(vol: unknown): number {
+  if (typeof vol !== "number" || !Number.isFinite(vol)) return 100;
+  if (!Number.isInteger(vol) && vol > 0 && vol <= 2) {
+    return Math.max(0, Math.min(200, Math.round(vol * 100)));
+  }
+  return Math.max(0, Math.min(200, Math.round(vol)));
+}
+
+function sanitizeUserAudioPrefs(
+  raw: Partial<UserScopedAudioPrefs> | null | undefined,
+): UserScopedAudioPrefs {
+  return {
+    userVolumes:
+      raw?.userVolumes && typeof raw.userVolumes === "object"
+        ? Object.fromEntries(
+            Object.entries(raw.userVolumes).map(([k, v]) => [
+              k,
+              clampVolume(Number(v)),
+            ]),
+          )
+        : {},
+    localMutedUsers:
+      raw?.localMutedUsers && typeof raw.localMutedUsers === "object"
+        ? Object.fromEntries(
+            Object.entries(raw.localMutedUsers)
+              .filter(([, v]) => Boolean(v))
+              .map(([k]) => [k, true]),
+          )
+        : {},
+    streamVolumes:
+      raw?.streamVolumes && typeof raw.streamVolumes === "object"
+        ? Object.fromEntries(
+            Object.entries(raw.streamVolumes).map(([k, v]) => [
+              k,
+              clampStreamVolumePercent(v),
+            ]),
+          )
+        : {},
+  };
+}
+
+function getUserAudioPrefsKey(userId: string): string {
+  return `${USER_AUDIO_PREFS_PREFIX}${userId}`;
+}
+
+function persistUserAudioPrefs(
+  userId: string | null,
+  prefs: UserScopedAudioPrefs,
+): void {
+  if (!userId || typeof window === "undefined") return;
+  try {
+    localStorage.setItem(getUserAudioPrefsKey(userId), JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+let pendingLegacyAudioPrefsMigration: UserScopedAudioPrefs | null = null;
+
+function loadUserAudioPrefs(userId: string): UserScopedAudioPrefs {
+  if (typeof window === "undefined") {
+    return { userVolumes: {}, localMutedUsers: {}, streamVolumes: {} };
+  }
+  try {
+    const raw = localStorage.getItem(getUserAudioPrefsKey(userId));
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as Partial<UserScopedAudioPrefs>;
+      return sanitizeUserAudioPrefs(parsed);
+    }
+    if (pendingLegacyAudioPrefsMigration) {
+      const migrated = pendingLegacyAudioPrefsMigration;
+      pendingLegacyAudioPrefsMigration = null;
+      persistUserAudioPrefs(userId, migrated);
+      return migrated;
+    }
+  } catch {
+    // Ignore corrupt JSON
+  }
+  return { userVolumes: {}, localMutedUsers: {}, streamVolumes: {} };
+}
+
 function clampThresholdDb(db: number): number {
   if (!Number.isFinite(db)) return -50;
   return Math.max(-90, Math.min(0, Math.round(db)));
@@ -190,6 +278,7 @@ function loadInitialSettings(): AppSettingsData {
       base.pttKey = legacyPtt.trim();
     }
     const legacyVolumesRaw = localStorage.getItem(LEGACY_VOLUMES_KEY);
+    let legacyUserVolumes: Record<string, number> = {};
     if (legacyVolumesRaw) {
       const parsedVols = JSON.parse(legacyVolumesRaw) as Record<string, number>;
       if (parsedVols && typeof parsedVols === "object") {
@@ -197,8 +286,10 @@ function loadInitialSettings(): AppSettingsData {
         for (const [uid, val] of Object.entries(parsedVols)) {
           cleaned[uid] = clampVolume(val);
         }
-        base.userVolumes = cleaned;
+        legacyUserVolumes = cleaned;
       }
+      localStorage.removeItem(LEGACY_VOLUMES_KEY);
+      needsRewrite = true;
     }
 
     const legacyCursorStyle = localStorage.getItem(LEGACY_CURSOR_STYLE_KEY);
@@ -260,32 +351,9 @@ function loadInitialSettings(): AppSettingsData {
             parsed.inputMode === "push_to_talk"
               ? "push_to_talk"
               : "voice_activity",
-          userVolumes:
-            parsed.userVolumes && typeof parsed.userVolumes === "object"
-              ? Object.fromEntries(
-                  Object.entries(parsed.userVolumes).map(([k, v]) => [
-                    k,
-                    clampVolume(v),
-                  ]),
-                )
-              : base.userVolumes,
-          localMutedUsers:
-            parsed.localMutedUsers && typeof parsed.localMutedUsers === "object"
-              ? Object.fromEntries(
-                  Object.entries(parsed.localMutedUsers)
-                    .filter(([, v]) => Boolean(v))
-                    .map(([k]) => [k, true]),
-                )
-              : base.localMutedUsers,
-          streamVolumes:
-            parsed.streamVolumes && typeof parsed.streamVolumes === "object"
-              ? Object.fromEntries(
-                  Object.entries(parsed.streamVolumes).map(([k, v]) => [
-                    k,
-                    clampVolume(v),
-                  ]),
-                )
-              : base.streamVolumes,
+          userVolumes: {},
+          localMutedUsers: {},
+          streamVolumes: {},
           soundboardVolume:
             typeof parsed.soundboardVolume === "number" &&
             Number.isFinite(parsed.soundboardVolume)
@@ -332,7 +400,31 @@ function loadInitialSettings(): AppSettingsData {
             parsed.soundVoiceEnabled ?? base.soundVoiceEnabled,
           soundMuteEnabled: parsed.soundMuteEnabled ?? base.soundMuteEnabled,
         };
+        const extractedLegacyPrefs = sanitizeUserAudioPrefs({
+          userVolumes:
+            parsed.userVolumes &&
+            typeof parsed.userVolumes === "object" &&
+            Object.keys(parsed.userVolumes).length > 0
+              ? parsed.userVolumes
+              : legacyUserVolumes,
+          localMutedUsers: parsed.localMutedUsers,
+          streamVolumes: parsed.streamVolumes,
+        });
+        if (
+          Object.keys(extractedLegacyPrefs.userVolumes).length > 0 ||
+          Object.keys(extractedLegacyPrefs.localMutedUsers).length > 0 ||
+          Object.keys(extractedLegacyPrefs.streamVolumes).length > 0
+        ) {
+          pendingLegacyAudioPrefsMigration = extractedLegacyPrefs;
+          needsRewrite = true;
+        }
       }
+    } else if (Object.keys(legacyUserVolumes).length > 0) {
+      pendingLegacyAudioPrefsMigration = {
+        userVolumes: legacyUserVolumes,
+        localMutedUsers: {},
+        streamVolumes: {},
+      };
     }
   } catch {
     // Fallback to defaults if localStorage is corrupt
@@ -369,9 +461,9 @@ function persistSettings(state: AppSettingsData): void {
       pttSoundEnabled: state.pttSoundEnabled,
       muteKey: state.muteKey,
       deafenKey: state.deafenKey,
-      userVolumes: state.userVolumes,
-      localMutedUsers: state.localMutedUsers,
-      streamVolumes: state.streamVolumes,
+      userVolumes: {},
+      localMutedUsers: {},
+      streamVolumes: {},
       soundboardVolume: state.soundboardVolume,
       soundboardMuted: state.soundboardMuted,
       themePreset: "zephord_purple",
@@ -395,17 +487,17 @@ function persistSettings(state: AppSettingsData): void {
     localStorage.setItem(CUSTOM_CURSOR_KEY, String(serializable.customCursorEnabled));
     localStorage.setItem(LEGACY_MIC_MODE_KEY, serializable.inputMode);
     localStorage.setItem(LEGACY_PTT_KEY, serializable.pttKey);
-    localStorage.setItem(
-      LEGACY_VOLUMES_KEY,
-      JSON.stringify(serializable.userVolumes),
-    );
+    localStorage.removeItem(LEGACY_VOLUMES_KEY);
   } catch {
     // Ignore storage quota errors
   }
 }
 
 interface SettingsState extends AppSettingsData {
+  activeUserId: string | null;
   wallpaperVersion: number;
+  setActiveUser: (userId: string | null) => void;
+  clearUserStorage: (userId: string) => void;
   updateSettings: (partial: Partial<AppSettingsData>) => void;
   bumpWallpaperVersion: () => void;
   setUserVolume: (userId: string, volume: number) => void;
@@ -423,7 +515,37 @@ const initial = loadInitialSettings();
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   ...initial,
+  activeUserId: null,
   wallpaperVersion: 0,
+
+  setActiveUser: (userId) => {
+    if (!userId) {
+      set({
+        activeUserId: null,
+        userVolumes: {},
+        localMutedUsers: {},
+        streamVolumes: {},
+      });
+      return;
+    }
+    const prefs = loadUserAudioPrefs(userId);
+    set({
+      activeUserId: userId,
+      userVolumes: prefs.userVolumes,
+      localMutedUsers: prefs.localMutedUsers,
+      streamVolumes: prefs.streamVolumes,
+    });
+  },
+
+  clearUserStorage: (userId) => {
+    if (typeof window === "undefined" || !userId) return;
+    try {
+      localStorage.removeItem(getUserAudioPrefsKey(userId));
+      localStorage.removeItem(LEGACY_VOLUMES_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  },
 
   bumpWallpaperVersion: () => {
     set((state) => ({ wallpaperVersion: state.wallpaperVersion + 1 }));
@@ -499,6 +621,17 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       soundMuteEnabled: partial.soundMuteEnabled ?? prev.soundMuteEnabled,
     };
     persistSettings(next);
+    if (
+      partial.userVolumes !== undefined ||
+      partial.localMutedUsers !== undefined ||
+      partial.streamVolumes !== undefined
+    ) {
+      persistUserAudioPrefs(prev.activeUserId, {
+        userVolumes: next.userVolumes,
+        localMutedUsers: next.localMutedUsers,
+        streamVolumes: next.streamVolumes,
+      });
+    }
     applyCustomCursorClass(next.customCursorEnabled);
     set(next);
   },
@@ -510,11 +643,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       ...prev.userVolumes,
       [userId]: clamped,
     };
-    const nextData: AppSettingsData = {
-      ...prev,
+    persistUserAudioPrefs(prev.activeUserId, {
       userVolumes: nextVolumes,
-    };
-    persistSettings(nextData);
+      localMutedUsers: prev.localMutedUsers,
+      streamVolumes: prev.streamVolumes,
+    });
     set({ userVolumes: nextVolumes });
   },
 
@@ -526,26 +659,26 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     } else {
       delete nextMutedMap[userId];
     }
-    const nextData: AppSettingsData = {
-      ...prev,
+    persistUserAudioPrefs(prev.activeUserId, {
+      userVolumes: prev.userVolumes,
       localMutedUsers: nextMutedMap,
-    };
-    persistSettings(nextData);
+      streamVolumes: prev.streamVolumes,
+    });
     set({ localMutedUsers: nextMutedMap });
   },
 
   setStreamVolume: (participantId, volume) => {
-    const clamped = clampVolume(volume);
+    const clamped = clampStreamVolumePercent(volume);
     const prev = get();
     const nextVolumes = {
       ...prev.streamVolumes,
       [participantId]: clamped,
     };
-    const nextData: AppSettingsData = {
-      ...prev,
+    persistUserAudioPrefs(prev.activeUserId, {
+      userVolumes: prev.userVolumes,
+      localMutedUsers: prev.localMutedUsers,
       streamVolumes: nextVolumes,
-    };
-    persistSettings(nextData);
+    });
     set({ streamVolumes: nextVolumes });
   },
 
@@ -597,7 +730,14 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setMinimizeToTraySetting: (enabled) => {
+    const prev = get().minimizeToTray;
     set({ minimizeToTray: enabled });
-    void updateWindowsPrefs({ close_to_tray: enabled }).catch(() => {});
+    void updateWindowsPrefs({ close_to_tray: enabled }).catch((err) => {
+      set({ minimizeToTray: prev });
+      console.error(
+        "[SettingsStore] Không thể cập nhật tùy chọn thu xuống khay hệ thống:",
+        err,
+      );
+    });
   },
 }));

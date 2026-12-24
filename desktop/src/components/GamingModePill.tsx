@@ -16,8 +16,8 @@ export const GamingModePill = memo(function GamingModePill({
   if (!isActive) return null;
 
   const label = detectedGameName
-    ? `Gaming · ${detectedGameName}`
-    : "Gaming";
+    ? `Chơi game · ${detectedGameName}`
+    : "Chơi game";
   const tooltipText =
     "Chế độ Chơi game đang bật — Đã tạm dừng hiệu ứng & giải phóng RAM";
 
@@ -25,7 +25,6 @@ export const GamingModePill = memo(function GamingModePill({
     <div className="group relative shrink-0 border-t border-[#1e1f22] bg-[#161122] px-2.5 py-1.5">
       <button
         type="button"
-        title={tooltipText}
         onClick={onOpenGamingSettings}
         className="flex w-full items-center justify-between gap-2 rounded-full border border-[#d946ef]/35 bg-[#1f1633] px-2.5 py-1 text-left transition hover:border-[#e879f9]/70 hover:bg-[#2a1d44]"
       >

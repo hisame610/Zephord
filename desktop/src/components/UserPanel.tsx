@@ -7,6 +7,7 @@ import {
   Phone,
   PhoneOff,
   Radio,
+  RefreshCw,
   Tv,
   Video,
   VideoOff,
@@ -332,7 +333,7 @@ export function UserPanel() {
                   }}
                   className={`rounded p-1.5 transition hover:bg-[#35373c] ${
                     activeChannelId === voiceChannelId
-                      ? "bg-[#5865f2]/20 text-[#5865f2]"
+                      ? "bg-[#b545f0]/20 text-[#e879f9]"
                       : "text-[#b5bac1] hover:text-white"
                   }`}
                 >
@@ -358,7 +359,7 @@ export function UserPanel() {
           </div>
 
           {activeSoundToast && (
-            <div className="mt-1.5 flex items-center gap-1.5 rounded bg-[#5865f2]/20 px-2 py-1 text-[11px] text-[#dbdee1]">
+            <div className="mt-1.5 flex items-center gap-1.5 rounded bg-[#b545f0]/20 px-2 py-1 text-[11px] text-[#ede9fe]">
               <span>{activeSoundToast.emoji}</span>
               <span className="truncate">
                 <strong className="text-white">
@@ -370,7 +371,11 @@ export function UserPanel() {
           )}
 
           {connectionState === "connected" && (
-            <div className="relative mt-2 grid grid-cols-4 gap-1">
+            <div
+              className={`relative mt-2 grid gap-1 ${
+                isScreenSharing ? "grid-cols-5" : "grid-cols-4"
+              }`}
+            >
               <button
                 type="button"
                 disabled={!canStreamVideo && !isCameraOn}
@@ -393,8 +398,23 @@ export function UserPanel() {
                 ) : (
                   <VideoOff className="h-3.5 w-3.5" />
                 )}
-                <span>Cam</span>
+                <span>Camera</span>
               </button>
+
+              {isScreenSharing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSoundboard(false);
+                    setShowGoLiveModal(true);
+                  }}
+                  title="Đổi nguồn phát trực tiếp"
+                  className="flex flex-col items-center justify-center gap-0.5 rounded-md bg-[#2b2d31] px-1 py-1.5 text-[10px] font-semibold leading-tight text-[#dbdee1] transition hover:bg-[#35373c] hover:text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span className="truncate">Đổi nguồn</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -443,12 +463,12 @@ export function UserPanel() {
                 }
                 className={`flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] font-semibold leading-tight transition disabled:cursor-not-allowed disabled:opacity-45 ${
                   showSoundboard
-                    ? "bg-[#5865f2] text-white"
-                    : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#35373c]"
+                    ? "btn-accent-gradient text-white"
+                    : "bg-[#1c152b] text-[#ede9fe] hover:bg-[#251c38]"
                 }`}
               >
                 <Music className="h-3.5 w-3.5" />
-                <span>Sound</span>
+                <span className="truncate">Âm thanh</span>
               </button>
 
               <button
@@ -459,8 +479,8 @@ export function UserPanel() {
                 }
                 className={`flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] font-semibold leading-tight transition ${
                   showVoiceStage
-                    ? "bg-[#5865f2] text-white"
-                    : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#35373c]"
+                    ? "btn-accent-gradient text-white"
+                    : "bg-[#1c152b] text-[#ede9fe] hover:bg-[#251c38]"
                 }`}
               >
                 <Tv className="h-3.5 w-3.5" />

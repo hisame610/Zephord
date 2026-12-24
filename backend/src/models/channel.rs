@@ -8,7 +8,10 @@ pub struct Channel {
     pub server_id: Uuid,
     pub name: String,
     pub kind: String,
+    pub topic: Option<String>,
     pub position: i32,
+    #[sqlx(default)]
+    pub is_private: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -19,7 +22,10 @@ pub struct ChannelWithMeta {
     pub server_id: Uuid,
     pub name: String,
     pub kind: String,
+    pub topic: Option<String>,
     pub position: i32,
+    #[sqlx(default)]
+    pub is_private: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub unread_count: i64,
@@ -35,7 +41,9 @@ impl From<Channel> for ChannelWithMeta {
             server_id: channel.server_id,
             name: channel.name,
             kind: channel.kind,
+            topic: channel.topic,
             position: channel.position,
+            is_private: channel.is_private,
             created_at: channel.created_at,
             updated_at: channel.updated_at,
             unread_count: 0,

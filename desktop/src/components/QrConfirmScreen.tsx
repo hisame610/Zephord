@@ -24,7 +24,13 @@ export function QrConfirmScreen({
   onDone,
 }: QrConfirmScreenProps) {
   const [phase, setPhase] = useState<
-    "scanning" | "ready" | "submitting" | "approved" | "cancelled" | "error"
+    | "scanning"
+    | "ready"
+    | "approving"
+    | "cancelling"
+    | "approved"
+    | "cancelled"
+    | "error"
   >("scanning");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -53,7 +59,7 @@ export function QrConfirmScreen({
 
   const handleApprove = async () => {
     if (phase !== "ready") return;
-    setPhase("submitting");
+    setPhase("approving");
     setErrorMessage(null);
     try {
       await api.approveQrLogin(token, ticket);
@@ -67,8 +73,8 @@ export function QrConfirmScreen({
   };
 
   const handleCancel = async () => {
-    if (phase === "submitting") return;
-    setPhase("submitting");
+    if (phase !== "ready") return;
+    setPhase("cancelling");
     try {
       await api.cancelQrLogin(token, ticket);
     } catch {
@@ -103,7 +109,9 @@ export function QrConfirmScreen({
           </div>
         )}
 
-        {(phase === "ready" || phase === "submitting") && (
+        {(phase === "ready" ||
+          phase === "approving" ||
+          phase === "cancelling") && (
           <div className="space-y-5">
             <div>
               <h1 className="text-lg font-bold text-white">
@@ -134,19 +142,22 @@ export function QrConfirmScreen({
             <div className="flex flex-col gap-2.5 sm:flex-row">
               <button
                 type="button"
-                disabled={phase === "submitting"}
+                disabled={phase !== "ready"}
                 onClick={() => void handleCancel()}
-                className="flex-1 rounded-xl border border-white/10 bg-white/5 py-2.5 text-sm font-semibold text-[#dbdee1] transition hover:bg-white/10 disabled:opacity-50"
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/5 py-2.5 text-sm font-semibold text-[#dbdee1] transition hover:bg-white/10 disabled:opacity-50"
               >
+                {phase === "cancelling" && (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                )}
                 Hủy bỏ
               </button>
               <button
                 type="button"
-                disabled={phase === "submitting"}
+                disabled={phase !== "ready"}
                 onClick={() => void handleApprove()}
                 className="btn-accent-gradient flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition disabled:opacity-60"
               >
-                {phase === "submitting" && (
+                {phase === "approving" && (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 )}
                 Xác nhận đăng nhập

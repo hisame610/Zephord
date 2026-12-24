@@ -15,6 +15,7 @@ use crate::{
         dm::{BlockedUserResponse, FriendsOverviewResponse, FriendshipItemResponse},
         user::{PublicUserProfile, User},
     },
+    routes::dms::end_dm_call_between_users,
     state::AppState,
     ws::{hub::WsHub, protocol::ServerWsEvent},
 };
@@ -177,6 +178,7 @@ pub async fn list_friends(
         END
         WHERE f.user_low_id = $1 OR f.user_high_id = $1
         ORDER BY f.updated_at DESC
+        LIMIT 500
         "#
     );
 
@@ -189,6 +191,7 @@ pub async fn list_friends(
         INNER JOIN users u ON u.id = ub.blocked_id
         WHERE ub.blocker_id = $1
         ORDER BY ub.created_at DESC
+        LIMIT 500
         "#
     );
 
@@ -636,6 +639,8 @@ pub async fn block_user(
     .await?;
 
     tx.commit().await?;
+
+    end_dm_call_between_users(&state, me, target_user_id, me);
 
     let block_event = ServerWsEvent::UserBlockUpdated {
         blocker_id: me,

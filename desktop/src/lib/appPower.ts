@@ -79,7 +79,13 @@ export function initAppPowerMonitor(): () => void {
     recomputeBackgroundPaused();
   };
 
+  let blurTimer: number | null = null;
+
   const handleWindowFocus = () => {
+    if (blurTimer !== null) {
+      window.clearTimeout(blurTimer);
+      blurTimer = null;
+    }
     docHidden = document.hidden;
     hiddenToTray = false;
     windowMinimized = false;
@@ -87,7 +93,13 @@ export function initAppPowerMonitor(): () => void {
   };
 
   const handleWindowBlur = () => {
-    void checkTauriMinimized();
+    if (blurTimer !== null) {
+      window.clearTimeout(blurTimer);
+    }
+    blurTimer = window.setTimeout(() => {
+      blurTimer = null;
+      void checkTauriMinimized();
+    }, 120);
   };
 
   document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -136,6 +148,10 @@ export function initAppPowerMonitor(): () => void {
 
   return () => {
     disposed = true;
+    if (blurTimer !== null) {
+      window.clearTimeout(blurTimer);
+      blurTimer = null;
+    }
     document.removeEventListener("visibilitychange", handleVisibilityChange);
     window.removeEventListener("focus", handleWindowFocus);
     window.removeEventListener("blur", handleWindowBlur);

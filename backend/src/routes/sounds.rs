@@ -1,4 +1,3 @@
-use anyhow::{anyhow, Context};
 use axum::{
     extract::{Multipart, Path, State},
     http::StatusCode,
@@ -11,7 +10,13 @@ use crate::{
     error::{AppError, AppResult},
     models::sound::ServerSound,
     permissions::{has_permission, load_member_perm_context, perm},
-    routes::permissions::get_server_member_ids,
+    routes::{
+        permissions::get_server_member_ids,
+        uploads::{
+            spawn_delete_supabase_object_if_owned, upload_object_to_supabase,
+            validate_strict_audio_bytes,
+        },
+    },
     state::AppState,
     ws::protocol::ServerWsEvent,
 };
@@ -19,16 +24,17 @@ use crate::{
 const MAX_SOUND_BYTES: usize = 1024 * 1024;
 const MAX_SOUNDS_PER_SERVER: i64 = 24;
 
-fn sanitize_sound_filename(raw: &str) -> String {
+fn sanitize_sound_stem(raw: &str) -> String {
     let base = raw
         .rsplit(['/', '\\'])
         .find(|s| !s.is_empty())
-        .unwrap_or("sound.mp3");
+        .unwrap_or("sound");
+    let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
 
-    let mut cleaned: String = base
+    let mut cleaned: String = stem
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                 c
             } else {
                 '_'
@@ -36,54 +42,17 @@ fn sanitize_sound_filename(raw: &str) -> String {
         })
         .collect();
 
-    while cleaned.starts_with('.') {
+    while cleaned.starts_with('_') && cleaned.len() > 1 {
         cleaned.remove(0);
     }
 
     if cleaned.is_empty() {
-        return "sound.mp3".to_string();
+        return "sound".to_string();
     }
-
-    if cleaned.len() > 100 {
-        if let Some(dot_idx) = cleaned.rfind('.') {
-            let ext = &cleaned[dot_idx..];
-            if ext.len() <= 10 {
-                let stem_len = 100 - ext.len();
-                return format!("{}{}", &cleaned[..stem_len], ext);
-            }
-        }
-        cleaned.truncate(100);
+    if cleaned.len() > 80 {
+        cleaned.truncate(80);
     }
-
     cleaned
-}
-
-fn validate_sound_format(filename: &str, raw_content_type: &str) -> AppResult<String> {
-    let lower_name = filename.to_ascii_lowercase();
-    let lower_ct = raw_content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-
-    if lower_name.ends_with(".mp3") || lower_ct == "audio/mpeg" || lower_ct == "audio/mp3" {
-        return Ok("audio/mpeg".to_string());
-    }
-    if lower_name.ends_with(".ogg") || lower_ct == "audio/ogg" || lower_ct == "application/ogg" {
-        return Ok("audio/ogg".to_string());
-    }
-    if lower_name.ends_with(".wav")
-        || lower_ct == "audio/wav"
-        || lower_ct == "audio/x-wav"
-        || lower_ct == "audio/wave"
-    {
-        return Ok("audio/wav".to_string());
-    }
-
-    Err(AppError::BadRequest(
-        "Tệp vượt quá dung lượng cho phép hoặc không đúng định dạng hỗ trợ.".to_string(),
-    ))
 }
 
 pub async fn list_sounds(
@@ -126,17 +95,6 @@ pub async fn create_sound(
             "Bạn không có quyền thêm âm thanh vào Soundboard của máy chủ này.".to_string(),
         ));
     }
-
-    let supabase_url = state
-        .config
-        .supabase_url
-        .as_deref()
-        .ok_or_else(|| AppError::Internal(anyhow!("SUPABASE_URL is not configured")))?;
-    let service_key = state
-        .config
-        .supabase_service_key
-        .as_deref()
-        .ok_or_else(|| AppError::Internal(anyhow!("SUPABASE_SERVICE_KEY is not configured")))?;
 
     let existing_count =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM server_sounds WHERE server_id = $1")
@@ -222,33 +180,12 @@ pub async fn create_sound(
         ));
     }
 
-    let content_type = validate_sound_format(&original_name, &raw_content_type)?;
-    let sanitized = sanitize_sound_filename(&original_name);
-    let object_path = format!("sounds/{}/{}_{}", server_id, Uuid::new_v4(), sanitized);
-    let bucket = &state.config.supabase_bucket;
-    let upload_url = format!("{supabase_url}/storage/v1/object/{bucket}/{object_path}");
-    let public_url = format!("{supabase_url}/storage/v1/object/public/{bucket}/{object_path}");
-
-    let response = state
-        .http_client
-        .post(&upload_url)
-        .header("apikey", service_key)
-        .header("Authorization", format!("Bearer {service_key}"))
-        .header("Content-Type", &content_type)
-        .header("x-upsert", "true")
-        .body(bytes)
-        .send()
-        .await
-        .context("Failed to connect to Supabase Storage")?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        tracing::error!(status = %status, body = %body, "Supabase Storage sound upload failed");
-        return Err(AppError::Internal(anyhow!(
-            "Failed to upload sound to storage (status {status})"
-        )));
-    }
+    let (content_type, ext) =
+        validate_strict_audio_bytes(&bytes, &original_name, &raw_content_type, "Tệp âm thanh")?;
+    let stem = sanitize_sound_stem(&original_name);
+    let object_path = format!("sounds/{}/{}_{}.{}", server_id, Uuid::new_v4(), stem, ext);
+    let public_url =
+        upload_object_to_supabase(&state, &object_path, content_type, bytes).await?;
 
     let sound = sqlx::query_as::<_, ServerSound>(
         r#"
@@ -272,6 +209,23 @@ pub async fn create_sound(
         .ws_hub
         .broadcast_to_users(&member_ids, &ServerWsEvent::SoundboardUpdated { server_id });
 
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "sound.create",
+            target_type: "sound",
+            target_id: Some(sound.id.to_string()),
+            target_name: Some(sound.name.clone()),
+            reason: None,
+            metadata: serde_json::json!({
+                "emoji": sound.emoji,
+            }),
+        },
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(sound)))
 }
 
@@ -281,6 +235,7 @@ pub async fn delete_sound(
     Path((server_id, sound_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<serde_json::Value>> {
     let ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    ctx.ensure_not_timed_out()?;
 
     let sound = sqlx::query_as::<_, ServerSound>(
         r#"
@@ -314,11 +269,28 @@ pub async fn delete_sound(
         .await?;
 
     state.ws_hub.remove_cached_sound(sound_id);
+    let sound_prefix = format!("sounds/{server_id}/");
+    spawn_delete_supabase_object_if_owned(&state, &sound.audio_url, &[&sound_prefix]);
 
     let member_ids = get_server_member_ids(&state.pool, server_id).await?;
     state
         .ws_hub
         .broadcast_to_users(&member_ids, &ServerWsEvent::SoundboardUpdated { server_id });
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "sound.delete",
+            target_type: "sound",
+            target_id: Some(sound_id.to_string()),
+            target_name: Some(sound.name),
+            reason: None,
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await;
 
     Ok(Json(serde_json::json!({
         "deleted": true,

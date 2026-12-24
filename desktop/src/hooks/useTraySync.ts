@@ -94,7 +94,19 @@ export function useTraySync(enabled: boolean): void {
 
   // 1. Đồng bộ trạng thái Frontend -> Rust (debounce 150ms)
   useEffect(() => {
-    if (!enabled || !isTauriRuntime()) return;
+    if (!isTauriRuntime()) return;
+
+    if (!enabled) {
+      void updateTrayState({
+        unread_count: 0,
+        is_in_voice: false,
+        is_muted: false,
+        is_deafened: false,
+        user_status: "invisible",
+        voice_label: null,
+      });
+      return;
+    }
 
     const timer = window.setTimeout(() => {
       void updateTrayState({

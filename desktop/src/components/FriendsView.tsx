@@ -75,6 +75,7 @@ export function FriendsView() {
   const [addBusy, setAddBusy] = useState(false);
   const [addSuccess, setAddSuccess] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [moreMenu, setMoreMenu] = useState<FriendMoreMenuState | null>(null);
   const [moreCoords, setMoreCoords] = useState<{
@@ -183,12 +184,23 @@ export function FriendsView() {
   const handleConfirmSubmit = async () => {
     if (!token || !confirmAction || confirmBusy) return;
     setConfirmBusy(true);
+    setActionError(null);
     try {
       if (confirmAction.kind === "unfriend") {
         await removeFriend(token, confirmAction.userId);
       } else {
         await blockUser(token, confirmAction.userId);
       }
+      setConfirmAction(null);
+    } catch (err) {
+      setActionError(
+        formatVietnameseError(
+          err,
+          confirmAction.kind === "block"
+            ? "Không thể chặn người dùng."
+            : "Không thể hủy kết bạn.",
+        ),
+      );
       setConfirmAction(null);
     } finally {
       setConfirmBusy(false);
@@ -205,7 +217,7 @@ export function FriendsView() {
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-[#313338]">
       {/* Top Header Bar with 5 Tabs */}
-      <header className="flex h-12 shrink-0 flex-wrap items-center gap-2 border-b border-[#1e1f22] px-4">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-[#1e1f22] px-4 py-1.5">
         <div className="flex items-center gap-2 pr-2 font-bold text-white">
           <Users className="h-4 w-4 text-[#e879f9]" />
           <span className="text-sm">Bạn bè</span>
@@ -258,6 +270,18 @@ export function FriendsView() {
 
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-5">
+        {actionError && (
+          <div className="mx-auto mb-4 flex max-w-3xl items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3.5 py-2 text-xs text-rose-200">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="shrink-0 font-semibold text-rose-200 hover:text-white"
+            >
+              Đóng
+            </button>
+          </div>
+        )}
         {activeFriendsTab === "add" ? (
           <div className="mx-auto max-w-2xl space-y-5">
             <div className="rounded-2xl border border-purple-500/20 bg-[#1c152b] p-6">
@@ -283,7 +307,7 @@ export function FriendsView() {
                     if (addError) setAddError(null);
                     if (addSuccess) setAddSuccess(null);
                   }}
-                  placeholder="Nhập tên đăng nhập (ví dụ: hisame)..."
+                  placeholder="Nhập tên đăng nhập (ví dụ: ten_cua_ban)..."
                   className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder-[#7c6ea8] outline-none"
                 />
                 <button
@@ -376,15 +400,27 @@ export function FriendsView() {
                                 onClick={async () => {
                                   if (!token) return;
                                   setActionBusyId(req.id);
+                                  setActionError(null);
                                   try {
                                     await acceptFriendRequest(token, req.id);
+                                  } catch (err) {
+                                    setActionError(
+                                      formatVietnameseError(
+                                        err,
+                                        "Không thể chấp nhận lời mời kết bạn.",
+                                      ),
+                                    );
                                   } finally {
                                     setActionBusyId(null);
                                   }
                                 }}
                                 className="inline-flex items-center gap-1 rounded-lg bg-[#23a55a] px-3 py-1.5 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
                               >
-                                <Check className="h-3.5 w-3.5" />
+                                {busy ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="h-3.5 w-3.5" />
+                                )}
                                 <span>Chấp nhận</span>
                               </button>
                               <button
@@ -394,15 +430,27 @@ export function FriendsView() {
                                 onClick={async () => {
                                   if (!token) return;
                                   setActionBusyId(req.id);
+                                  setActionError(null);
                                   try {
                                     await removeFriend(token, req.peer.id);
+                                  } catch (err) {
+                                    setActionError(
+                                      formatVietnameseError(
+                                        err,
+                                        "Không thể từ chối lời mời kết bạn.",
+                                      ),
+                                    );
                                   } finally {
                                     setActionBusyId(null);
                                   }
                                 }}
                                 className="inline-flex items-center gap-1 rounded-lg border border-purple-500/20 bg-[#161122] px-3 py-1.5 text-xs font-semibold text-[#c4b5fd] transition hover:bg-rose-500/20 hover:text-rose-200 disabled:opacity-50"
                               >
-                                <X className="h-3.5 w-3.5" />
+                                {busy ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <X className="h-3.5 w-3.5" />
+                                )}
                                 <span>Từ chối</span>
                               </button>
                             </div>
@@ -462,15 +510,27 @@ export function FriendsView() {
                               onClick={async () => {
                                 if (!token) return;
                                 setActionBusyId(req.id);
+                                setActionError(null);
                                 try {
                                   await removeFriend(token, req.peer.id);
+                                } catch (err) {
+                                  setActionError(
+                                    formatVietnameseError(
+                                      err,
+                                      "Không thể thu hồi lời mời kết bạn.",
+                                    ),
+                                  );
                                 } finally {
                                   setActionBusyId(null);
                                 }
                               }}
                               className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-purple-500/20 bg-[#161122] px-3 py-1.5 text-xs font-semibold text-[#c4b5fd] transition hover:bg-rose-500/20 hover:text-rose-200 disabled:opacity-50"
                             >
-                              <X className="h-3.5 w-3.5" />
+                              {busy ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <X className="h-3.5 w-3.5" />
+                              )}
                               <span>Thu hồi</span>
                             </button>
                           </div>
@@ -527,15 +587,27 @@ export function FriendsView() {
                         onClick={async () => {
                           if (!token) return;
                           setActionBusyId(item.user.id);
+                          setActionError(null);
                           try {
                             await unblockUser(token, item.user.id);
+                          } catch (err) {
+                            setActionError(
+                              formatVietnameseError(
+                                err,
+                                "Không thể gỡ chặn người dùng.",
+                              ),
+                            );
                           } finally {
                             setActionBusyId(null);
                           }
                         }}
                         className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-purple-500/25 bg-[#251c38] px-3 py-1.5 text-xs font-semibold text-[#ede9fe] transition hover:border-[#d946ef] hover:text-white disabled:opacity-50"
                       >
-                        <ShieldOff className="h-3.5 w-3.5 text-[#e879f9]" />
+                        {busy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#e879f9]" />
+                        ) : (
+                          <ShieldOff className="h-3.5 w-3.5 text-[#e879f9]" />
+                        )}
                         <span>Gỡ chặn</span>
                       </button>
                     </div>
@@ -560,6 +632,8 @@ export function FriendsView() {
                 <button
                   type="button"
                   onClick={() => setFilterText("")}
+                  title="Xóa tìm kiếm"
+                  aria-label="Xóa tìm kiếm"
                   className="text-[#9a8ec2] hover:text-white"
                 >
                   <X className="h-4 w-4" />

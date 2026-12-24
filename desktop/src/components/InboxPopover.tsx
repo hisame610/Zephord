@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AtSign, CheckCheck, Hash, Inbox } from "lucide-react";
+import { AtSign, CheckCheck, Hash, Inbox, Loader2, Volume2 } from "lucide-react";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useNotificationStore } from "../stores/notificationStore";
 import { useSocialStore } from "../stores/useSocialStore";
-import type { InboxNotification, NotificationKind } from "../types/api";
+import type {
+  ChannelKind,
+  InboxNotification,
+  NotificationKind,
+} from "../types/api";
 import { Avatar } from "./Avatar";
 
 interface InboxPopoverProps {
@@ -38,6 +43,8 @@ function kindLabel(kind: NotificationKind): string {
 
 export function InboxPopover({ onClose }: InboxPopoverProps) {
   const [activeTab, setActiveTab] = useState<"mentions" | "unread">("mentions");
+  const [loadingInbox, setLoadingInbox] = useState(false);
+  const [inboxError, setInboxError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const token = useAuthStore((s) => s.token);
@@ -59,9 +66,24 @@ export function InboxPopover({ onClose }: InboxPopoverProps) {
   const fetchInbox = useNotificationStore((s) => s.fetchInbox);
 
   useEffect(() => {
-    if (token) {
-      void fetchInbox(token);
-    }
+    if (!token) return;
+    let active = true;
+    setLoadingInbox(true);
+    setInboxError(null);
+    void Promise.resolve(fetchInbox(token))
+      .catch((err) => {
+        if (active) {
+          setInboxError(
+            formatVietnameseError(err, "Không thể tải hộp thư thông báo."),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingInbox(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [token, fetchInbox]);
 
   useEffect(() => {
@@ -90,18 +112,20 @@ export function InboxPopover({ onClose }: InboxPopoverProps) {
     const list: Array<{
       channelId: string;
       channelName: string;
+      channelKind: ChannelKind;
       serverId: string;
       serverName: string;
     }> = [];
     for (const server of servers) {
       if (mutedServerIds.includes(server.id)) continue;
       for (const ch of server.channels) {
-        if (ch.kind !== "text") continue;
+        if (ch.kind !== "text" && ch.kind !== "voice") continue;
         if (ch.muted || mutedChannelIds.includes(ch.id)) continue;
-        if (unreadByChannel[ch.id]) {
+        if (unreadByChannel[ch.id] || ch.unread_count > 0) {
           list.push({
             channelId: ch.id,
             channelName: ch.name,
+            channelKind: ch.kind,
             serverId: server.id,
             serverName: server.name,
           });
@@ -206,7 +230,16 @@ export function InboxPopover({ onClose }: InboxPopoverProps) {
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-2">
         {activeTab === "mentions" ? (
-          inboxItems.length === 0 ? (
+          loadingInbox && inboxItems.length === 0 ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-[#9A8EC2]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#e879f9]" />
+              <span>Đang tải thông báo...</span>
+            </div>
+          ) : inboxError && inboxItems.length === 0 ? (
+            <div className="mx-2 my-6 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-center text-xs text-rose-200">
+              {inboxError}
+            </div>
+          ) : inboxItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
               <Inbox className="h-8 w-8 text-[#6f6396]" />
               <p className="text-xs font-medium text-[#9A8EC2]">
@@ -265,7 +298,7 @@ export function InboxPopover({ onClose }: InboxPopoverProps) {
           <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
             <CheckCheck className="h-8 w-8 text-[#6f6396]" />
             <p className="text-xs font-medium text-[#9A8EC2]">
-              Bạn đã đọc hết tất cả kênh văn bản.
+              Bạn đã đọc hết tất cả các kênh.
             </p>
           </div>
         ) : (
@@ -283,7 +316,11 @@ export function InboxPopover({ onClose }: InboxPopoverProps) {
                   className="min-w-0 flex-1 text-left"
                 >
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                    <Hash className="h-3.5 w-3.5 shrink-0 text-[#e879f9]" />
+                    {ch.channelKind === "voice" ? (
+                      <Volume2 className="h-3.5 w-3.5 shrink-0 text-[#23a55a]" />
+                    ) : (
+                      <Hash className="h-3.5 w-3.5 shrink-0 text-[#e879f9]" />
+                    )}
                     <span className="truncate">{ch.channelName}</span>
                   </div>
                   <p className="truncate pl-5 text-[11px] text-[#9A8EC2]">

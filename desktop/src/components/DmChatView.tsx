@@ -28,6 +28,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -94,12 +95,17 @@ interface DmMessageItemProps {
   token: string | null;
   currentUserId: string | null;
   currentUsername: string | null;
+  currentDisplayName: string;
+  peerDisplayName: string;
   senderDisplayName: string;
   senderAvatarUrl: string | null;
   isHighlighted: boolean;
   isGroupedWithPrev: boolean;
   isGroupedWithNext: boolean;
   isBlocked: boolean;
+  isExternalEditing?: boolean;
+  onStartEdit?: (messageId: string) => void;
+  onCancelEdit?: () => void;
   onReply: (msg: DmMessage) => void;
   onJumpToMessage: (messageId: string) => void;
   onOpenProfile: (userId: string, rect: DOMRect) => void;
@@ -113,12 +119,17 @@ const DmMessageItem = memo(function DmMessageItem({
   token,
   currentUserId,
   currentUsername,
+  currentDisplayName,
+  peerDisplayName,
   senderDisplayName,
   senderAvatarUrl,
   isHighlighted,
   isGroupedWithPrev,
   isGroupedWithNext,
   isBlocked,
+  isExternalEditing = false,
+  onStartEdit,
+  onCancelEdit,
   onReply,
   onJumpToMessage,
   onOpenProfile,
@@ -131,6 +142,9 @@ const DmMessageItem = memo(function DmMessageItem({
 
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [pinToolbarInside, setPinToolbarInside] = useState(false);
   const [emojiPickerAnchor, setEmojiPickerAnchor] = useState<{
     rect: DOMRect;
@@ -138,6 +152,22 @@ const DmMessageItem = memo(function DmMessageItem({
   } | null>(null);
 
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (isExternalEditing && !isEditing) {
+      setIsEditing(true);
+      setEditingText(msg.content);
+    }
+  }, [isExternalEditing, isEditing, msg.content]);
+
+  useEffect(() => {
+    if (!isEditing) return;
+    const el = editTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [isEditing, editingText]);
 
   const setRowRef = useCallback(
     (el: HTMLDivElement | null) => {
@@ -224,12 +254,46 @@ const DmMessageItem = memo(function DmMessageItem({
         isGroupedWithNext ? "rounded-bl-md" : ""
       }`;
 
-  const submitEdit = async () => {
-    const trimmed = editingText.trim();
-    if (!trimmed || !token) return;
-    await editDmMessage(token, dmChannelId, msg.id, trimmed);
+  const cancelEdit = () => {
+    if (savingEdit) return;
     setIsEditing(false);
     setEditingText("");
+    setEditError(null);
+    onCancelEdit?.();
+  };
+
+  const submitEdit = async () => {
+    const trimmed = editingText.trim();
+    if (!trimmed || !token || savingEdit) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      await editDmMessage(token, dmChannelId, msg.id, trimmed);
+      setIsEditing(false);
+      setEditingText("");
+      onCancelEdit?.();
+    } catch (err) {
+      setEditError(
+        formatVietnameseError(err, "Không thể lưu chỉnh sửa tin nhắn."),
+      );
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const formatReactionTooltip = (userIds: string[] | undefined): string | undefined => {
+    if (!userIds || userIds.length === 0) return undefined;
+    const maxNames = 8;
+    const resolveName = (uid: string) => {
+      if (uid === currentUserId) return currentDisplayName;
+      return peerDisplayName;
+    };
+    const names = userIds.slice(0, maxNames).map(resolveName);
+    const remaining = userIds.length - maxNames;
+    if (remaining > 0) {
+      return `${names.join(", ")} và ${remaining} người khác`;
+    }
+    return names.join(", ");
   };
 
   return (
@@ -339,6 +403,7 @@ const DmMessageItem = memo(function DmMessageItem({
                     onClick={() => {
                       setIsEditing(true);
                       setEditingText(msg.content);
+                      onStartEdit?.(msg.id);
                     }}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
                   >
@@ -349,10 +414,14 @@ const DmMessageItem = memo(function DmMessageItem({
                 {isSelf && (
                   <button
                     type="button"
-                    title="Xóa tin nhắn"
-                    onClick={() => {
-                      if (token) {
-                        void deleteDmMessage(token, dmChannelId, msg.id);
+                    title="Xóa tin nhắn (Giữ Shift để xóa nhanh)"
+                    onClick={(e) => {
+                      if (e.shiftKey) {
+                        if (token) {
+                          void deleteDmMessage(token, dmChannelId, msg.id);
+                        }
+                      } else {
+                        setShowDeleteConfirm(true);
                       }
                     }}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-rose-400"
@@ -404,42 +473,52 @@ const DmMessageItem = memo(function DmMessageItem({
           )}
 
           {isEditing ? (
-            <div className="flex w-full min-w-[260px] items-center gap-2 rounded-2xl border border-[#d946ef] bg-[#161122] px-3 py-2">
-              <input
-                type="text"
-                autoFocus
-                value={editingText}
-                onChange={(e) => setEditingText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void submitEdit();
-                  } else if (e.key === "Escape") {
-                    setIsEditing(false);
-                    setEditingText("");
-                  }
-                }}
-                className="flex-1 bg-transparent text-sm text-white outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => void submitEdit()}
-                className="rounded-md bg-[#23a55a] p-1.5 text-white hover:opacity-90"
-                title="Lưu"
-              >
-                <Check className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsEditing(false);
-                  setEditingText("");
-                }}
-                className="rounded-md bg-[#2e2246] p-1.5 text-[#ede9fe] hover:text-white"
-                title="Hủy"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+            <div className="flex w-full min-w-0 max-w-full flex-col gap-1">
+              <div className="flex w-full min-w-0 max-w-full items-end gap-2 rounded-2xl border border-[#d946ef] bg-[#161122] px-3 py-2">
+                <textarea
+                  ref={editTextareaRef}
+                  autoFocus
+                  rows={1}
+                  disabled={savingEdit}
+                  value={editingText}
+                  onChange={(e) => setEditingText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void submitEdit();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      cancelEdit();
+                    }
+                  }}
+                  className="max-h-40 flex-1 resize-none bg-transparent text-sm leading-relaxed text-white outline-none disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  disabled={savingEdit || !editingText.trim()}
+                  onClick={() => void submitEdit()}
+                  className="rounded-md bg-[#23a55a] p-1.5 text-white hover:opacity-90 disabled:opacity-50"
+                  title="Lưu (Enter)"
+                >
+                  {savingEdit ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={cancelEdit}
+                  className="rounded-md bg-[#2e2246] p-1.5 text-[#ede9fe] hover:text-white disabled:opacity-50"
+                  title="Hủy (Esc)"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {editError && (
+                <p className="px-1 text-[11px] text-rose-300">{editError}</p>
+              )}
             </div>
           ) : (
             <div
@@ -502,6 +581,7 @@ const DmMessageItem = memo(function DmMessageItem({
                   key={reaction.emoji}
                   type="button"
                   disabled={isBlocked}
+                  title={formatReactionTooltip(reaction.user_ids)}
                   onClick={() => {
                     if (!isBlocked && token) {
                       void toggleDmReaction(
@@ -590,6 +670,21 @@ const DmMessageItem = memo(function DmMessageItem({
             </button>
           ))}
       </div>
+
+      <ZephordConfirmModal
+        open={showDeleteConfirm}
+        variant="danger"
+        title="Xóa tin nhắn?"
+        description="Bạn có chắc chắn muốn xóa tin nhắn này không? Hành động này không thể hoàn tác."
+        confirmLabel="Xóa tin nhắn"
+        onCancel={() => setShowDeleteConfirm(false)}
+        onConfirm={() => {
+          setShowDeleteConfirm(false);
+          if (token) {
+            void deleteDmMessage(token, dmChannelId, msg.id);
+          }
+        }}
+      />
     </div>
   );
 });
@@ -719,6 +814,8 @@ export function DmChatView() {
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [socialBusy, setSocialBusy] = useState(false);
+  const [socialError, setSocialError] = useState<string | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
   const dmImages = useMemo<Array<LightboxImage & { id: string }>>(() => {
@@ -783,10 +880,27 @@ export function DmChatView() {
   useEffect(() => {
     setReplyTo(null);
     setComposerError(null);
+    setSocialError(null);
+    setEditingMessageId(null);
     setComposerPicker(null);
     setShowSearch(false);
     setJumpNotice(null);
   }, [activeDmChannelId]);
+
+  useEffect(() => {
+    if (!token || !activeDmChannelId) return;
+    const syncRead = () => {
+      useSocialStore
+        .getState()
+        .markDmReadIfNeeded(token, activeDmChannelId);
+    };
+    window.addEventListener("focus", syncRead);
+    document.addEventListener("visibilitychange", syncRead);
+    return () => {
+      window.removeEventListener("focus", syncRead);
+      document.removeEventListener("visibilitychange", syncRead);
+    };
+  }, [token, activeDmChannelId]);
 
   useEffect(() => {
     return () => {
@@ -796,19 +910,76 @@ export function DmChatView() {
     };
   }, []);
 
-  const prevMsgCountRef = useRef(0);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const pendingScrollAdjustRef = useRef<{
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
+  const prevLastMessageIdRef = useRef<string | null>(null);
   const prevChannelRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    isNearBottomRef.current = true;
+    pendingScrollAdjustRef.current = null;
+    prevLastMessageIdRef.current = null;
+  }, [activeDmChannelId]);
+
+  useLayoutEffect(() => {
+    const pending = pendingScrollAdjustRef.current;
+    const el = scrollContainerRef.current;
+    if (!pending || !el) return;
+    const diff = el.scrollHeight - pending.prevScrollHeight;
+    if (diff > 0) {
+      el.scrollTop = pending.prevScrollTop + diff;
+    }
+    pendingScrollAdjustRef.current = null;
+  }, [messages]);
+
   useEffect(() => {
     const channelChanged = prevChannelRef.current !== activeDmChannelId;
-    const grew = messages.length > prevMsgCountRef.current;
-    prevChannelRef.current = activeDmChannelId;
-    prevMsgCountRef.current = messages.length;
-    if (channelChanged || grew) {
-      messagesEndRef.current?.scrollIntoView({
-        behavior: channelChanged || gamingMode ? "auto" : "smooth",
-      });
+    if (channelChanged) {
+      prevChannelRef.current = activeDmChannelId;
+      prevLastMessageIdRef.current = null;
+      isNearBottomRef.current = true;
+      pendingScrollAdjustRef.current = null;
     }
-  }, [activeDmChannelId, messages.length, gamingMode]);
+
+    const lastMsg = messages[messages.length - 1] ?? null;
+    const lastId = lastMsg?.id ?? null;
+    if (lastId && lastId !== prevLastMessageIdRef.current) {
+      const isInitialLoad = prevLastMessageIdRef.current === null;
+      const isOwnMessage = Boolean(
+        currentUser?.id && lastMsg?.sender_id === currentUser.id,
+      );
+      if (isInitialLoad || isNearBottomRef.current || isOwnMessage) {
+        messagesEndRef.current?.scrollIntoView({
+          behavior:
+            isInitialLoad || channelChanged || gamingMode ? "auto" : "smooth",
+        });
+      }
+    }
+    prevLastMessageIdRef.current = lastId;
+  }, [activeDmChannelId, messages, gamingMode, currentUser?.id]);
+
+  const handleDmListScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceToBottom < 120;
+  }, []);
+
+  const handleLoadOlderDmMessages = useCallback(async () => {
+    if (!token || !activeChannel) return;
+    const el = scrollContainerRef.current;
+    if (el) {
+      pendingScrollAdjustRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+    }
+    await loadOlderDmMessages(token, activeChannel.id);
+  }, [token, activeChannel, loadOlderDmMessages]);
 
   const registerRef = useCallback((id: string, el: HTMLDivElement | null) => {
     if (el) {
@@ -956,6 +1127,8 @@ export function DmChatView() {
     const trimmed = gifUrl.trim();
     if (!trimmed) return;
     setComposerError(null);
+    setSocialError(null);
+    setEditingMessageId(null);
     try {
       await sendDmMessage(token, activeChannel.id, {
         content: trimmed,
@@ -987,6 +1160,8 @@ export function DmChatView() {
     if (!trimmed && pendingFiles.length === 0) return;
 
     setComposerError(null);
+    setSocialError(null);
+    setEditingMessageId(null);
     setUploadingFiles(true);
     try {
       const attachmentIds: string[] = [];
@@ -1068,6 +1243,20 @@ export function DmChatView() {
         e.preventDefault();
         setCursorPos(0);
         return;
+      }
+    }
+
+    if (e.key === "ArrowUp" && draft.length === 0 && currentUser?.id) {
+      const dmMessages = activeDmChannelId
+        ? (dmMessagesByChannel[activeDmChannelId] ?? EMPTY_DM_MESSAGES)
+        : EMPTY_DM_MESSAGES;
+      for (let i = dmMessages.length - 1; i >= 0; i -= 1) {
+        const candidate = dmMessages[i];
+        if (candidate.sender_id === currentUser.id) {
+          e.preventDefault();
+          setEditingMessageId(candidate.id);
+          return;
+        }
       }
     }
 
@@ -1370,6 +1559,8 @@ export function DmChatView() {
 
           {/* Messages Scroll Container */}
           <div
+            ref={scrollContainerRef}
+            onScroll={handleDmListScroll}
             data-chat-scroll-container="true"
             className="flex-1 overflow-y-auto px-4 py-4"
           >
@@ -1379,7 +1570,7 @@ export function DmChatView() {
                   type="button"
                   disabled={isLoadingMessages}
                   onClick={() => {
-                    if (token) void loadOlderDmMessages(token, activeChannel.id);
+                    void handleLoadOlderDmMessages();
                   }}
                   className="rounded-lg bg-[#251c38] px-3 py-1.5 text-xs font-medium text-[#c4b5fd] transition hover:bg-[#2e2246] hover:text-white disabled:opacity-50"
                 >
@@ -1446,6 +1637,8 @@ export function DmChatView() {
                       token={token}
                       currentUserId={currentUser?.id ?? null}
                       currentUsername={currentUser?.username ?? null}
+                      currentDisplayName={myName}
+                      peerDisplayName={peerName}
                       senderDisplayName={isSelfMsg ? myName : peerName}
                       senderAvatarUrl={
                         isSelfMsg
@@ -1456,6 +1649,9 @@ export function DmChatView() {
                       isGroupedWithPrev={isGroupedWithPrev}
                       isGroupedWithNext={isGroupedWithNext}
                       isBlocked={isBlocked}
+                      isExternalEditing={editingMessageId === msg.id}
+                      onStartEdit={(id) => setEditingMessageId(id)}
+                      onCancelEdit={() => setEditingMessageId(null)}
                       onReply={(targetMsg) => {
                         setReplyTo(targetMsg);
                         textareaRef.current?.focus();
@@ -1480,6 +1676,20 @@ export function DmChatView() {
             </div>
           )}
 
+          {socialError && (
+            <div className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+              <span className="min-w-0 flex-1">{socialError}</span>
+              <button
+                type="button"
+                onClick={() => setSocialError(null)}
+                aria-label="Đóng thông báo lỗi"
+                className="rounded p-0.5 text-rose-300 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Composer or Block Banner */}
           {isBlocked ? (
             <div className="border-t border-[#1e1f22] bg-[#161122] px-4 py-3">
@@ -1499,8 +1709,16 @@ export function DmChatView() {
                     onClick={async () => {
                       if (!token) return;
                       setSocialBusy(true);
+                      setSocialError(null);
                       try {
                         await unblockUser(token, peer.id);
+                      } catch (err) {
+                        setSocialError(
+                          formatVietnameseError(
+                            err,
+                            "Không thể gỡ chặn người dùng.",
+                          ),
+                        );
                       } finally {
                         setSocialBusy(false);
                       }
@@ -1741,8 +1959,16 @@ export function DmChatView() {
                       onClick={async () => {
                         if (!token) return;
                         setSocialBusy(true);
+                        setSocialError(null);
                         try {
                           await unblockUser(token, peer.id);
+                        } catch (err) {
+                          setSocialError(
+                            formatVietnameseError(
+                              err,
+                              "Không thể gỡ chặn người dùng.",
+                            ),
+                          );
                         } finally {
                           setSocialBusy(false);
                         }
@@ -1776,8 +2002,16 @@ export function DmChatView() {
                           onClick={async () => {
                             if (!token) return;
                             setSocialBusy(true);
+                            setSocialError(null);
                             try {
                               await acceptFriendRequest(token, incomingReq.id);
+                            } catch (err) {
+                              setSocialError(
+                                formatVietnameseError(
+                                  err,
+                                  "Không thể chấp nhận lời mời kết bạn.",
+                                ),
+                              );
                             } finally {
                               setSocialBusy(false);
                             }
@@ -1794,8 +2028,16 @@ export function DmChatView() {
                           onClick={async () => {
                             if (!token) return;
                             setSocialBusy(true);
+                            setSocialError(null);
                             try {
                               await removeFriend(token, peer.id);
+                            } catch (err) {
+                              setSocialError(
+                                formatVietnameseError(
+                                  err,
+                                  "Không thể hủy lời mời kết bạn.",
+                                ),
+                              );
                             } finally {
                               setSocialBusy(false);
                             }
@@ -1812,10 +2054,18 @@ export function DmChatView() {
                           onClick={async () => {
                             if (!token) return;
                             setSocialBusy(true);
+                            setSocialError(null);
                             try {
                               await sendFriendRequest(token, {
                                 target_user_id: peer.id,
                               });
+                            } catch (err) {
+                              setSocialError(
+                                formatVietnameseError(
+                                  err,
+                                  "Không thể gửi lời mời kết bạn.",
+                                ),
+                              );
                             } finally {
                               setSocialBusy(false);
                             }
@@ -1840,6 +2090,18 @@ export function DmChatView() {
                       >
                         <Ban className="h-3.5 w-3.5" />
                         <span>Chặn</span>
+                      </button>
+                    </div>
+                  )}
+                  {socialError && (
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-200">
+                      <span className="min-w-0 flex-1">{socialError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSocialError(null)}
+                        className="shrink-0 text-rose-200 hover:text-white"
+                      >
+                        <X className="h-3 w-3" />
                       </button>
                     </div>
                   )}
@@ -1882,12 +2144,23 @@ export function DmChatView() {
         onConfirm={async () => {
           if (!token || !confirmState || confirmBusy) return;
           setConfirmBusy(true);
+          setSocialError(null);
           try {
             if (confirmState.kind === "unfriend") {
               await removeFriend(token, confirmState.userId);
             } else {
               await blockUser(token, confirmState.userId);
             }
+            setConfirmState(null);
+          } catch (err) {
+            setSocialError(
+              formatVietnameseError(
+                err,
+                confirmState.kind === "block"
+                  ? "Không thể chặn người dùng."
+                  : "Không thể hủy kết bạn.",
+              ),
+            );
             setConfirmState(null);
           } finally {
             setConfirmBusy(false);

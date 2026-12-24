@@ -24,6 +24,7 @@ import type {
   Role,
   ServerMember,
   ServerSound,
+  ServerSummary,
   ServerWithChannels,
   ServerWsEvent,
   VoicePresenceState,
@@ -161,17 +162,48 @@ interface ChatState {
   loadPins: (token: string, channelId: string) => Promise<void>;
 
   createServer: (token: string, name: string) => Promise<ServerWithChannels>;
+  updateServer: (
+    token: string,
+    serverId: string,
+    payload: {
+      name?: string;
+      icon_url?: string | null;
+      clear_icon?: boolean;
+    },
+  ) => Promise<ServerSummary>;
+  leaveServer: (token: string, serverId: string) => Promise<void>;
+  deleteServer: (
+    token: string,
+    serverId: string,
+    confirmName: string,
+  ) => Promise<void>;
   joinServerByInvite: (token: string, code: string) => Promise<ServerWithChannels>;
   createChannel: (
     token: string,
     serverId: string,
-    payload: { name: string; kind: ChannelKind },
+    payload: {
+      name: string;
+      kind: ChannelKind;
+      topic?: string | null;
+      is_private?: boolean;
+      allowed_role_ids?: string[];
+    },
   ) => Promise<Channel>;
+  updateChannel: (
+    token: string,
+    channelId: string,
+    payload: { name?: string; topic?: string | null },
+  ) => Promise<Channel>;
+  deleteChannel: (token: string, channelId: string) => Promise<void>;
   getServerInvite: (token: string, serverId: string) => Promise<Invite>;
   createInvite: (
     token: string,
     serverId: string,
-    payload?: { max_uses?: number; expires_in_hours?: number },
+    payload?: {
+      max_uses?: number | null;
+      expires_in_hours?: number | null;
+      force_new?: boolean;
+    },
   ) => Promise<Invite>;
 
   togglePinMessage: (
@@ -195,6 +227,8 @@ interface ChatState {
   retryMessage: (channelId: string, tempId: string) => void;
   dismissFailedMessage: (channelId: string, tempId: string) => void;
   editMessage: (messageId: string, content: string) => boolean;
+  editingMessageId: string | null;
+  setEditingMessageId: (messageId: string | null) => void;
   deleteMessage: (messageId: string) => boolean;
   toggleReaction: (
     channelId: string,
@@ -218,6 +252,7 @@ const pendingOpRollbacks = new Map<
 >();
 let serversSyncTimer: number | null = null;
 let soundToastTimer: number | null = null;
+let wsNoticeTimer: number | null = null;
 const recentSelfSoundPlays = new Map<string, number>();
 let lastLocalSoundPlayAt = 0;
 let channelCacheLru: string[] = [];
@@ -386,7 +421,86 @@ function patchMessagesInChannels(
 function pickDefaultTextChannel(server: ServerWithChannels | undefined): string | null {
   if (!server) return null;
   const textChannel = server.channels.find((c) => c.kind === "text");
-  return textChannel?.id ?? null;
+  return textChannel?.id ?? server.channels[0]?.id ?? null;
+}
+
+function purgeServerFromChatState(
+  state: ChatState,
+  serverId: string,
+): Partial<ChatState> {
+  const removedServer = state.servers.find((s) => s.id === serverId);
+  const channelIds = new Set(removedServer?.channels.map((c) => c.id) ?? []);
+  const remainingServers = state.servers.filter((s) => s.id !== serverId);
+
+  const { [serverId]: _m, ...restMembers } = state.membersByServer;
+  const { [serverId]: _r, ...restRoles } = state.rolesByServer;
+  const { [serverId]: _ow, ...restOverwrites } = state.overwritesByServer;
+  const { [serverId]: _snd, ...restSounds } = state.soundsByServer;
+
+  const nextMessages: Record<string, Message[]> = {};
+  for (const [cid, list] of Object.entries(state.messagesByChannel)) {
+    if (!channelIds.has(cid)) {
+      nextMessages[cid] = list;
+    } else {
+      lastChannelFetchAt.delete(cid);
+    }
+  }
+
+  const nextPins: Record<string, Message[]> = {};
+  for (const [cid, list] of Object.entries(state.pinsByChannel)) {
+    if (!channelIds.has(cid)) nextPins[cid] = list;
+  }
+
+  const nextHasMore: Record<string, boolean> = {};
+  for (const [cid, val] of Object.entries(state.hasMoreByChannel)) {
+    if (!channelIds.has(cid)) nextHasMore[cid] = val;
+  }
+
+  const nextTyping: Record<string, TypingUser[]> = {};
+  for (const [cid, list] of Object.entries(state.typingByChannel)) {
+    if (!channelIds.has(cid)) nextTyping[cid] = list;
+  }
+
+  const nextMentions: Record<string, number> = {};
+  for (const [cid, val] of Object.entries(state.mentionCountByChannel)) {
+    if (!channelIds.has(cid)) nextMentions[cid] = val;
+  }
+
+  const nextVoicePresence: Record<string, VoicePresenceState[]> = {};
+  for (const [cid, list] of Object.entries(state.voicePresenceByChannel)) {
+    if (!channelIds.has(cid)) nextVoicePresence[cid] = list;
+  }
+
+  const wasActiveServer = state.activeServerId === serverId;
+  const fallbackServer = wasActiveServer
+    ? (remainingServers[0] ?? null)
+    : null;
+  const fallbackChannelId = wasActiveServer
+    ? pickDefaultTextChannel(fallbackServer ?? undefined)
+    : state.activeChannelId;
+
+  return {
+    servers: remainingServers,
+    membersByServer: restMembers,
+    rolesByServer: restRoles,
+    overwritesByServer: restOverwrites,
+    soundsByServer: restSounds,
+    messagesByChannel: nextMessages,
+    pinsByChannel: nextPins,
+    hasMoreByChannel: nextHasMore,
+    typingByChannel: nextTyping,
+    mentionCountByChannel: nextMentions,
+    voicePresenceByChannel: nextVoicePresence,
+    inspectedMemberUserId: null,
+    rolePreview:
+      state.rolePreview?.serverId === serverId ? null : state.rolePreview,
+    ...(wasActiveServer
+      ? {
+          activeServerId: fallbackServer?.id ?? null,
+          activeChannelId: fallbackChannelId,
+        }
+      : {}),
+  };
 }
 
 function clearChannelUnreadInServers(
@@ -430,6 +544,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   wsStatus: "disconnected",
   wsError: null,
   lastTypingSentAt: 0,
+  editingMessageId: null,
+
+  setEditingMessageId: (messageId) => set({ editingMessageId: messageId }),
 
   setCurrentSession: (token, user) => {
     set({ currentToken: token, currentUser: user });
@@ -467,6 +584,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (soundToastTimer !== null) {
       window.clearTimeout(soundToastTimer);
       soundToastTimer = null;
+    }
+    if (wsNoticeTimer !== null) {
+      window.clearTimeout(wsNoticeTimer);
+      wsNoticeTimer = null;
     }
     recentSelfSoundPlays.clear();
     lastLocalSoundPlayAt = 0;
@@ -526,7 +647,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   closeProfilePopout: () => set({ profilePopout: null }),
   openVoiceContextMenu: (menu) => set({ voiceContextMenu: menu }),
   closeVoiceContextMenu: () => set({ voiceContextMenu: null }),
-  clearModerationNotice: () => set({ moderationNotice: null }),
+  clearModerationNotice: () => {
+    if (wsNoticeTimer !== null) {
+      window.clearTimeout(wsNoticeTimer);
+      wsNoticeTimer = null;
+    }
+    set({ moderationNotice: null });
+  },
   consumePendingVoiceModeration: () => set({ pendingVoiceModeration: null }),
   pruneInactiveChannelCaches: () =>
     set((state) => {
@@ -596,17 +723,25 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ loadingServers: true });
     try {
       const servers = await api.listServers(token);
+      const isHomeActive = useSocialStore.getState().isHomeActive;
       const currentServerId = get().activeServerId;
-      const validServer =
-        servers.find((s) => s.id === currentServerId) ?? servers[0] ?? null;
+      const validServer = isHomeActive
+        ? currentServerId
+          ? (servers.find((s) => s.id === currentServerId) ?? null)
+          : null
+        : (servers.find((s) => s.id === currentServerId) ?? servers[0] ?? null);
 
       const currentChannelId = get().activeChannelId;
-      const channelBelongsToValidServer = validServer?.channels.some(
-        (c) => c.id === currentChannelId,
+      const channelBelongsToValidServer = Boolean(
+        validServer &&
+          currentChannelId &&
+          validServer.channels.some((c) => c.id === currentChannelId),
       );
       const nextChannelId = channelBelongsToValidServer
         ? currentChannelId
-        : pickDefaultTextChannel(validServer ?? undefined);
+        : isHomeActive
+          ? null
+          : pickDefaultTextChannel(validServer ?? undefined);
 
       set({
         servers,
@@ -625,7 +760,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         void get().loadServerRoles(token, validServer.id);
       }
 
-      if (nextChannelId) {
+      if (nextChannelId && !isHomeActive) {
         await get().selectChannel(token, nextChannelId);
       }
 
@@ -739,10 +874,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     try {
       const servers = await api.listServers(token);
       useNotificationStore.getState().syncChannelToServer(servers);
+      const isHomeActive = useSocialStore.getState().isHomeActive;
       const prev = get();
       const currentServerId = prev.activeServerId;
-      const validServer =
-        servers.find((s) => s.id === currentServerId) ?? servers[0] ?? null;
+      const validServer = isHomeActive
+        ? currentServerId
+          ? (servers.find((s) => s.id === currentServerId) ?? null)
+          : null
+        : (servers.find((s) => s.id === currentServerId) ?? servers[0] ?? null);
 
       const prevChannelId = prev.activeChannelId;
       const prevServer = servers.find((s) => s.id === currentServerId) ?? null;
@@ -756,7 +895,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       );
       const nextChannelId = channelStillVisible
         ? prevChannelId
-        : pickDefaultTextChannel(validServer ?? undefined);
+        : isHomeActive
+          ? null
+          : pickDefaultTextChannel(validServer ?? undefined);
 
       set((state) => {
         let nextMessagesByChannel = state.messagesByChannel;
@@ -774,16 +915,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
           activeChannelId: nextChannelId,
           messagesByChannel: nextMessagesByChannel,
           pinsByChannel: nextPinsByChannel,
-          ...(wasActiveChannelRevoked
+          ...(wasActiveChannelRevoked && !isHomeActive
             ? { wsError: "Bạn không còn quyền xem kênh trước đó." }
             : {}),
         };
       });
 
-      if (wasActiveChannelRevoked && nextChannelId) {
-        await get().selectChannel(token, nextChannelId);
-      } else if (!prevChannelId && nextChannelId) {
-        await get().selectChannel(token, nextChannelId);
+      if (!isHomeActive) {
+        if (wasActiveChannelRevoked && nextChannelId) {
+          await get().selectChannel(token, nextChannelId);
+        } else if (!prevChannelId && nextChannelId) {
+          await get().selectChannel(token, nextChannelId);
+        }
       }
     } catch (err) {
       console.warn("Failed to sync servers and permissions:", err);
@@ -1150,6 +1293,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   markActiveChannelRead: () => {
+    if (useSocialStore.getState().isHomeActive) return;
     const { activeChannelId, currentToken } = get();
     if (!activeChannelId || !currentToken) return;
     set((state) => ({
@@ -1242,6 +1386,62 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return server;
   },
 
+  updateServer: async (token, serverId, payload) => {
+    const updated = await api.updateServer(token, serverId, payload);
+    set((state) => ({
+      servers: state.servers.map((srv) =>
+        srv.id === serverId
+          ? {
+              ...srv,
+              name: updated.name,
+              icon_url: updated.icon_url,
+              owner_id: updated.owner_id,
+              updated_at: updated.updated_at,
+            }
+          : srv,
+      ),
+    }));
+    return updated;
+  },
+
+  leaveServer: async (token, serverId) => {
+    const wasActive = get().activeServerId === serverId;
+    await api.leaveServer(token, serverId);
+    set((state) => purgeServerFromChatState(state, serverId));
+    const nextState = get();
+    useNotificationStore.getState().syncChannelToServer(nextState.servers);
+    if (wasActive) {
+      if (nextState.activeServerId) {
+        void get().loadServerMembers(token, nextState.activeServerId);
+        void get().loadServerRoles(token, nextState.activeServerId);
+        if (nextState.activeChannelId) {
+          void get().selectChannel(token, nextState.activeChannelId);
+        }
+      } else {
+        useSocialStore.getState().enterHome("friends");
+      }
+    }
+  },
+
+  deleteServer: async (token, serverId, confirmName) => {
+    const wasActive = get().activeServerId === serverId;
+    await api.deleteServer(token, serverId, confirmName);
+    set((state) => purgeServerFromChatState(state, serverId));
+    const nextState = get();
+    useNotificationStore.getState().syncChannelToServer(nextState.servers);
+    if (wasActive) {
+      if (nextState.activeServerId) {
+        void get().loadServerMembers(token, nextState.activeServerId);
+        void get().loadServerRoles(token, nextState.activeServerId);
+        if (nextState.activeChannelId) {
+          void get().selectChannel(token, nextState.activeChannelId);
+        }
+      } else {
+        useSocialStore.getState().enterHome("friends");
+      }
+    }
+  },
+
   joinServerByInvite: async (token, code) => {
     const server = await api.joinInvite(token, code);
     const nextChannelId = pickDefaultTextChannel(server);
@@ -1277,7 +1477,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       server_id: serverId,
       name: payload.name,
       kind: payload.kind,
+      topic: payload.topic ?? null,
       position: maxPosition + 1,
+      is_private: Boolean(payload.is_private),
       created_at: nowIso,
       updated_at: nowIso,
       unread_count: 0,
@@ -1359,6 +1561,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         lastChannelFetchAt.set(channel.id, Date.now());
         void api.markChannelRead(token, channel.id).catch(() => {});
       }
+      if (
+        payload.is_private &&
+        get().overwritesByServer[serverId] !== undefined
+      ) {
+        void get().loadServerOverwrites(token, serverId);
+      }
       return channel;
     } catch (err) {
       set((state) => {
@@ -1375,6 +1583,101 @@ export const useChatStore = create<ChatState>((set, get) => ({
         };
       });
       throw err;
+    }
+  },
+
+  updateChannel: async (token, channelId, payload) => {
+    const updated = await api.updateChannel(token, channelId, payload);
+    set((state) => ({
+      servers: state.servers.map((srv) =>
+        srv.id === updated.server_id
+          ? {
+              ...srv,
+              channels: srv.channels.map((ch) =>
+                ch.id === channelId
+                  ? {
+                      ...ch,
+                      name: updated.name,
+                      topic: updated.topic ?? null,
+                      position: updated.position,
+                      ...(updated.is_private !== undefined
+                        ? { is_private: updated.is_private }
+                        : {}),
+                      updated_at: updated.updated_at,
+                    }
+                  : ch,
+              ),
+            }
+          : srv,
+      ),
+    }));
+    return updated;
+  },
+
+  deleteChannel: async (token, channelId) => {
+    await api.deleteChannel(token, channelId);
+    const voiceState = useVoiceStore.getState();
+    if (voiceState.activeChannelId === channelId) {
+      void voiceState.disconnect();
+    }
+
+    let nextChannelToSelect: string | null = null;
+    set((state) => {
+      const wasActive = state.activeChannelId === channelId;
+      let targetServerId: string | null = null;
+      const nextServers = state.servers.map((srv) => {
+        if (!srv.channels.some((c) => c.id === channelId)) return srv;
+        targetServerId = srv.id;
+        return {
+          ...srv,
+          channels: srv.channels.filter((c) => c.id !== channelId),
+        };
+      });
+
+      const updatedTargetServer = targetServerId
+        ? nextServers.find((s) => s.id === targetServerId)
+        : undefined;
+      const fallbackChannelId = wasActive
+        ? pickDefaultTextChannel(updatedTargetServer)
+        : state.activeChannelId;
+      if (wasActive && fallbackChannelId) {
+        nextChannelToSelect = fallbackChannelId;
+      }
+
+      lastChannelFetchAt.delete(channelId);
+      const { [channelId]: _m, ...restMessages } = state.messagesByChannel;
+      const { [channelId]: _p, ...restPins } = state.pinsByChannel;
+      const { [channelId]: _h, ...restHasMore } = state.hasMoreByChannel;
+      const { [channelId]: _t, ...restTyping } = state.typingByChannel;
+      const { [channelId]: _mc, ...restMentions } = state.mentionCountByChannel;
+      const { [channelId]: _vp, ...restVoice } = state.voicePresenceByChannel;
+
+      const nextOverwrites =
+        targetServerId && state.overwritesByServer[targetServerId]
+          ? {
+              ...state.overwritesByServer,
+              [targetServerId]: state.overwritesByServer[targetServerId].filter(
+                (o) => o.channel_id !== channelId,
+              ),
+            }
+          : state.overwritesByServer;
+
+      return {
+        servers: nextServers,
+        activeChannelId: fallbackChannelId,
+        messagesByChannel: restMessages,
+        pinsByChannel: restPins,
+        hasMoreByChannel: restHasMore,
+        typingByChannel: restTyping,
+        mentionCountByChannel: restMentions,
+        voicePresenceByChannel: restVoice,
+        overwritesByServer: nextOverwrites,
+      };
+    });
+
+    useNotificationStore.getState().syncChannelToServer(get().servers);
+    if (nextChannelToSelect) {
+      await get().selectChannel(token, nextChannelToSelect);
     }
   },
 
@@ -1464,6 +1767,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   toggleChannelMute: async (token, channelId, muted) => {
     const prevServers = get().servers;
+    let prevMuted = false;
+    for (const srv of prevServers) {
+      const found = srv.channels.find((c) => c.id === channelId);
+      if (found) {
+        prevMuted = found.muted;
+        break;
+      }
+    }
+
     set((state) => ({
       servers: state.servers.map((server) => ({
         ...server,
@@ -1472,6 +1784,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ),
       })),
     }));
+    useNotificationStore.getState().setChannelMuted(channelId, muted);
 
     try {
       const updated = await api.updateChannelNotification(
@@ -1489,7 +1802,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ),
         })),
       }));
+      useNotificationStore.getState().setChannelMuted(channelId, updated.muted);
     } catch (err) {
+      useNotificationStore.getState().setChannelMuted(channelId, prevMuted);
       set({
         servers: prevServers,
         wsError: formatVietnameseError(err, "Không thể cập nhật thông báo kênh."),
@@ -2008,6 +2323,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
         const isFromOther = currentUser ? msg.author_id !== currentUser.id : true;
         const isViewingChannel =
+          !useSocialStore.getState().isHomeActive &&
           activeChannelId === msg.channel_id &&
           typeof document !== "undefined" &&
           document.visibilityState === "visible";
@@ -2204,13 +2520,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
           let nextPins = {};
           if (existingPins) {
             if (event.is_pinned && event.message) {
+              const myId = state.currentUser?.id ?? null;
+              const normalizedPinnedMessage: Message = {
+                ...event.message,
+                reactions: event.message.reactions?.map((reaction) => ({
+                  ...reaction,
+                  me_reacted: Boolean(
+                    myId && reaction.user_ids.includes(myId),
+                  ),
+                })),
+              };
               const filtered = existingPins.filter(
                 (m) => m.id !== event.message_id,
               );
               nextPins = {
                 pinsByChannel: {
                   ...state.pinsByChannel,
-                  [event.channel_id]: [event.message, ...filtered],
+                  [event.channel_id]: [normalizedPinnedMessage, ...filtered],
                 },
               };
             } else {
@@ -2354,45 +2680,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const { currentUser, currentToken } = get();
         const isSelf = currentUser && event.user_id === currentUser.id;
         if (isSelf) {
+          const wasActiveServer = get().activeServerId === event.server_id;
           const removedServer = get().servers.find((s) => s.id === event.server_id);
+          const isVoluntaryLeave = event.action === "leave";
           const actionLabel =
             event.action === "ban" ? "cấm (Ban)" : "mời ra (Kick)";
           const reasonSuffix = event.reason ? ` — Lý do: ${event.reason}` : "";
 
-          set((state) => {
-            const remainingServers = state.servers.filter(
-              (s) => s.id !== event.server_id,
-            );
-            const { [event.server_id]: _m, ...restMembers } = state.membersByServer;
-            const { [event.server_id]: _r, ...restRoles } = state.rolesByServer;
-            const wasActiveServer = state.activeServerId === event.server_id;
-            const fallbackServer = wasActiveServer
-              ? remainingServers[0] ?? null
-              : null;
-            const fallbackChannelId = wasActiveServer
-              ? pickDefaultTextChannel(fallbackServer ?? undefined)
-              : state.activeChannelId;
-
-            return {
-              servers: remainingServers,
-              membersByServer: restMembers,
-              rolesByServer: restRoles,
-              inspectedMemberUserId: null,
-              ...(wasActiveServer
-                ? {
-                    activeServerId: fallbackServer?.id ?? null,
-                    activeChannelId: fallbackChannelId,
-                  }
-                : {}),
-              moderationNotice: `Bạn đã bị ${actionLabel} khỏi server "${removedServer?.name ?? "Server"}"${reasonSuffix}`,
-            };
-          });
+          set((state) => ({
+            ...purgeServerFromChatState(state, event.server_id),
+            ...(!isVoluntaryLeave && removedServer
+              ? {
+                  moderationNotice: `Bạn đã bị ${actionLabel} khỏi máy chủ "${removedServer.name}"${reasonSuffix}`,
+                }
+              : {}),
+          }));
 
           const nextState = get();
-          if (currentToken && nextState.activeServerId && nextState.activeChannelId) {
-            void get().loadServerMembers(currentToken, nextState.activeServerId);
-            void get().loadServerRoles(currentToken, nextState.activeServerId);
-            void get().selectChannel(currentToken, nextState.activeChannelId);
+          useNotificationStore.getState().syncChannelToServer(nextState.servers);
+          if (wasActiveServer) {
+            if (currentToken && nextState.activeServerId) {
+              void get().loadServerMembers(currentToken, nextState.activeServerId);
+              void get().loadServerRoles(currentToken, nextState.activeServerId);
+              if (nextState.activeChannelId) {
+                void get().selectChannel(currentToken, nextState.activeChannelId);
+              }
+            } else if (!nextState.activeServerId) {
+              useSocialStore.getState().enterHome("friends");
+            }
           }
         } else {
           set((state) => {
@@ -2483,6 +2798,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
             }
             const nextCh: Channel = {
               ...incoming,
+              unread_count: incoming.unread_count ?? 0,
+              muted: incoming.muted ?? false,
               my_permissions: server.my_permissions,
             };
             return {
@@ -2505,6 +2822,160 @@ export const useChatStore = create<ChatState>((set, get) => ({
               void get().syncServersAndPermissions(latestToken);
             }
           }, 150);
+        }
+        break;
+      }
+
+      case "channel_updated": {
+        const incoming = event.channel;
+        set((state) => ({
+          servers: state.servers.map((server) => {
+            if (server.id !== event.server_id) return server;
+            return {
+              ...server,
+              channels: server.channels
+                .map((ch) =>
+                  ch.id === incoming.id
+                    ? {
+                        ...ch,
+                        name: incoming.name,
+                        topic: incoming.topic ?? null,
+                        position: incoming.position,
+                        ...(incoming.is_private !== undefined
+                          ? { is_private: incoming.is_private }
+                          : {}),
+                        updated_at: incoming.updated_at,
+                      }
+                    : ch,
+                )
+                .sort((a, b) => a.position - b.position),
+            };
+          }),
+        }));
+        break;
+      }
+
+      case "channel_deleted": {
+        const voiceState = useVoiceStore.getState();
+        if (voiceState.activeChannelId === event.channel_id) {
+          void voiceState.disconnect();
+        }
+
+        let nextChannelToSelect: string | null = null;
+        set((state) => {
+          const targetServer = state.servers.find(
+            (s) => s.id === event.server_id,
+          );
+          if (!targetServer) return state;
+
+          const wasActive = state.activeChannelId === event.channel_id;
+          const nextServers = state.servers.map((srv) =>
+            srv.id === event.server_id
+              ? {
+                  ...srv,
+                  channels: srv.channels.filter(
+                    (c) => c.id !== event.channel_id,
+                  ),
+                }
+              : srv,
+          );
+          const updatedTargetServer = nextServers.find(
+            (s) => s.id === event.server_id,
+          );
+          const fallbackChannelId = wasActive
+            ? pickDefaultTextChannel(updatedTargetServer)
+            : state.activeChannelId;
+          if (wasActive && fallbackChannelId) {
+            nextChannelToSelect = fallbackChannelId;
+          }
+
+          lastChannelFetchAt.delete(event.channel_id);
+          const { [event.channel_id]: _m, ...restMessages } =
+            state.messagesByChannel;
+          const { [event.channel_id]: _p, ...restPins } = state.pinsByChannel;
+          const { [event.channel_id]: _h, ...restHasMore } =
+            state.hasMoreByChannel;
+          const { [event.channel_id]: _t, ...restTyping } =
+            state.typingByChannel;
+          const { [event.channel_id]: _mc, ...restMentions } =
+            state.mentionCountByChannel;
+          const { [event.channel_id]: _vp, ...restVoice } =
+            state.voicePresenceByChannel;
+
+          const nextOverwrites = state.overwritesByServer[event.server_id]
+            ? {
+                ...state.overwritesByServer,
+                [event.server_id]: state.overwritesByServer[
+                  event.server_id
+                ].filter((o) => o.channel_id !== event.channel_id),
+              }
+            : state.overwritesByServer;
+
+          return {
+            servers: nextServers,
+            activeChannelId: fallbackChannelId,
+            messagesByChannel: restMessages,
+            pinsByChannel: restPins,
+            hasMoreByChannel: restHasMore,
+            typingByChannel: restTyping,
+            mentionCountByChannel: restMentions,
+            voicePresenceByChannel: restVoice,
+            overwritesByServer: nextOverwrites,
+          };
+        });
+
+        const { currentToken } = get();
+        if (currentToken && nextChannelToSelect) {
+          void get().selectChannel(currentToken, nextChannelToSelect);
+        }
+        break;
+      }
+
+      case "server_updated": {
+        const incoming = event.server;
+        set((state) => ({
+          servers: state.servers.map((srv) =>
+            srv.id === event.server_id
+              ? {
+                  ...srv,
+                  name: incoming.name,
+                  icon_url: incoming.icon_url,
+                  owner_id: incoming.owner_id,
+                  updated_at: incoming.updated_at,
+                }
+              : srv,
+          ),
+        }));
+        break;
+      }
+
+      case "server_deleted": {
+        const { currentToken } = get();
+        const wasActiveServer = get().activeServerId === event.server_id;
+        const existingServer = get().servers.find(
+          (s) => s.id === event.server_id,
+        );
+        if (!existingServer) break;
+
+        set((state) => purgeServerFromChatState(state, event.server_id));
+
+        const nextState = get();
+        if (wasActiveServer) {
+          if (currentToken && nextState.activeServerId) {
+            void get().loadServerMembers(
+              currentToken,
+              nextState.activeServerId,
+            );
+            void get().loadServerRoles(currentToken, nextState.activeServerId);
+            if (nextState.activeChannelId) {
+              void get().selectChannel(
+                currentToken,
+                nextState.activeChannelId,
+              );
+            }
+          } else if (!nextState.activeServerId) {
+            useSocialStore.getState().enterHome("friends");
+          }
         }
         break;
       }
@@ -2913,31 +3384,25 @@ export const useChatStore = create<ChatState>((set, get) => ({
           break;
         }
 
-        set((state) => {
-          const nextByChannel: Record<string, Message[]> = {};
-          let changed = false;
-          for (const [cid, list] of Object.entries(state.messagesByChannel)) {
-            if (list.some((m) => m.optimistic)) {
-              nextByChannel[cid] = list.map((m) =>
-                m.optimistic
-                  ? {
-                      ...m,
-                      optimistic: false,
-                      sendFailed: true,
-                      sendError: event.message,
-                    }
-                  : m,
-              );
-              changed = true;
-            } else {
-              nextByChannel[cid] = list;
-            }
-          }
-          return {
-            wsError: event.message,
-            ...(changed ? { messagesByChannel: nextByChannel } : {}),
-          };
+        const noticeText = formatVietnameseError(
+          event.message,
+          event.message || "Không thể thực hiện thao tác.",
+        );
+        if (wsNoticeTimer !== null) {
+          window.clearTimeout(wsNoticeTimer);
+        }
+        set({
+          wsError: noticeText,
+          moderationNotice: noticeText,
         });
+        wsNoticeTimer = window.setTimeout(() => {
+          wsNoticeTimer = null;
+          set((state) =>
+            state.moderationNotice === noticeText
+              ? { moderationNotice: null }
+              : state,
+          );
+        }, 4500);
         break;
       }
 
@@ -2975,7 +3440,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         event,
         get().currentUser?.id ?? null,
         get().currentToken,
-        get().activeChannelId,
+        useSocialStore.getState().isHomeActive ? null : get().activeChannelId,
       );
   },
 }));

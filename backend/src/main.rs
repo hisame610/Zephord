@@ -47,6 +47,11 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("Failed to run database migrations")?;
 
+    let http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("Failed to initialize HTTP client")?;
+
     let mail_http_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::default())
@@ -57,10 +62,15 @@ async fn main() -> anyhow::Result<()> {
         pool,
         config: Arc::clone(&config),
         ws_hub: Arc::new(WsHub::new()),
-        http_client: reqwest::Client::new(),
+        http_client,
         mail_http_client,
         qr_sessions: Arc::new(RwLock::new(HashMap::new())),
         pending_registrations: Arc::new(RwLock::new(HashMap::new())),
+        password_reset_otps: Arc::new(RwLock::new(HashMap::new())),
+        login_attempts: Arc::new(DashMap::new()),
+        ip_rate_limits: Arc::new(DashMap::new()),
+        link_preview_rate_limits: Arc::new(DashMap::new()),
+        token_invalidated_before: Arc::new(DashMap::new()),
         active_dm_calls: Arc::new(DashMap::new()),
         link_preview_cache: Arc::new(DashMap::new()),
         gif_cache: Arc::new(DashMap::new()),
@@ -78,9 +88,12 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("Zephord backend server listening on http://{}", config.bind_addr);
 
-    axum::serve(listener, app)
-        .await
-        .context("HTTP server exited with error")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .context("HTTP server exited with error")?;
 
     Ok(())
 }

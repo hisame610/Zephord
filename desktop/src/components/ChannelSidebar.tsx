@@ -4,14 +4,19 @@ import {
   Bell,
   BellOff,
   CheckCheck,
+  ChevronDown,
   Eye,
   Hash,
   HeadphoneOff,
   Lock,
+  LogOut,
   MessageSquare,
   MicOff,
+  Pencil,
   Plus,
   Settings,
+  Shield,
+  Trash2,
   UserPlus,
   Volume2,
   VolumeX,
@@ -38,8 +43,10 @@ import type {
   VoicePresenceState,
 } from "../types/api";
 import { Avatar } from "./Avatar";
+import { EditChannelModal } from "./EditChannelModal";
 import { GamingModePill } from "./GamingModePill";
 import { UserPanel } from "./UserPanel";
+import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 
 interface ChannelSidebarProps {
   onOpenCreateChannel: (kind: ChannelKind) => void;
@@ -72,9 +79,12 @@ interface MergedVoiceMember {
 interface TextChannelRowProps {
   channel: Channel;
   isActive: boolean;
+  isPrivate: boolean;
   mentionCount: number;
+  canManageChannels: boolean;
   canManageChannelPerms: boolean;
   onSelectTextChannel: (channelId: string) => void;
+  onOpenEditChannel: (channel: Channel) => void;
   onOpenChannelPermissions: (channel: Channel) => void;
   onToggleMute: (channelId: string, nextMuted: boolean) => void;
   onOpenContextMenu: (
@@ -87,9 +97,12 @@ interface TextChannelRowProps {
 const TextChannelRow = memo(function TextChannelRow({
   channel,
   isActive,
+  isPrivate,
   mentionCount,
+  canManageChannels,
   canManageChannelPerms,
   onSelectTextChannel,
+  onOpenEditChannel,
   onOpenChannelPermissions,
   onToggleMute,
   onOpenContextMenu,
@@ -135,7 +148,7 @@ const TextChannelRow = memo(function TextChannelRow({
       <button
         type="button"
         onClick={() => onSelectTextChannel(channel.id)}
-        className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-sm font-medium"
+        className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left text-sm font-medium"
       >
         <Hash className="h-4 w-4 shrink-0 text-[#80848e]" />
         <span
@@ -143,10 +156,27 @@ const TextChannelRow = memo(function TextChannelRow({
         >
           {channel.name}
         </span>
+        {isPrivate && (
+          <span title="Kênh riêng tư" className="shrink-0">
+            <Lock className="h-3 w-3 text-[#949ba4]" />
+          </span>
+        )}
       </button>
 
       <div className="flex shrink-0 items-center gap-0.5 pr-1.5">
-        {canManageChannelPerms && (
+        {canManageChannels ? (
+          <button
+            type="button"
+            title="Chỉnh sửa kênh"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenEditChannel(channel);
+            }}
+            className="hidden rounded p-1 text-[#949ba4] transition hover:bg-[#4e5058] hover:text-white group-hover:block"
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
+        ) : canManageChannelPerms ? (
           <button
             type="button"
             title="Phân quyền kênh"
@@ -158,7 +188,7 @@ const TextChannelRow = memo(function TextChannelRow({
           >
             <Settings className="h-3.5 w-3.5" />
           </button>
-        )}
+        ) : null}
 
         <button
           type="button"
@@ -194,10 +224,12 @@ interface VoiceChannelRowProps {
   channel: Channel;
   isConnectedHere: boolean;
   isChatActive: boolean;
+  isPrivate: boolean;
   canConnectVoice: boolean;
   canSpeakVoice: boolean;
   canStreamVideo: boolean;
   canUseSoundboard: boolean;
+  canManageChannels: boolean;
   canManageChannelPerms: boolean;
   selfTimedOut: boolean;
   mentionCount: number;
@@ -221,7 +253,9 @@ interface VoiceChannelRowProps {
   ) => void;
   onOpenVoiceStage: () => void;
   onOpenChannelChat: (channelId: string) => void;
+  onOpenEditChannel: (channel: Channel) => void;
   onOpenChannelPermissions: (channel: Channel) => void;
+  onOpenContextMenu: (channel: Channel, x: number, y: number) => void;
   onOpenProfilePopout: (userId: string, anchorRect: DOMRect) => void;
   onOpenVoiceContextMenu: (menu: VoiceContextMenuState) => void;
   onQuickToggleStream: (streamId: string) => void;
@@ -231,10 +265,12 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
   channel,
   isConnectedHere,
   isChatActive,
+  isPrivate,
   canConnectVoice,
   canSpeakVoice,
   canStreamVideo,
   canUseSoundboard,
+  canManageChannels,
   canManageChannelPerms,
   selfTimedOut,
   mentionCount,
@@ -251,14 +287,20 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
   onJoinVoice,
   onOpenVoiceStage,
   onOpenChannelChat,
+  onOpenEditChannel,
   onOpenChannelPermissions,
+  onOpenContextMenu,
   onOpenProfilePopout,
   onOpenVoiceContextMenu,
   onQuickToggleStream,
 }: VoiceChannelRowProps) {
+  const localMuted = useNotificationStore((s) =>
+    s.mutedChannelIds.includes(channel.id),
+  );
+  const isMuted = Boolean(channel.muted || localMuted);
   const unreadCount = isChatActive ? 0 : channel.unread_count;
   const effectiveMentionCount = isChatActive ? 0 : mentionCount;
-  const hasUnread = unreadCount > 0 && !channel.muted;
+  const hasUnread = unreadCount > 0 && !isMuted;
 
   const mergedMembers = useMemo<MergedVoiceMember[]>(() => {
     const members: MergedVoiceMember[] = [];
@@ -324,7 +366,15 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
 
   return (
     <div>
-      <div className="group flex items-center justify-between gap-1 rounded-md transition hover:bg-[#35373c]">
+      <div
+        data-zephord-contextmenu="channel-item"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenContextMenu(channel, e.clientX, e.clientY);
+        }}
+        className="group flex items-center justify-between gap-1 rounded-md transition hover:bg-[#35373c]"
+      >
         <button
           type="button"
           onClick={() => {
@@ -356,7 +406,7 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
                 : "text-[#949ba4] hover:text-[#dbdee1]"
           }`}
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
             {!canConnectVoice ? (
               <Lock className="h-4 w-4 shrink-0 text-[#6d6f78]" />
             ) : (
@@ -367,6 +417,11 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
               />
             )}
             <span className="truncate">{channel.name}</span>
+            {isPrivate && canConnectVoice && (
+              <span title="Phòng thoại riêng tư" className="shrink-0">
+                <Lock className="h-3 w-3 text-[#949ba4]" />
+              </span>
+            )}
           </div>
           {mergedMembers.length > 0 && (
             <span className="shrink-0 rounded bg-[#1e1f22] px-1.5 py-0.5 text-[10px] font-semibold text-[#b5bac1]">
@@ -401,7 +456,19 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
             )}
           </button>
 
-          {canManageChannelPerms && (
+          {canManageChannels ? (
+            <button
+              type="button"
+              title="Chỉnh sửa phòng thoại"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenEditChannel(channel);
+              }}
+              className="hidden rounded p-1 text-[#949ba4] transition hover:bg-[#4e5058] hover:text-white group-hover:block"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          ) : canManageChannelPerms ? (
             <button
               type="button"
               title="Phân quyền kênh thoại"
@@ -413,7 +480,7 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
             >
               <Settings className="h-3.5 w-3.5" />
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -565,11 +632,16 @@ export function ChannelSidebar({
       ? (s.overwritesByServer[s.activeServerId] ?? EMPTY_OVERWRITES)
       : EMPTY_OVERWRITES,
   );
+  const hasOverwritesLoaded = useChatStore((s) =>
+    Boolean(s.activeServerId && s.overwritesByServer[s.activeServerId] !== undefined),
+  );
   const rolePreview = useChatStore((s) => s.rolePreview);
   const mentionCountByChannel = useChatStore((s) => s.mentionCountByChannel);
   const voicePresenceByChannel = useChatStore((s) => s.voicePresenceByChannel);
   const selectChannel = useChatStore((s) => s.selectChannel);
   const toggleChannelMute = useChatStore((s) => s.toggleChannelMute);
+  const leaveServer = useChatStore((s) => s.leaveServer);
+  const deleteChannel = useChatStore((s) => s.deleteChannel);
   const openProfilePopout = useChatStore((s) => s.openProfilePopout);
   const openVoiceContextMenu = useChatStore((s) => s.openVoiceContextMenu);
 
@@ -585,13 +657,40 @@ export function ChannelSidebar({
   const localMutedUsers = useSettingsStore((s) => s.localMutedUsers);
   const mutedChannelIds = useNotificationStore((s) => s.mutedChannelIds);
   const markChannelRead = useNotificationStore((s) => s.markChannelRead);
-  const toggleMuteChannel = useNotificationStore((s) => s.toggleMuteChannel);
 
   const [channelContextMenu, setChannelContextMenu] = useState<{
     channel: Channel;
     x: number;
     y: number;
   } | null>(null);
+  const [serverMenuOpen, setServerMenuOpen] = useState(false);
+  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
+  const [leavingServer, setLeavingServer] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
+  const [deletingContextChannel, setDeletingContextChannel] =
+    useState<Channel | null>(null);
+  const [deletingChannelLoading, setDeletingChannelLoading] = useState(false);
+
+  useEffect(() => {
+    setServerMenuOpen(false);
+    setConfirmLeaveOpen(false);
+    setEditingChannel(null);
+    setDeletingContextChannel(null);
+  }, [activeServerId]);
+
+  useEffect(() => {
+    if (!serverMenuOpen) return;
+    const handleClose = () => setServerMenuOpen(false);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setServerMenuOpen(false);
+    };
+    window.addEventListener("click", handleClose);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("click", handleClose);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [serverMenuOpen]);
 
   useEffect(() => {
     if (!channelContextMenu) return;
@@ -609,8 +708,8 @@ export function ChannelSidebar({
 
   const handleOpenChannelContextMenu = useCallback(
     (channel: Channel, clientX: number, clientY: number) => {
-      const x = Math.min(clientX, window.innerWidth - 210);
-      const y = Math.min(clientY, window.innerHeight - 110);
+      const x = Math.min(clientX, window.innerWidth - 220);
+      const y = Math.min(clientY, window.innerHeight - 210);
       setChannelContextMenu({ channel, x, y });
     },
     [],
@@ -619,6 +718,10 @@ export function ChannelSidebar({
   const activeServer = useMemo(
     () => servers.find((s) => s.id === activeServerId) ?? null,
     [servers, activeServerId],
+  );
+
+  const isRealOwner = Boolean(
+    activeServer && currentUserId && activeServer.owner_id === currentUserId,
   );
 
   const { isEffectiveOwner: isOwner, basePerms } = useMemo(
@@ -662,11 +765,38 @@ export function ChannelSidebar({
     };
   }, [activeServer, isOwner, channelPermMap]);
 
+  const privateChannelIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!activeServer) return set;
+    const everyoneRole = activeRoles.find((r) => r.is_default);
+    for (const ch of activeServer.channels) {
+      if (hasOverwritesLoaded && everyoneRole) {
+        const denied = activeOverwrites.some(
+          (o) =>
+            o.channel_id === ch.id &&
+            o.role_id === everyoneRole.id &&
+            (o.deny_bits & PERM.VIEW_CHANNEL) !== 0,
+        );
+        if (denied) set.add(ch.id);
+      } else if (ch.is_private) {
+        set.add(ch.id);
+      }
+    }
+    return set;
+  }, [activeServer, activeRoles, activeOverwrites, hasOverwritesLoaded]);
+
   const canManageChannels = Boolean(
     activeServer &&
       (isOwner || hasPermission(basePerms, PERM.MANAGE_CHANNELS)),
   );
-  const canOpenServerSettings = Boolean(activeServer);
+  const canOpenServerSettings = Boolean(
+    activeServer &&
+      (isOwner ||
+        hasPermission(basePerms, PERM.ADMINISTRATOR) ||
+        hasPermission(basePerms, PERM.MANAGE_SERVER) ||
+        hasPermission(basePerms, PERM.MANAGE_ROLES) ||
+        hasPermission(basePerms, PERM.BAN_MEMBERS)),
+  );
   const canManageChannelPerms = Boolean(
     activeServer &&
       (canManageChannels || hasPermission(basePerms, PERM.MANAGE_ROLES)),
@@ -757,46 +887,161 @@ export function ChannelSidebar({
     ],
   );
 
+  const handleOpenEditChannel = useCallback((channel: Channel) => {
+    setEditingChannel(channel);
+  }, []);
+
+  const handleConfirmLeaveServer = async () => {
+    if (!token || !activeServer) return;
+    setLeavingServer(true);
+    try {
+      await leaveServer(token, activeServer.id);
+      setConfirmLeaveOpen(false);
+    } catch (err) {
+      setConfirmLeaveOpen(false);
+      useChatStore.setState({
+        wsError:
+          err instanceof Error
+            ? err.message
+            : "Không thể rời khỏi máy chủ.",
+      });
+    } finally {
+      setLeavingServer(false);
+    }
+  };
+
+  const handleConfirmDeleteContextChannel = async () => {
+    if (!token || !deletingContextChannel) return;
+    setDeletingChannelLoading(true);
+    try {
+      await deleteChannel(token, deletingContextChannel.id);
+      setDeletingContextChannel(null);
+    } catch (err) {
+      setDeletingContextChannel(null);
+      useChatStore.setState({
+        wsError:
+          err instanceof Error ? err.message : "Không thể xóa kênh.",
+      });
+    } finally {
+      setDeletingChannelLoading(false);
+    }
+  };
+
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col bg-[#2b2d31]">
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#1e1f22] px-4">
+      <div className="relative flex h-12 shrink-0 items-center justify-between border-b border-[#1e1f22] px-3">
         <button
           type="button"
-          onClick={() => {
-            if (activeServer && canOpenServerSettings) {
-              onOpenServerSettings();
-            }
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!activeServer) return;
+            setServerMenuOpen((prev) => !prev);
           }}
-          className={`min-w-0 flex-1 truncate text-left text-sm font-bold text-white ${
-            activeServer && canOpenServerSettings
-              ? "cursor-pointer hover:text-[#dbdee1]"
+          className={`flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-lg px-1.5 py-1 text-left text-sm font-bold text-white transition ${
+            activeServer
+              ? "cursor-pointer hover:bg-[#35373c]"
               : "cursor-default"
           }`}
         >
-          {activeServer ? activeServer.name : "Zephord"}
+          <span className="truncate">
+            {activeServer ? activeServer.name : "Zephord"}
+          </span>
+          {activeServer && (
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-[#b5bac1] transition-transform ${
+                serverMenuOpen ? "rotate-180 text-white" : ""
+              }`}
+            />
+          )}
         </button>
-        {activeServer && (
-          <div className="flex shrink-0 items-center gap-1">
-            {canOpenServerSettings && (
-              <button
-                type="button"
-                title="Cài đặt Máy chủ"
-                onClick={onOpenServerSettings}
-                className="rounded p-1 text-[#b5bac1] transition hover:bg-[#35373c] hover:text-white"
-              >
-                <Settings className="h-4 w-4" />
-              </button>
-            )}
+
+        {activeServer && canCreateInvite && (
+          <button
+            type="button"
+            title="Mời bạn bè"
+            onClick={onOpenInvite}
+            className="ml-1 shrink-0 rounded p-1.5 text-[#b5bac1] transition hover:bg-[#35373c] hover:text-white"
+          >
+            <UserPlus className="h-4 w-4" />
+          </button>
+        )}
+
+        {serverMenuOpen && activeServer && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-12 right-2 left-2 z-40 space-y-0.5 rounded-xl border border-[#b545f0]/30 bg-[#160f26] p-1.5 shadow-2xl"
+          >
             {canCreateInvite && (
               <button
                 type="button"
-                title="Mời bạn bè"
-                onClick={onOpenInvite}
-                className="rounded p-1 text-[#b5bac1] transition hover:bg-[#35373c] hover:text-white"
+                onClick={() => {
+                  setServerMenuOpen(false);
+                  onOpenInvite();
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold text-[#e879f9] transition hover:bg-[#2a1d44] hover:text-white"
               >
-                <UserPlus className="h-4 w-4" />
+                <span>Mời mọi người</span>
+                <UserPlus className="h-3.5 w-3.5" />
               </button>
             )}
+
+            {canOpenServerSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  setServerMenuOpen(false);
+                  onOpenServerSettings();
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+              >
+                <span>Cài đặt Máy chủ</span>
+                <Settings className="h-3.5 w-3.5 text-[#b4a7d6]" />
+              </button>
+            )}
+
+            {canManageChannels && (
+              <button
+                type="button"
+                onClick={() => {
+                  setServerMenuOpen(false);
+                  onOpenCreateChannel("text");
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+              >
+                <span>Tạo kênh mới</span>
+                <Plus className="h-3.5 w-3.5 text-[#b4a7d6]" />
+              </button>
+            )}
+
+            {!isRealOwner && (
+              <>
+                {(canCreateInvite ||
+                  canOpenServerSettings ||
+                  canManageChannels) && (
+                  <div className="my-1 h-[1px] bg-purple-500/20" />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerMenuOpen(false);
+                    setConfirmLeaveOpen(true);
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold text-rose-400 transition hover:bg-rose-500/20 hover:text-rose-200"
+                >
+                  <span>Rời máy chủ</span>
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+
+            {isRealOwner &&
+              !canCreateInvite &&
+              !canOpenServerSettings &&
+              !canManageChannels && (
+                <div className="px-2.5 py-1.5 text-xs text-[#9A8EC2]">
+                  {activeServer.name}
+                </div>
+              )}
           </div>
         )}
       </div>
@@ -832,9 +1077,12 @@ export function ChannelSidebar({
                     key={channel.id}
                     channel={channel}
                     isActive={channel.id === activeChannelId}
+                    isPrivate={privateChannelIds.has(channel.id)}
                     mentionCount={mentionCountByChannel[channel.id] ?? 0}
+                    canManageChannels={canManageChannels}
                     canManageChannelPerms={canManageChannelPerms}
                     onSelectTextChannel={handleSelectTextChannel}
+                    onOpenEditChannel={handleOpenEditChannel}
                     onOpenChannelPermissions={onOpenChannelPermissions}
                     onToggleMute={handleToggleChannelMute}
                     onOpenContextMenu={handleOpenChannelContextMenu}
@@ -888,10 +1136,12 @@ export function ChannelSidebar({
                       channel={channel}
                       isConnectedHere={isConnectedHere}
                       isChatActive={channel.id === activeChannelId}
+                      isPrivate={privateChannelIds.has(channel.id)}
                       canConnectVoice={canConnectVoice}
                       canSpeakVoice={canSpeakVoice}
                       canStreamVideo={canStreamVideo}
                       canUseSoundboard={canUseSoundboard}
+                      canManageChannels={canManageChannels}
                       canManageChannelPerms={canManageChannelPerms}
                       selfTimedOut={selfTimedOut}
                       mentionCount={mentionCountByChannel[channel.id] ?? 0}
@@ -919,7 +1169,9 @@ export function ChannelSidebar({
                       onJoinVoice={handleJoinVoice}
                       onOpenVoiceStage={handleOpenVoiceStage}
                       onOpenChannelChat={handleOpenChannelChat}
+                      onOpenEditChannel={handleOpenEditChannel}
                       onOpenChannelPermissions={onOpenChannelPermissions}
+                      onOpenContextMenu={handleOpenChannelContextMenu}
                       onOpenProfilePopout={openProfilePopout}
                       onOpenVoiceContextMenu={openVoiceContextMenu}
                       onQuickToggleStream={handleQuickToggleStream}
@@ -944,10 +1196,11 @@ export function ChannelSidebar({
               top: channelContextMenu.y,
             }}
             onClick={(e) => e.stopPropagation()}
-            className="fixed z-50 w-48 rounded-lg border border-[#b545f0]/30 bg-[#160f26] p-1.5 shadow-xl"
+            className="fixed z-50 w-52 rounded-lg border border-[#b545f0]/30 bg-[#160f26] p-1.5 shadow-xl"
           >
             <div className="truncate px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#9A8EC2]">
-              #{channelContextMenu.channel.name}
+              {channelContextMenu.channel.kind === "text" ? "#" : ""}
+              {channelContextMenu.channel.name}
             </div>
             <button
               type="button"
@@ -963,8 +1216,12 @@ export function ChannelSidebar({
             <button
               type="button"
               onClick={() => {
-                toggleMuteChannel(channelContextMenu.channel.id);
+                const target = channelContextMenu.channel;
+                const isCurrentlyMuted = Boolean(
+                  target.muted || mutedChannelIds.includes(target.id),
+                );
                 setChannelContextMenu(null);
+                handleToggleChannelMute(target.id, !isCurrentlyMuted);
               }}
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
             >
@@ -981,9 +1238,95 @@ export function ChannelSidebar({
                 </>
               )}
             </button>
+
+            {(canManageChannels || canManageChannelPerms) && (
+              <>
+                <div className="my-1 h-[1px] bg-purple-500/20" />
+                {canManageChannels && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = channelContextMenu.channel;
+                      setChannelContextMenu(null);
+                      setEditingChannel(target);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-[#e879f9]" />
+                    <span>Chỉnh sửa kênh</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = channelContextMenu.channel;
+                    setChannelContextMenu(null);
+                    onOpenChannelPermissions(target);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+                >
+                  <Shield className="h-3.5 w-3.5 text-[#c4b5fd]" />
+                  <span>Phân quyền kênh</span>
+                </button>
+                {canManageChannels && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = channelContextMenu.channel;
+                      setChannelContextMenu(null);
+                      setDeletingContextChannel(target);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-semibold text-rose-400 transition hover:bg-rose-500/20 hover:text-rose-200"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Xóa kênh</span>
+                  </button>
+                )}
+              </>
+            )}
           </div>,
           document.body,
         )}
+
+      <EditChannelModal
+        channel={editingChannel}
+        onClose={() => setEditingChannel(null)}
+        onOpenPermissions={onOpenChannelPermissions}
+      />
+
+      <ZephordConfirmModal
+        open={confirmLeaveOpen && Boolean(activeServer) && !isRealOwner}
+        title="Rời máy chủ"
+        description={`Bạn có chắc chắn muốn rời khỏi máy chủ "${
+          activeServer?.name ?? ""
+        }" không? Bạn sẽ cần mã mời mới nếu muốn tham gia lại.`}
+        confirmLabel="Rời máy chủ"
+        cancelLabel="Hủy"
+        variant="danger"
+        loading={leavingServer}
+        onConfirm={() => void handleConfirmLeaveServer()}
+        onCancel={() => {
+          if (!leavingServer) setConfirmLeaveOpen(false);
+        }}
+      />
+
+      <ZephordConfirmModal
+        open={Boolean(deletingContextChannel)}
+        title="Xóa kênh"
+        description={`Bạn có chắc chắn muốn xóa ${
+          deletingContextChannel?.kind === "text"
+            ? `kênh #${deletingContextChannel?.name ?? ""}`
+            : `phòng thoại "${deletingContextChannel?.name ?? ""}"`
+        } không? Toàn bộ tin nhắn và dữ liệu trong kênh này sẽ bị xóa vĩnh viễn và không thể khôi phục.`}
+        confirmLabel="Xóa kênh"
+        cancelLabel="Hủy"
+        variant="danger"
+        loading={deletingChannelLoading}
+        onConfirm={() => void handleConfirmDeleteContextChannel()}
+        onCancel={() => {
+          if (!deletingChannelLoading) setDeletingContextChannel(null);
+        }}
+      />
     </aside>
   );
 }

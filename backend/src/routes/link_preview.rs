@@ -22,6 +22,8 @@ const CACHE_MAX_ENTRIES: usize = 500;
 const CACHE_TTL: Duration = Duration::from_secs(3600);
 const TITLE_MAX_CHARS: usize = 140;
 const DESCRIPTION_MAX_CHARS: usize = 240;
+const LINK_PREVIEW_RATE_MAX_PER_MIN: u32 = 30;
+const LINK_PREVIEW_RATE_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
 pub struct LinkPreviewQuery {
@@ -30,9 +32,14 @@ pub struct LinkPreviewQuery {
 
 pub async fn get_link_preview(
     State(state): State<AppState>,
-    _auth_user: AuthUser,
+    auth_user: AuthUser,
     Query(query): Query<LinkPreviewQuery>,
 ) -> AppResult<Json<LinkPreviewResponse>> {
+    state.check_link_preview_rate_limit(
+        auth_user.user_id,
+        LINK_PREVIEW_RATE_MAX_PER_MIN,
+        LINK_PREVIEW_RATE_WINDOW,
+    )?;
     let raw_url = query
         .url
         .as_deref()
@@ -101,7 +108,10 @@ fn parse_and_validate_url(raw_url: &str) -> AppResult<reqwest::Url> {
 
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
     let octets = ip.octets();
+    let is_this_net = octets[0] == 0; // 0.0.0.0/8
     let is_cgnat = octets[0] == 100 && (octets[1] & 0xC0) == 64; // 100.64.0.0/10
+    let is_benchmark = octets[0] == 198 && (octets[1] & 0xFE) == 18; // 198.18.0.0/15
+    let is_reserved_future = (octets[0] & 0xF0) == 240; // 240.0.0.0/4
 
     ip.is_loopback()
         || ip.is_private()
@@ -109,7 +119,10 @@ fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_multicast()
         || ip.is_broadcast()
+        || is_this_net
         || is_cgnat
+        || is_benchmark
+        || is_reserved_future
 }
 
 fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
@@ -117,7 +130,17 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
         return is_blocked_ipv4(v4);
     }
 
-    let first_segment = ip.segments()[0];
+    let segments = ip.segments();
+    // IPv4-compatible IPv6 (::/96, deprecated RFC 4291)
+    let is_ipv4_compatible = segments[0..6] == [0, 0, 0, 0, 0, 0];
+    // NAT64 well-known prefix (64:ff9b::/96) and local-use NAT64 (64:ff9b:1::/48)
+    let is_nat64 = segments[0] == 0x0064
+        && segments[1] == 0xff9b
+        && (segments[2..6] == [0, 0, 0, 0] || segments[2] == 0x0001);
+    // 6to4 prefix (2002::/16)
+    let is_6to4 = segments[0] == 0x2002;
+
+    let first_segment = segments[0];
     let is_unique_local = (first_segment & 0xfe00) == 0xfc00; // fc00::/7
     let is_link_local = (first_segment & 0xffc0) == 0xfe80; // fe80::/10
 
@@ -126,6 +149,9 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast()
         || is_unique_local
         || is_link_local
+        || is_ipv4_compatible
+        || is_nat64
+        || is_6to4
 }
 
 fn is_blocked_ip(ip: IpAddr) -> bool {
@@ -279,7 +305,33 @@ async fn fetch_and_extract_preview(
         }
 
         let html = String::from_utf8_lossy(&body_bytes);
-        let meta = extract_html_metadata(&html, &current_url);
+        let mut meta = extract_html_metadata(&html, &current_url);
+
+        if let Some(ref img_url_str) = meta.image {
+            let safe_image = match parse_and_validate_url(img_url_str) {
+                Ok(img_url) => {
+                    let same_origin_host = img_url.host_str() == current_url.host_str()
+                        && img_url.port_or_known_default()
+                            == current_url.port_or_known_default();
+                    if same_origin_host {
+                        true
+                    } else {
+                        matches!(
+                            tokio::time::timeout(
+                                Duration::from_secs(2),
+                                validate_url_ssrf(&img_url)
+                            )
+                            .await,
+                            Ok(Ok(Some(_)))
+                        )
+                    }
+                }
+                Err(_) => false,
+            };
+            if !safe_image {
+                meta.image = None;
+            }
+        }
 
         if meta.title.is_none() && meta.description.is_none() && meta.image.is_none() {
             return Ok(failed_preview(original_url_str));
