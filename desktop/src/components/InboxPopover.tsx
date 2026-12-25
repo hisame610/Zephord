@@ -51,6 +51,7 @@ export function InboxPopover({ onClose }: InboxPopoverProps) {
   const servers = useChatStore((s) => s.servers);
   const selectServer = useChatStore((s) => s.selectServer);
   const selectChannel = useChatStore((s) => s.selectChannel);
+  const jumpToMessage = useChatStore((s) => s.jumpToMessage);
   const exitHome = useSocialStore((s) => s.exitHome);
 
   const inboxItems = useNotificationStore((s) => s.inboxItems);
@@ -60,9 +61,6 @@ export function InboxPopover({ onClose }: InboxPopoverProps) {
   const markInboxItemRead = useNotificationStore((s) => s.markInboxItemRead);
   const markAllInboxRead = useNotificationStore((s) => s.markAllInboxRead);
   const markChannelRead = useNotificationStore((s) => s.markChannelRead);
-  const setPendingJumpMessage = useNotificationStore(
-    (s) => s.setPendingJumpMessage,
-  );
   const fetchInbox = useNotificationStore((s) => s.fetchInbox);
 
   useEffect(() => {
@@ -141,17 +139,17 @@ export function InboxPopover({ onClose }: InboxPopoverProps) {
     if (!item.is_read) {
       void markInboxItemRead(item.id, token);
     }
-    setPendingJumpMessage({
-      channelId: item.channel_id,
-      messageId: item.message_id,
-    });
-    if (token) {
-      const currentServerId = useChatStore.getState().activeServerId;
-      if (currentServerId !== item.server_id) {
-        await selectServer(token, item.server_id);
-      }
-      await selectChannel(token, item.channel_id);
+    if (!token) return;
+    const currentServerId = useChatStore.getState().activeServerId;
+    if (currentServerId !== item.server_id) {
+      await selectServer(token, item.server_id);
+      if (useChatStore.getState().activeServerId !== item.server_id) return;
     }
+    if (useChatStore.getState().activeChannelId !== item.channel_id) {
+      await selectChannel(token, item.channel_id);
+      if (useChatStore.getState().activeChannelId !== item.channel_id) return;
+    }
+    await jumpToMessage(item.channel_id, item.message_id, token);
   };
 
   const handleOpenUnreadChannel = async (

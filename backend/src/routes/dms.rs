@@ -25,6 +25,7 @@ use crate::{
         user::User,
     },
     routes::{
+        channels::{split_around_limits, validate_single_message_cursor},
         friends::{check_block_relationship, ordered_pair, to_public_profile},
         permissions::{group_reactions_for_user, ReactionRow},
         search::{
@@ -34,7 +35,7 @@ use crate::{
         uploads::validate_project_storage_url,
     },
     state::{ActiveDmCall, AppState},
-    ws::protocol::ServerWsEvent,
+    ws::{hub::WsHub, protocol::ServerWsEvent},
 };
 
 #[derive(Debug, Deserialize)]
@@ -45,6 +46,8 @@ pub struct CreateDmChannelRequest {
 #[derive(Debug, Deserialize)]
 pub struct DmMessagesQuery {
     pub before: Option<DateTime<Utc>>,
+    pub around: Option<Uuid>,
+    pub after: Option<Uuid>,
     pub limit: Option<i64>,
 }
 
@@ -165,6 +168,10 @@ struct DmMessageRow {
     attachment_type: Option<String>,
     edited_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
+    pinned_at: Option<DateTime<Utc>>,
+    pinned_by: Option<Uuid>,
+    message_type: String,
+    call_metadata: Option<serde_json::Value>,
     reply_to_id: Option<Uuid>,
     reply_to_sender_display_name: Option<String>,
     reply_to_content: Option<String>,
@@ -199,6 +206,10 @@ const DM_MESSAGE_SELECT_SQL: &str = r#"
         m.attachment_type,
         m.edited_at,
         m.created_at,
+        m.pinned_at,
+        m.pinned_by,
+        m.message_type,
+        m.call_metadata,
         m.reply_to_id,
         COALESCE(NULLIF(TRIM(ru.display_name), ''), ru.username) AS reply_to_sender_display_name,
         rm.content AS reply_to_content
@@ -206,6 +217,8 @@ const DM_MESSAGE_SELECT_SQL: &str = r#"
     LEFT JOIN dm_messages rm ON rm.id = m.reply_to_id
     LEFT JOIN users ru ON ru.id = rm.sender_id
 "#;
+
+const MAX_DM_PINS: i64 = 50;
 
 fn call_to_view(call: &ActiveDmCall) -> ActiveDmCallView {
     ActiveDmCallView {
@@ -226,7 +239,131 @@ pub fn prune_expired_dm_calls(active_dm_calls: &DashMap<Uuid, ActiveDmCall>) {
     active_dm_calls.retain(|_, call| call.started_at > cutoff);
 }
 
-pub fn end_dm_calls_for_user(state: &AppState, user_id: Uuid) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DmCallTerminationKind {
+    EndedOrCancelled,
+    Declined,
+    RingTimeout,
+}
+
+fn compute_dm_call_outcome(
+    call: &ActiveDmCall,
+    kind: DmCallTerminationKind,
+    now: DateTime<Utc>,
+) -> (&'static str, u64) {
+    match kind {
+        DmCallTerminationKind::Declined => ("declined", 0),
+        DmCallTerminationKind::RingTimeout => ("missed", 0),
+        DmCallTerminationKind::EndedOrCancelled => {
+            if call.status == "active" {
+                let duration_secs = call
+                    .accepted_at
+                    .map(|ans| (now - ans).num_seconds().max(0) as u64)
+                    .unwrap_or(0);
+                ("ended", duration_secs)
+            } else {
+                ("missed", 0)
+            }
+        }
+    }
+}
+
+fn clone_dm_message_for_viewer(msg: &DmMessageResponse, viewer_id: Uuid) -> DmMessageResponse {
+    let mut copy = msg.clone();
+    for reaction in &mut copy.reactions {
+        reaction.me_reacted = reaction.user_ids.contains(&viewer_id);
+    }
+    copy
+}
+
+async fn record_dm_call_history_message(
+    pool: &PgPool,
+    ws_hub: &WsHub,
+    call: &ActiveDmCall,
+    kind: DmCallTerminationKind,
+) {
+    let (status, duration_secs) = compute_dm_call_outcome(call, kind, Utc::now());
+    let call_metadata = serde_json::json!({
+        "status": status,
+        "duration_secs": duration_secs,
+        "caller_id": call.caller_id,
+    });
+
+    let inserted_id = match sqlx::query_scalar::<_, Uuid>(
+        r#"
+        WITH updated_channel AS (
+            UPDATE dm_channels
+            SET last_message_at = NOW()
+            WHERE id = $1
+            RETURNING id
+        )
+        INSERT INTO dm_messages (
+            dm_channel_id,
+            sender_id,
+            content,
+            message_type,
+            call_metadata
+        )
+        SELECT
+            uc.id,
+            $2,
+            '',
+            'call',
+            $3
+        FROM updated_channel uc
+        WHERE EXISTS (SELECT 1 FROM users WHERE id = $2)
+        RETURNING id
+        "#,
+    )
+    .bind(call.dm_channel_id)
+    .bind(call.caller_id)
+    .bind(call_metadata)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(Some(id)) => id,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::warn!(
+                dm_channel_id = %call.dm_channel_id,
+                call_id = %call.call_id,
+                error = %err,
+                "Không thể ghi thẻ lịch sử cuộc gọi DM"
+            );
+            return;
+        }
+    };
+
+    match fetch_single_dm_message(pool, inserted_id, Some(call.caller_id)).await {
+        Ok(msg_for_caller) => {
+            let msg_for_callee = clone_dm_message_for_viewer(&msg_for_caller, call.callee_id);
+            ws_hub.send_to_user(
+                call.caller_id,
+                &ServerWsEvent::DmMessageCreated {
+                    dm_channel_id: call.dm_channel_id,
+                    message: msg_for_caller,
+                },
+            );
+            ws_hub.send_to_user(
+                call.callee_id,
+                &ServerWsEvent::DmMessageCreated {
+                    dm_channel_id: call.dm_channel_id,
+                    message: msg_for_callee,
+                },
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                dm_channel_id = %call.dm_channel_id,
+                message_id = %inserted_id,
+                error = %err,
+                "Không thể tải thẻ lịch sử cuộc gọi DM để phát WebSocket"
+            );
+        }
+    }
+}
+
+pub async fn end_dm_calls_for_user(state: &AppState, user_id: Uuid) {
     prune_expired_dm_calls(&state.active_dm_calls);
     let target_channels: Vec<(Uuid, Uuid)> = state
         .active_dm_calls
@@ -238,6 +375,7 @@ pub fn end_dm_calls_for_user(state: &AppState, user_id: Uuid) {
         .map(|entry| (*entry.key(), entry.value().call_id))
         .collect();
 
+    let mut removed_calls = Vec::new();
     for (dm_channel_id, expected_call_id) in target_channels {
         if let Some((_, call)) = state
             .active_dm_calls
@@ -250,11 +388,22 @@ pub fn end_dm_calls_for_user(state: &AppState, user_id: Uuid) {
             };
             state.ws_hub.send_to_user(call.caller_id, &event);
             state.ws_hub.send_to_user(call.callee_id, &event);
+            removed_calls.push(call);
         }
+    }
+
+    for call in removed_calls {
+        record_dm_call_history_message(
+            &state.pool,
+            &state.ws_hub,
+            &call,
+            DmCallTerminationKind::EndedOrCancelled,
+        )
+        .await;
     }
 }
 
-pub fn end_dm_call_between_users(
+pub async fn end_dm_call_between_users(
     state: &AppState,
     user_a: Uuid,
     user_b: Uuid,
@@ -272,6 +421,7 @@ pub fn end_dm_call_between_users(
         .map(|entry| (*entry.key(), entry.value().call_id))
         .collect();
 
+    let mut removed_calls = Vec::new();
     for (dm_channel_id, expected_call_id) in target_channels {
         if let Some((_, call)) = state
             .active_dm_calls
@@ -284,7 +434,18 @@ pub fn end_dm_call_between_users(
             };
             state.ws_hub.send_to_user(call.caller_id, &event);
             state.ws_hub.send_to_user(call.callee_id, &event);
+            removed_calls.push(call);
         }
+    }
+
+    for call in removed_calls {
+        record_dm_call_history_message(
+            &state.pool,
+            &state.ws_hub,
+            &call,
+            DmCallTerminationKind::EndedOrCancelled,
+        )
+        .await;
     }
 }
 
@@ -447,6 +608,10 @@ async fn hydrate_dm_messages(
                 attachment_type: row.attachment_type,
                 edited_at: row.edited_at,
                 created_at: row.created_at,
+                pinned_at: row.pinned_at,
+                pinned_by: row.pinned_by,
+                message_type: row.message_type,
+                call_metadata: row.call_metadata,
                 reply_to,
                 reactions,
                 attachments,
@@ -521,6 +686,12 @@ pub async fn list_dm_channels(
         LEFT JOIN LATERAL (
             SELECT
                 CASE
+                    WHEN m.message_type = 'call' THEN
+                        CASE m.call_metadata->>'status'
+                            WHEN 'missed' THEN 'Cuộc gọi nhỡ'
+                            WHEN 'declined' THEN 'Cuộc gọi bị từ chối'
+                            ELSE 'Cuộc gọi thoại'
+                        END
                     WHEN NULLIF(TRIM(m.content), '') IS NOT NULL THEN LEFT(TRIM(m.content), 120)
                     WHEN m.attachment_name IS NOT NULL THEN '[Tệp] ' || m.attachment_name
                     ELSE '[Tệp đính kèm]'
@@ -644,6 +815,12 @@ pub async fn get_or_create_dm_channel(
         r#"
         SELECT
             CASE
+                WHEN message_type = 'call' THEN
+                    CASE call_metadata->>'status'
+                        WHEN 'missed' THEN 'Cuộc gọi nhỡ'
+                        WHEN 'declined' THEN 'Cuộc gọi bị từ chối'
+                        ELSE 'Cuộc gọi thoại'
+                    END
                 WHEN NULLIF(TRIM(content), '') IS NOT NULL THEN LEFT(TRIM(content), 120)
                 WHEN attachment_name IS NOT NULL THEN '[Tệp] ' || attachment_name
                 ELSE '[Tệp đính kèm]'
@@ -747,36 +924,311 @@ pub async fn get_dm_messages(
     Path(dm_channel_id): Path<Uuid>,
     Query(query): Query<DmMessagesQuery>,
 ) -> AppResult<Json<Vec<DmMessageResponse>>> {
+    validate_single_message_cursor(
+        query.before.is_some(),
+        query.after.is_some(),
+        query.around.is_some(),
+    )?;
+
     let me = auth_user.user_id;
     let (_channel, _peer_id) =
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
 
-    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let rows = if let Some(around_id) = query.around {
+        let limit = query.limit.unwrap_or(50).clamp(1, 50);
+        let (older_or_eq_limit, newer_limit) = split_around_limits(limit);
 
-    let mut rows = if let Some(before) = query.before {
+        let anchor_created_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+            "SELECT created_at FROM dm_messages WHERE id = $1 AND dm_channel_id = $2",
+        )
+        .bind(around_id)
+        .bind(dm_channel_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| {
+            AppError::NotFound(
+                "Không tìm thấy tin nhắn yêu cầu trong cuộc trò chuyện này.".to_string(),
+            )
+        })?;
+
         let sql = format!(
-            "{DM_MESSAGE_SELECT_SQL} WHERE m.dm_channel_id = $1 AND m.created_at < $2 ORDER BY m.created_at DESC LIMIT $3"
+            r#"
+            SELECT * FROM (
+                (
+                    {DM_MESSAGE_SELECT_SQL}
+                    WHERE m.dm_channel_id = $1
+                      AND (m.created_at, m.id) <= ($2, $3)
+                    ORDER BY m.created_at DESC, m.id DESC
+                    LIMIT $4
+                )
+                UNION ALL
+                (
+                    {DM_MESSAGE_SELECT_SQL}
+                    WHERE m.dm_channel_id = $1
+                      AND (m.created_at, m.id) > ($2, $3)
+                    ORDER BY m.created_at ASC, m.id ASC
+                    LIMIT $5
+                )
+            ) AS around_msgs
+            ORDER BY around_msgs.created_at ASC, around_msgs.id ASC
+            "#
         );
+
         sqlx::query_as::<_, DmMessageRow>(&sql)
             .bind(dm_channel_id)
-            .bind(before)
+            .bind(anchor_created_at)
+            .bind(around_id)
+            .bind(older_or_eq_limit)
+            .bind(newer_limit)
+            .fetch_all(&state.pool)
+            .await?
+    } else if let Some(after_id) = query.after {
+        let limit = query.limit.unwrap_or(50).clamp(1, 50);
+
+        let anchor_created_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+            "SELECT created_at FROM dm_messages WHERE id = $1 AND dm_channel_id = $2",
+        )
+        .bind(after_id)
+        .bind(dm_channel_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| {
+            AppError::NotFound(
+                "Không tìm thấy tin nhắn yêu cầu trong cuộc trò chuyện này.".to_string(),
+            )
+        })?;
+
+        let sql = format!(
+            r#"
+            {DM_MESSAGE_SELECT_SQL}
+            WHERE m.dm_channel_id = $1
+              AND (m.created_at, m.id) > ($2, $3)
+            ORDER BY m.created_at ASC, m.id ASC
+            LIMIT $4
+            "#
+        );
+
+        sqlx::query_as::<_, DmMessageRow>(&sql)
+            .bind(dm_channel_id)
+            .bind(anchor_created_at)
+            .bind(after_id)
             .bind(limit)
             .fetch_all(&state.pool)
             .await?
     } else {
-        let sql = format!(
-            "{DM_MESSAGE_SELECT_SQL} WHERE m.dm_channel_id = $1 ORDER BY m.created_at DESC LIMIT $2"
-        );
-        sqlx::query_as::<_, DmMessageRow>(&sql)
-            .bind(dm_channel_id)
-            .bind(limit)
-            .fetch_all(&state.pool)
-            .await?
+        let limit = query.limit.unwrap_or(50).clamp(1, 100);
+        let mut rows = if let Some(before) = query.before {
+            let sql = format!(
+                "{DM_MESSAGE_SELECT_SQL} WHERE m.dm_channel_id = $1 AND m.created_at < $2 ORDER BY m.created_at DESC LIMIT $3"
+            );
+            sqlx::query_as::<_, DmMessageRow>(&sql)
+                .bind(dm_channel_id)
+                .bind(before)
+                .bind(limit)
+                .fetch_all(&state.pool)
+                .await?
+        } else {
+            let sql = format!(
+                "{DM_MESSAGE_SELECT_SQL} WHERE m.dm_channel_id = $1 ORDER BY m.created_at DESC LIMIT $2"
+            );
+            sqlx::query_as::<_, DmMessageRow>(&sql)
+                .bind(dm_channel_id)
+                .bind(limit)
+                .fetch_all(&state.pool)
+                .await?
+        };
+        rows.reverse();
+        rows
     };
 
-    rows.reverse();
     let hydrated = hydrate_dm_messages(&state.pool, rows, Some(me)).await?;
     Ok(Json(hydrated))
+}
+
+pub async fn list_dm_pins(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(dm_channel_id): Path<Uuid>,
+) -> AppResult<Json<Vec<DmMessageResponse>>> {
+    let me = auth_user.user_id;
+    let (_channel, _peer_id) =
+        load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
+
+    let sql = format!(
+        r#"
+        {DM_MESSAGE_SELECT_SQL}
+        WHERE m.dm_channel_id = $1
+          AND m.pinned_at IS NOT NULL
+        ORDER BY m.pinned_at DESC, m.created_at DESC
+        LIMIT $2
+        "#
+    );
+
+    let rows = sqlx::query_as::<_, DmMessageRow>(&sql)
+        .bind(dm_channel_id)
+        .bind(MAX_DM_PINS)
+        .fetch_all(&state.pool)
+        .await?;
+
+    let hydrated = hydrate_dm_messages(&state.pool, rows, Some(me)).await?;
+    Ok(Json(hydrated))
+}
+
+pub async fn pin_dm_message(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((dm_channel_id, message_id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<DmMessageResponse>> {
+    let me = auth_user.user_id;
+    let (_channel, peer_id) =
+        load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
+    ensure_dm_not_blocked(&state.pool, me, peer_id).await?;
+
+    let mut tx = state.pool.begin().await?;
+
+    sqlx::query_scalar::<_, Uuid>("SELECT id FROM dm_channels WHERE id = $1 FOR UPDATE")
+        .bind(dm_channel_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            AppError::NotFound("Không tìm thấy cuộc trò chuyện riêng tư này.".to_string())
+        })?;
+
+    let (existing_pinned_at, message_type) = sqlx::query_as::<_, (Option<DateTime<Utc>>, String)>(
+        "SELECT pinned_at, message_type FROM dm_messages WHERE id = $1 AND dm_channel_id = $2",
+    )
+    .bind(message_id)
+    .bind(dm_channel_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound(
+            "Không tìm thấy tin nhắn trong cuộc trò chuyện này.".to_string(),
+        )
+    })?;
+
+    if message_type == "call" {
+        return Err(AppError::BadRequest(
+            "Không thể ghim thẻ lịch sử cuộc gọi.".to_string(),
+        ));
+    }
+
+    if existing_pinned_at.is_none() {
+        let pin_count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*)::bigint FROM dm_messages WHERE dm_channel_id = $1 AND pinned_at IS NOT NULL",
+        )
+        .bind(dm_channel_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if pin_count >= MAX_DM_PINS {
+            return Err(AppError::BadRequest(format!(
+                "Cuộc trò chuyện này chỉ có thể ghim tối đa {MAX_DM_PINS} tin nhắn."
+            )));
+        }
+
+        sqlx::query(
+            r#"
+            UPDATE dm_messages
+            SET pinned_at = NOW(),
+                pinned_by = $1
+            WHERE id = $2 AND dm_channel_id = $3
+            "#,
+        )
+        .bind(me)
+        .bind(message_id)
+        .bind(dm_channel_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    let msg_for_me = fetch_single_dm_message(&state.pool, message_id, Some(me)).await?;
+    let msg_for_peer = clone_dm_message_for_viewer(&msg_for_me, peer_id);
+
+    state.ws_hub.send_to_user(
+        me,
+        &ServerWsEvent::DmMessagePinUpdate {
+            dm_channel_id,
+            message_id,
+            is_pinned: true,
+            pinned_at: msg_for_me.pinned_at,
+            pinned_by: msg_for_me.pinned_by,
+            message: Some(msg_for_me.clone()),
+        },
+    );
+    state.ws_hub.send_to_user(
+        peer_id,
+        &ServerWsEvent::DmMessagePinUpdate {
+            dm_channel_id,
+            message_id,
+            is_pinned: true,
+            pinned_at: msg_for_peer.pinned_at,
+            pinned_by: msg_for_peer.pinned_by,
+            message: Some(msg_for_peer),
+        },
+    );
+
+    Ok(Json(msg_for_me))
+}
+
+pub async fn unpin_dm_message(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((dm_channel_id, message_id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<DmMessageResponse>> {
+    let me = auth_user.user_id;
+    let (_channel, peer_id) =
+        load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
+    ensure_dm_not_blocked(&state.pool, me, peer_id).await?;
+
+    let updated_id = sqlx::query_scalar::<_, Uuid>(
+        r#"
+        UPDATE dm_messages
+        SET pinned_at = NULL,
+            pinned_by = NULL
+        WHERE id = $1 AND dm_channel_id = $2
+        RETURNING id
+        "#,
+    )
+    .bind(message_id)
+    .bind(dm_channel_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound(
+            "Không tìm thấy tin nhắn trong cuộc trò chuyện này.".to_string(),
+        )
+    })?;
+
+    let msg_for_me = fetch_single_dm_message(&state.pool, updated_id, Some(me)).await?;
+    let msg_for_peer = clone_dm_message_for_viewer(&msg_for_me, peer_id);
+
+    state.ws_hub.send_to_user(
+        me,
+        &ServerWsEvent::DmMessagePinUpdate {
+            dm_channel_id,
+            message_id: updated_id,
+            is_pinned: false,
+            pinned_at: None,
+            pinned_by: None,
+            message: Some(msg_for_me.clone()),
+        },
+    );
+    state.ws_hub.send_to_user(
+        peer_id,
+        &ServerWsEvent::DmMessagePinUpdate {
+            dm_channel_id,
+            message_id: updated_id,
+            is_pinned: false,
+            pinned_at: None,
+            pinned_by: None,
+            message: Some(msg_for_peer),
+        },
+    );
+
+    Ok(Json(msg_for_me))
 }
 
 pub async fn send_dm_message(
@@ -988,26 +1440,31 @@ pub async fn edit_dm_message(
     let (_channel, peer_id) =
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
 
-    let trimmed = payload.content.trim().to_string();
-    if trimmed.is_empty() || trimmed.chars().count() > 4000 {
-        return Err(AppError::BadRequest(
-            "Nội dung tin nhắn phải từ 1 đến 4000 ký tự.".to_string(),
-        ));
-    }
-
-    let sender_id = sqlx::query_scalar::<_, Option<Uuid>>(
-        "SELECT sender_id FROM dm_messages WHERE id = $1 AND dm_channel_id = $2",
+    let (sender_id, message_type) = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT sender_id, message_type FROM dm_messages WHERE id = $1 AND dm_channel_id = $2",
     )
     .bind(message_id)
     .bind(dm_channel_id)
     .fetch_optional(&state.pool)
     .await?
-    .flatten()
     .ok_or_else(|| AppError::NotFound("Không tìm thấy tin nhắn cần sửa.".to_string()))?;
+
+    if message_type == "call" {
+        return Err(AppError::BadRequest(
+            "Không thể chỉnh sửa thẻ lịch sử cuộc gọi.".to_string(),
+        ));
+    }
 
     if sender_id != me {
         return Err(AppError::Forbidden(
             "Bạn chỉ có thể chỉnh sửa tin nhắn của chính mình.".to_string(),
+        ));
+    }
+
+    let trimmed = payload.content.trim().to_string();
+    if trimmed.is_empty() || trimmed.chars().count() > 4000 {
+        return Err(AppError::BadRequest(
+            "Nội dung tin nhắn phải từ 1 đến 4000 ký tự.".to_string(),
         ));
     }
 
@@ -1296,6 +1753,7 @@ pub async fn start_dm_call(
 
     let active_calls = state.active_dm_calls.clone();
     let ws_hub = state.ws_hub.clone();
+    let pool = state.pool.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(30)).await;
         let removed = active_calls.remove_if(&dm_channel_id, |_, c| {
@@ -1309,6 +1767,13 @@ pub async fn start_dm_call(
             };
             ws_hub.send_to_user(missed_call.caller_id, &missed_event);
             ws_hub.send_to_user(missed_call.callee_id, &missed_event);
+            record_dm_call_history_message(
+                &pool,
+                &ws_hub,
+                &missed_call,
+                DmCallTerminationKind::RingTimeout,
+            )
+            .await;
         }
     });
 
@@ -1370,7 +1835,10 @@ pub async fn decline_dm_call(
     let (_channel, peer_id) =
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
 
-    if let Some((_, call)) = state.active_dm_calls.remove(&dm_channel_id) {
+    if let Some((_, call)) = state
+        .active_dm_calls
+        .remove_if(&dm_channel_id, |_, c| c.status == "ringing")
+    {
         let event = ServerWsEvent::DmCallDeclined {
             dm_channel_id,
             call_id: call.call_id,
@@ -1378,6 +1846,13 @@ pub async fn decline_dm_call(
         };
         state.ws_hub.send_to_user(peer_id, &event);
         state.ws_hub.send_to_user(me, &event);
+        record_dm_call_history_message(
+            &state.pool,
+            &state.ws_hub,
+            &call,
+            DmCallTerminationKind::Declined,
+        )
+        .await;
     }
 
     Ok(StatusCode::NO_CONTENT)
@@ -1392,7 +1867,10 @@ pub async fn end_dm_call(
     let (_channel, peer_id) =
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
 
-    if let Some((_, call)) = state.active_dm_calls.remove(&dm_channel_id) {
+    if let Some((_, call)) = state
+        .active_dm_calls
+        .remove_if(&dm_channel_id, |_, c| c.status == "ringing")
+    {
         let event = ServerWsEvent::DmCallEnded {
             dm_channel_id,
             call_id: call.call_id,
@@ -1400,6 +1878,13 @@ pub async fn end_dm_call(
         };
         state.ws_hub.send_to_user(me, &event);
         state.ws_hub.send_to_user(peer_id, &event);
+        record_dm_call_history_message(
+            &state.pool,
+            &state.ws_hub,
+            &call,
+            DmCallTerminationKind::EndedOrCancelled,
+        )
+        .await;
     }
 
     Ok(StatusCode::NO_CONTENT)
@@ -1583,6 +2068,7 @@ pub async fn search_dm_messages(
 
     const WHERE_SQL: &str = r#"
         WHERE m.dm_channel_id = $1
+          AND m.message_type = 'default'
           AND ($2::text IS NULL OR m.content ILIKE $2 ESCAPE '\')
           AND ($3::uuid IS NULL OR m.sender_id = $3)
           AND (
@@ -1696,4 +2182,130 @@ pub async fn search_dm_messages(
         .collect();
 
     Ok(Json(MessageSearchResponse { total, items }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_validation_allows_at_most_one_cursor() {
+        assert!(validate_single_message_cursor(false, false, false).is_ok());
+        assert!(validate_single_message_cursor(true, false, false).is_ok());
+        assert!(validate_single_message_cursor(false, true, false).is_ok());
+        assert!(validate_single_message_cursor(false, false, true).is_ok());
+
+        assert!(matches!(
+            validate_single_message_cursor(true, true, false),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_single_message_cursor(true, false, true),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_single_message_cursor(false, true, true),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_single_message_cursor(true, true, true),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn around_limit_splits_evenly_and_always_includes_target() {
+        assert_eq!(split_around_limits(50), (25, 25));
+        assert_eq!(split_around_limits(100), (25, 25));
+        assert_eq!(split_around_limits(1), (1, 0));
+        assert_eq!(split_around_limits(5), (3, 2));
+    }
+
+    #[test]
+    fn dm_call_outcome_matches_status_and_duration_rules() {
+        let now = Utc::now();
+        let ringing_call = ActiveDmCall {
+            call_id: Uuid::new_v4(),
+            dm_channel_id: Uuid::new_v4(),
+            caller_id: Uuid::new_v4(),
+            callee_id: Uuid::new_v4(),
+            status: "ringing".to_string(),
+            started_at: now - ChronoDuration::seconds(12),
+            accepted_at: None,
+        };
+
+        assert_eq!(
+            compute_dm_call_outcome(&ringing_call, DmCallTerminationKind::EndedOrCancelled, now),
+            ("missed", 0)
+        );
+        assert_eq!(
+            compute_dm_call_outcome(&ringing_call, DmCallTerminationKind::RingTimeout, now),
+            ("missed", 0)
+        );
+        assert_eq!(
+            compute_dm_call_outcome(&ringing_call, DmCallTerminationKind::Declined, now),
+            ("declined", 0)
+        );
+
+        let active_call = ActiveDmCall {
+            status: "active".to_string(),
+            accepted_at: Some(now - ChronoDuration::seconds(42)),
+            ..ringing_call
+        };
+        assert_eq!(
+            compute_dm_call_outcome(&active_call, DmCallTerminationKind::EndedOrCancelled, now),
+            ("ended", 42)
+        );
+
+        let skewed_call = ActiveDmCall {
+            accepted_at: Some(now + ChronoDuration::seconds(3)),
+            ..active_call
+        };
+        assert_eq!(
+            compute_dm_call_outcome(&skewed_call, DmCallTerminationKind::EndedOrCancelled, now),
+            ("ended", 0)
+        );
+    }
+
+    #[test]
+    fn dm_message_pin_update_serializes_snake_case_contract() {
+        let dm_channel_id = Uuid::new_v4();
+        let message_id = Uuid::new_v4();
+        let sender_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        let msg = DmMessageResponse {
+            id: message_id,
+            dm_channel_id,
+            sender_id,
+            content: "Hello".to_string(),
+            attachment_url: None,
+            attachment_name: None,
+            attachment_type: None,
+            edited_at: None,
+            created_at: now,
+            pinned_at: Some(now),
+            pinned_by: Some(sender_id),
+            message_type: "default".to_string(),
+            call_metadata: None,
+            reply_to: None,
+            reactions: Vec::new(),
+            attachments: Vec::new(),
+        };
+
+        let event = ServerWsEvent::DmMessagePinUpdate {
+            dm_channel_id,
+            message_id,
+            is_pinned: true,
+            pinned_at: msg.pinned_at,
+            pinned_by: msg.pinned_by,
+            message: Some(msg),
+        };
+
+        let json = serde_json::to_value(&event).expect("serialize ws event");
+        assert_eq!(json["type"], "dm_message_pin_update");
+        assert_eq!(json["is_pinned"], true);
+        assert_eq!(json["message"]["message_type"], "default");
+        assert!(json["message"]["call_metadata"].is_null());
+    }
 }

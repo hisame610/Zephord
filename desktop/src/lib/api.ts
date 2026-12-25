@@ -23,6 +23,7 @@ import type {
   InboxNotification,
   Invite,
   Message,
+  MessagePaginationParams,
   MessageReactionSummary,
   MessageSearchResponse,
   MyServerEmoji,
@@ -198,6 +199,36 @@ async function request<T>(
   }
 
   return JSON.parse(rawBody) as T;
+}
+
+function buildMessagePaginationQuery(
+  params?: MessagePaginationParams,
+): string {
+  const search = new URLSearchParams();
+  const rawLimit = params?.limit ?? 50;
+  const clampedLimit = Math.min(50, Math.max(1, Math.trunc(rawLimit)));
+  search.set("limit", String(clampedLimit));
+
+  const around = params?.around?.trim();
+  const after = params?.after?.trim();
+  const before = params?.before?.trim();
+  const cursorCount =
+    Number(Boolean(around)) + Number(Boolean(after)) + Number(Boolean(before));
+  if (cursorCount > 1) {
+    throw new Error(
+      "Chỉ được truyền tối đa một trong các tham số phân trang: before, after hoặc around.",
+    );
+  }
+
+  if (around) {
+    search.set("around", around);
+  } else if (after) {
+    search.set("after", after);
+  } else if (before) {
+    search.set("before", before);
+  }
+
+  return search.toString();
 }
 
 export const api = {
@@ -686,18 +717,22 @@ export const api = {
   getMessages(
     token: string,
     channelId: string,
-    params?: { limit?: number; before?: string },
+    params?: MessagePaginationParams,
   ): Promise<Message[]> {
-    const search = new URLSearchParams();
-    search.set("limit", String(params?.limit ?? 50));
-    if (params?.before) {
-      search.set("before", params.before);
-    }
+    const qs = buildMessagePaginationQuery(params);
     return request<Message[]>(
-      `/api/v1/channels/${channelId}/messages?${search.toString()}`,
+      `/api/v1/channels/${channelId}/messages?${qs}`,
       { method: "GET" },
       token,
     );
+  },
+
+  getChannelMessages(
+    token: string,
+    channelId: string,
+    params?: MessagePaginationParams,
+  ): Promise<Message[]> {
+    return this.getMessages(token, channelId, params);
   },
 
   listPins(token: string, channelId: string): Promise<Message[]> {
@@ -1234,15 +1269,44 @@ export const api = {
   getDmMessages(
     token: string,
     dmChannelId: string,
-    params?: { limit?: number; before?: string },
+    params?: MessagePaginationParams,
   ): Promise<DmMessage[]> {
-    const query = new URLSearchParams();
-    if (params?.limit) query.set("limit", String(params.limit));
-    if (params?.before) query.set("before", params.before);
-    const qs = query.toString();
+    const qs = buildMessagePaginationQuery(params);
     return request<DmMessage[]>(
-      `/api/v1/dms/${dmChannelId}/messages${qs ? `?${qs}` : ""}`,
-      {},
+      `/api/v1/dms/${dmChannelId}/messages?${qs}`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  getDmPins(token: string, dmChannelId: string): Promise<DmMessage[]> {
+    return request<DmMessage[]>(
+      `/api/v1/dms/${dmChannelId}/pins`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  pinDmMessage(
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+  ): Promise<DmMessage> {
+    return request<DmMessage>(
+      `/api/v1/dms/${dmChannelId}/pins/${messageId}`,
+      { method: "POST" },
+      token,
+    );
+  },
+
+  unpinDmMessage(
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+  ): Promise<DmMessage> {
+    return request<DmMessage>(
+      `/api/v1/dms/${dmChannelId}/pins/${messageId}`,
+      { method: "DELETE" },
       token,
     );
   },

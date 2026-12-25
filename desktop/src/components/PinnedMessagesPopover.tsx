@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Loader2, Pin, PinOff, X } from "lucide-react";
 import {
   hasPermission,
@@ -8,8 +8,10 @@ import {
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
+import { jumpToDmMessage, useSocialStore } from "../stores/useSocialStore";
 import type {
   ChannelPermissionOverwrite,
+  DmMessage,
   Message,
   Role,
   ServerMember,
@@ -19,9 +21,13 @@ import { MessageAttachments } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
 
 interface PinnedMessagesPopoverProps {
-  channelId: string;
+  channelId?: string;
+  dmChannelId?: string;
+  isBlocked?: boolean;
+  peerDisplayName?: string;
+  peerAvatarUrl?: string | null;
   onClose: () => void;
-  onJumpToMessage: (messageId: string) => void;
+  onJumpToMessage?: (messageId: string) => void;
 }
 
 function formatDateTime(iso: string): string {
@@ -41,20 +47,30 @@ const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 
 export function PinnedMessagesPopover({
   channelId,
+  dmChannelId,
+  isBlocked = false,
+  peerDisplayName = "Người dùng",
+  peerAvatarUrl = null,
   onClose,
   onJumpToMessage,
 }: PinnedMessagesPopoverProps) {
+  const isDmMode = Boolean(dmChannelId);
   const token = useAuthStore((s) => s.token);
   const currentUserId = useAuthStore((s) => s.user?.id ?? null);
   const currentUsername = useAuthStore((s) => s.user?.username ?? null);
+  const currentDisplayName = useAuthStore(
+    (s) => s.user?.display_name || s.user?.username || "Bạn",
+  );
+  const currentAvatarUrl = useAuthStore((s) => s.user?.avatar_url ?? null);
 
   const activeServer = useChatStore((s) =>
     s.activeServerId
       ? (s.servers.find((srv) => srv.id === s.activeServerId) ?? null)
       : null,
   );
-  const activeChannel =
-    activeServer?.channels.find((c) => c.id === channelId) ?? null;
+  const activeChannel = channelId
+    ? (activeServer?.channels.find((c) => c.id === channelId) ?? null)
+    : null;
   const activeRoles = useChatStore((s) =>
     s.activeServerId
       ? (s.rolesByServer[s.activeServerId] ?? EMPTY_ROLES)
@@ -84,28 +100,52 @@ export function PinnedMessagesPopover({
       activeOverwrites,
       rolePreview,
     );
-  const canManageMessages = Boolean(
-    !selfTimedOut &&
-      (isEffectiveOwner ||
-        hasPermission(channelPerms, PERM.ADMINISTRATOR) ||
-        hasPermission(channelPerms, PERM.MANAGE_MESSAGES)),
-  );
+  const canManageMessages = isDmMode
+    ? !isBlocked
+    : Boolean(
+        !selfTimedOut &&
+          (isEffectiveOwner ||
+            hasPermission(channelPerms, PERM.ADMINISTRATOR) ||
+            hasPermission(channelPerms, PERM.MANAGE_MESSAGES)),
+      );
 
-  const pins = useChatStore((s) => s.pinsByChannel[channelId]);
+  const channelPins = useChatStore((s) =>
+    channelId ? s.pinsByChannel[channelId] : undefined,
+  );
   const loadingPinsChannelId = useChatStore((s) => s.loadingPinsChannelId);
   const loadPins = useChatStore((s) => s.loadPins);
   const togglePinMessage = useChatStore((s) => s.togglePinMessage);
+  const jumpToMessage = useChatStore((s) => s.jumpToMessage);
 
+  const dmPins = useSocialStore((s) =>
+    dmChannelId ? s.dmPinsByChannel[dmChannelId] : undefined,
+  );
+  const loadingDmPins = useSocialStore((s) =>
+    dmChannelId ? Boolean(s.loadingDmPinsByChannel[dmChannelId]) : false,
+  );
+  const dmPinsError = useSocialStore((s) =>
+    dmChannelId ? (s.dmPinsErrorByChannel[dmChannelId] ?? null) : null,
+  );
+  const loadDmPins = useSocialStore((s) => s.loadDmPins);
+  const unpinDmMessage = useSocialStore((s) => s.unpinDmMessage);
+
+  const [actionError, setActionError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (token) {
+    if (!token) return;
+    if (dmChannelId) {
+      void loadDmPins(token, dmChannelId);
+    } else if (channelId) {
       void loadPins(token, channelId);
     }
-  }, [token, channelId, loadPins]);
+  }, [token, channelId, dmChannelId, loadPins, loadDmPins]);
 
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
+      if ((e.target as Element | null)?.closest?.("[data-pin-toggle='true']")) {
+        return;
+      }
       if (
         containerRef.current &&
         !containerRef.current.contains(e.target as Node)
@@ -126,11 +166,24 @@ export function PinnedMessagesPopover({
     };
   }, [onClose]);
 
-  const isLoading = loadingPinsChannelId === channelId && !pins;
+  const pins = isDmMode ? dmPins : channelPins;
+  const isLoading = isDmMode
+    ? loadingDmPins && !dmPins
+    : Boolean(channelId && loadingPinsChannelId === channelId && !channelPins);
+  const displayError = actionError ?? (isDmMode ? dmPinsError : null);
 
-  const handleUnpin = (msg: Message) => {
+  const handleUnpin = (msg: Message | DmMessage) => {
     if (!token) return;
-    void togglePinMessage(token, channelId, msg);
+    setActionError(null);
+    if (dmChannelId) {
+      void unpinDmMessage(token, dmChannelId, msg.id).catch((err) => {
+        setActionError(
+          err instanceof Error ? err.message : "Không thể bỏ ghim tin nhắn.",
+        );
+      });
+    } else if (channelId) {
+      void togglePinMessage(token, channelId, msg as Message);
+    }
   };
 
   return (
@@ -155,17 +208,35 @@ export function PinnedMessagesPopover({
       </div>
 
       <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+        {displayError && (
+          <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {displayError}
+          </div>
+        )}
         {isLoading ? (
           <div className="flex items-center justify-center py-8 text-[#949ba4]">
             <Loader2 className="h-5 w-5 animate-spin" />
           </div>
         ) : !pins || pins.length === 0 ? (
           <div className="py-8 text-center text-xs text-[#949ba4]">
-            Chưa có tin nhắn nào được ghim trong kênh này.
+            {isDmMode
+              ? "Chưa có tin nhắn nào được ghim trong cuộc trò chuyện này."
+              : "Chưa có tin nhắn nào được ghim trong kênh này."}
           </div>
         ) : (
           pins.map((msg) => {
-            const authorName = msg.author.display_name || msg.author.username;
+            const isDmMsg = isDmMode;
+            const authorName = isDmMsg
+              ? (msg as DmMessage).sender_id === currentUserId
+                ? currentDisplayName
+                : peerDisplayName
+              : (msg as Message).author.display_name ||
+                (msg as Message).author.username;
+            const authorAvatar = isDmMsg
+              ? (msg as DmMessage).sender_id === currentUserId
+                ? currentAvatarUrl
+                : peerAvatarUrl
+              : (msg as Message).author.avatar_url;
             return (
               <div
                 key={msg.id}
@@ -175,7 +246,7 @@ export function PinnedMessagesPopover({
                   <div className="flex min-w-0 items-center gap-2">
                     <Avatar
                       name={authorName}
-                      avatarUrl={msg.author.avatar_url}
+                      avatarUrl={authorAvatar}
                       size="xs"
                     />
                     <span className="truncate text-xs font-semibold text-white">
@@ -190,8 +261,14 @@ export function PinnedMessagesPopover({
                     <button
                       type="button"
                       onClick={() => {
-                        onJumpToMessage(msg.id);
                         onClose();
+                        if (onJumpToMessage) {
+                          onJumpToMessage(msg.id);
+                        } else if (dmChannelId) {
+                          void jumpToDmMessage(dmChannelId, msg.id, token);
+                        } else if (channelId) {
+                          void jumpToMessage(channelId, msg.id, token);
+                        }
                       }}
                       className="rounded bg-[#2b2d31] px-2 py-0.5 text-[11px] font-medium text-[#dbdee1] hover:bg-[#404249] hover:text-white"
                     >

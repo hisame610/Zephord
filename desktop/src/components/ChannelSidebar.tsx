@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Bell,
@@ -211,6 +211,7 @@ const TextChannelRow = memo(function TextChannelRow({
         {canManageChannels ? (
           <button
             type="button"
+            data-dnd-ignore="true"
             title="Chỉnh sửa kênh"
             onClick={(e) => {
               e.stopPropagation();
@@ -223,6 +224,7 @@ const TextChannelRow = memo(function TextChannelRow({
         ) : canManageChannelPerms ? (
           <button
             type="button"
+            data-dnd-ignore="true"
             title="Phân quyền kênh"
             onClick={(e) => {
               e.stopPropagation();
@@ -236,6 +238,7 @@ const TextChannelRow = memo(function TextChannelRow({
 
         <button
           type="button"
+          data-dnd-ignore="true"
           title={isMuted ? "Bật thông báo kênh" : "Tắt thông báo kênh"}
           onClick={(e) => {
             e.stopPropagation();
@@ -477,6 +480,7 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
         <div className="flex shrink-0 items-center gap-0.5 pr-1">
           <button
             type="button"
+            data-dnd-ignore="true"
             title={`Mở chat phòng thoại ${channel.name}`}
             onClick={(e) => {
               e.stopPropagation();
@@ -503,6 +507,7 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
           {canManageChannels ? (
             <button
               type="button"
+              data-dnd-ignore="true"
               title="Chỉnh sửa phòng thoại"
               onClick={(e) => {
                 e.stopPropagation();
@@ -515,6 +520,7 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
           ) : canManageChannelPerms ? (
             <button
               type="button"
+              data-dnd-ignore="true"
               title="Phân quyền kênh thoại"
               onClick={(e) => {
                 e.stopPropagation();
@@ -529,7 +535,7 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
       </div>
 
       {mergedMembers.length > 0 && (
-        <div className="mt-1 space-y-0.5 pl-6 pr-1">
+        <div data-dnd-ignore="true" className="mt-1 space-y-0.5 pl-6 pr-1">
           {mergedMembers.map((member) => {
             const isLocallyMuted =
               !member.isLocal &&
@@ -740,10 +746,39 @@ export function ChannelSidebar({
   );
   const [draggedItem, setDraggedItem] = useState<DragItem | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pendingDragRef = useRef<{
+    item: DragItem;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const draggedItemRef = useRef<DragItem | null>(null);
+  const dropTargetRef = useRef<DropTarget | null>(null);
+  const suppressClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const autoScrollVelocityRef = useRef(0);
+  const isFlatModeRef = useRef(true);
+  const commitDropRef = useRef<(item: DragItem, target: DropTarget) => void>(
+    () => {},
+  );
 
   useEffect(() => {
     setCollapsedCategoryIds(loadCollapsedCategories(currentUserId));
   }, [currentUserId]);
+
+  const clearDragState = useCallback(() => {
+    pendingDragRef.current = null;
+    draggedItemRef.current = null;
+    dropTargetRef.current = null;
+    autoScrollVelocityRef.current = 0;
+    if (autoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+    setDraggedItem(null);
+    setDropTarget(null);
+  }, []);
 
   useEffect(() => {
     setServerMenuOpen(false);
@@ -753,9 +788,33 @@ export function ChannelSidebar({
     setCategoryContextMenu(null);
     setCategoryModalState({ open: false, category: null });
     setDeletingCategory(null);
-    setDraggedItem(null);
-    setDropTarget(null);
-  }, [activeServerId]);
+    clearDragState();
+  }, [activeServerId, clearDragState]);
+
+  useEffect(() => {
+    const handleClickCapture = (e: MouseEvent) => {
+      if (!suppressClickRef.current) return;
+      suppressClickRef.current = false;
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("click", handleClickCapture, true);
+    return () => {
+      window.removeEventListener("click", handleClickCapture, true);
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
+      }
+      if (autoScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(autoScrollRafRef.current);
+        autoScrollRafRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!serverMenuOpen) return;
@@ -1073,11 +1132,6 @@ export function ChannelSidebar({
     }
   };
 
-  const clearDragState = useCallback(() => {
-    setDraggedItem(null);
-    setDropTarget(null);
-  }, []);
-
   const commitChannelMove = useCallback(
     (
       draggedChannel: Channel,
@@ -1200,6 +1254,260 @@ export function ChannelSidebar({
     [token, activeServer, canManageLayout, activeCategories, reorderServerChannels],
   );
 
+  isFlatModeRef.current = activeCategories.length === 0;
+  commitDropRef.current = (item: DragItem, target: DropTarget) => {
+    if (!canManageLayout) return;
+    if (item.kind === "channel") {
+      if (target.kind === "channel") {
+        const targetChannel = visibleChannels.find(
+          (c) => c.id === target.channelId,
+        );
+        if (!targetChannel) return;
+        const targetCatId = targetChannel.category_id ?? null;
+        const groupList =
+          activeCategories.length === 0
+            ? (targetChannel.kind === "text" ? textChannels : voiceChannels).filter(
+                (c) => c.id !== item.channel.id,
+              )
+            : (targetCatId === null
+                ? uncategorizedChannels
+                : channelsByCategoryId.get(targetCatId) ?? []
+              ).filter((c) => c.id !== item.channel.id);
+        const idx = groupList.findIndex((c) => c.id === targetChannel.id);
+        const insertIdx =
+          idx === -1
+            ? groupList.length
+            : target.position === "before"
+              ? idx
+              : idx + 1;
+        commitChannelMove(item.channel, targetCatId, insertIdx);
+        return;
+      }
+      if (target.kind === "category-body") {
+        const catChannels = channelsByCategoryId.get(target.categoryId) ?? [];
+        commitChannelMove(item.channel, target.categoryId, catChannels.length);
+        return;
+      }
+      if (target.kind === "uncategorized") {
+        commitChannelMove(item.channel, null, uncategorizedChannels.length);
+      }
+      return;
+    }
+    if (item.kind === "category" && target.kind === "category-header") {
+      commitCategoryMove(item.categoryId, target.categoryId, target.position);
+    }
+  };
+
+  useEffect(() => {
+    if (!canManageLayout) {
+      clearDragState();
+      return;
+    }
+
+    const isSameDropTarget = (
+      a: DropTarget | null,
+      b: DropTarget | null,
+    ): boolean => {
+      if (a === b) return true;
+      if (!a || !b || a.kind !== b.kind) return false;
+      if (a.kind === "uncategorized" && b.kind === "uncategorized") return true;
+      if (a.kind === "category-body" && b.kind === "category-body") {
+        return a.categoryId === b.categoryId;
+      }
+      if (a.kind === "channel" && b.kind === "channel") {
+        return a.channelId === b.channelId && a.position === b.position;
+      }
+      if (a.kind === "category-header" && b.kind === "category-header") {
+        return a.categoryId === b.categoryId && a.position === b.position;
+      }
+      return false;
+    };
+
+    const updateDropTarget = (next: DropTarget | null) => {
+      if (!isSameDropTarget(dropTargetRef.current, next)) {
+        dropTargetRef.current = next;
+        setDropTarget(next);
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      let activeDrag = draggedItemRef.current;
+      if (!activeDrag) {
+        const pending = pendingDragRef.current;
+        if (!pending) return;
+        const dist = Math.hypot(
+          e.clientX - pending.startX,
+          e.clientY - pending.startY,
+        );
+        if (dist < 6) return;
+        activeDrag = pending.item;
+        pendingDragRef.current = null;
+        draggedItemRef.current = activeDrag;
+        setDraggedItem(activeDrag);
+      }
+
+      const container = scrollContainerRef.current;
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        const edgeSize = 36;
+        const maxSpeed = 8;
+        if (e.clientY < rect.top + edgeSize && e.clientY >= rect.top - 24) {
+          const ratio = Math.min(1, (rect.top + edgeSize - e.clientY) / edgeSize);
+          autoScrollVelocityRef.current = -Math.max(
+            2,
+            Math.round(ratio * maxSpeed),
+          );
+        } else if (
+          e.clientY > rect.bottom - edgeSize &&
+          e.clientY <= rect.bottom + 24
+        ) {
+          const ratio = Math.min(
+            1,
+            (e.clientY - (rect.bottom - edgeSize)) / edgeSize,
+          );
+          autoScrollVelocityRef.current = Math.max(
+            2,
+            Math.round(ratio * maxSpeed),
+          );
+        } else {
+          autoScrollVelocityRef.current = 0;
+        }
+        if (
+          autoScrollVelocityRef.current !== 0 &&
+          autoScrollRafRef.current === null
+        ) {
+          const step = () => {
+            const el = scrollContainerRef.current;
+            const v = autoScrollVelocityRef.current;
+            if (!el || v === 0 || !draggedItemRef.current) {
+              autoScrollRafRef.current = null;
+              return;
+            }
+            el.scrollTop += v;
+            autoScrollRafRef.current = window.requestAnimationFrame(step);
+          };
+          autoScrollRafRef.current = window.requestAnimationFrame(step);
+        }
+      }
+
+      const elements = document.elementsFromPoint(e.clientX, e.clientY);
+      let dndEl: HTMLElement | null = null;
+      for (const el of elements) {
+        if (el instanceof HTMLElement && el.dataset.dndKind) {
+          dndEl = el;
+          break;
+        }
+      }
+
+      if (!dndEl) {
+        updateDropTarget(null);
+        return;
+      }
+
+      const dndKind = dndEl.dataset.dndKind;
+      const dndId = dndEl.dataset.dndId ?? "";
+
+      if (activeDrag.kind === "channel") {
+        if (dndKind === "channel") {
+          if (dndId === activeDrag.channel.id) {
+            updateDropTarget(null);
+            return;
+          }
+          if (
+            isFlatModeRef.current &&
+            dndEl.dataset.dndChannelKind !== activeDrag.channel.kind
+          ) {
+            updateDropTarget(null);
+            return;
+          }
+          const rect = dndEl.getBoundingClientRect();
+          const pos =
+            e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+          updateDropTarget({ kind: "channel", channelId: dndId, position: pos });
+          return;
+        }
+        if (dndKind === "category") {
+          updateDropTarget({ kind: "category-body", categoryId: dndId });
+          return;
+        }
+        if (dndKind === "uncategorized") {
+          updateDropTarget({ kind: "uncategorized" });
+          return;
+        }
+        updateDropTarget(null);
+        return;
+      }
+
+      if (activeDrag.kind === "category") {
+        if (dndKind === "category" && dndId !== activeDrag.categoryId) {
+          const rect = dndEl.getBoundingClientRect();
+          const pos =
+            e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+          updateDropTarget({
+            kind: "category-header",
+            categoryId: dndId,
+            position: pos,
+          });
+          return;
+        }
+        updateDropTarget(null);
+      }
+    };
+
+    const finishPointerDrag = () => {
+      const activeDrag = draggedItemRef.current;
+      const target = dropTargetRef.current;
+      if (activeDrag) {
+        suppressClickRef.current = true;
+        if (suppressClickTimerRef.current !== null) {
+          window.clearTimeout(suppressClickTimerRef.current);
+        }
+        suppressClickTimerRef.current = window.setTimeout(() => {
+          suppressClickRef.current = false;
+          suppressClickTimerRef.current = null;
+        }, 0);
+        if (target) {
+          commitDropRef.current(activeDrag, target);
+        }
+      }
+      clearDragState();
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === "Escape" &&
+        (draggedItemRef.current || pendingDragRef.current)
+      ) {
+        clearDragState();
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", finishPointerDrag);
+    window.addEventListener("pointercancel", finishPointerDrag);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", finishPointerDrag);
+      window.removeEventListener("pointercancel", finishPointerDrag);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [canManageLayout, clearDragState]);
+
+  const startPointerDrag = useCallback(
+    (e: React.PointerEvent, item: DragItem) => {
+      if (!canManageLayout || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-dnd-ignore="true"]')) return;
+      pendingDragRef.current = {
+        item,
+        startX: e.clientX,
+        startY: e.clientY,
+      };
+    },
+    [canManageLayout],
+  );
+
   const shouldShowWhenCollapsed = useCallback(
     (channel: Channel) => {
       if (channel.id === activeChannelId) return true;
@@ -1261,68 +1569,19 @@ export function ChannelSidebar({
     return (
       <div
         key={channel.id}
-        draggable={canManageLayout}
-        onDragStart={(e) => {
-          if (!canManageLayout) return;
+        data-dnd-kind="channel"
+        data-dnd-id={channel.id}
+        data-dnd-cat-id={channel.category_id ?? ""}
+        data-dnd-channel-kind={channel.kind}
+        onPointerDown={(e) => {
           e.stopPropagation();
-          e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", channel.id);
-          setDraggedItem({ kind: "channel", channel });
+          startPointerDrag(e, { kind: "channel", channel });
         }}
-        onDragOver={(e) => {
-          if (!canManageLayout || !draggedItem || draggedItem.kind !== "channel") {
-            return;
-          }
-          if (draggedItem.channel.id === channel.id) {
-            e.stopPropagation();
-            return;
-          }
-          if (
-            activeCategories.length === 0 &&
-            draggedItem.channel.kind !== channel.kind
-          ) {
-            return;
-          }
-          e.preventDefault();
-          e.stopPropagation();
-          const rect = e.currentTarget.getBoundingClientRect();
-          const pos =
-            e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-          if (
-            dropTarget?.kind !== "channel" ||
-            dropTarget.channelId !== channel.id ||
-            dropTarget.position !== pos
-          ) {
-            setDropTarget({ kind: "channel", channelId: channel.id, position: pos });
-          }
-        }}
-        onDrop={(e) => {
-          if (!canManageLayout || !draggedItem || draggedItem.kind !== "channel") {
-            return;
-          }
-          e.preventDefault();
-          e.stopPropagation();
-          const rect = e.currentTarget.getBoundingClientRect();
-          const pos =
-            e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-          const targetCatId = channel.category_id ?? null;
-          const groupList =
-            activeCategories.length === 0
-              ? (channel.kind === "text" ? textChannels : voiceChannels).filter(
-                  (c) => c.id !== draggedItem.channel.id,
-                )
-              : (targetCatId === null
-                  ? uncategorizedChannels
-                  : channelsByCategoryId.get(targetCatId) ?? []
-                ).filter((c) => c.id !== draggedItem.channel.id);
-          const idx = groupList.findIndex((c) => c.id === channel.id);
-          const insertIdx =
-            idx === -1 ? groupList.length : pos === "before" ? idx : idx + 1;
-          commitChannelMove(draggedItem.channel, targetCatId, insertIdx);
-          clearDragState();
-        }}
-        onDragEnd={clearDragState}
-        className="relative"
+        className={`relative ${
+          draggedItem?.kind === "channel" && draggedItem.channel.id === channel.id
+            ? "opacity-50"
+            : ""
+        }`}
       >
         {isDropBefore && (
           <div className="pointer-events-none absolute -top-0.5 right-1 left-1 z-20 h-0.5 rounded-full bg-[#e879f9] shadow-[0_0_8px_#e879f9]" />
@@ -1524,7 +1783,12 @@ export function ChannelSidebar({
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2 py-3">
+      <div
+        ref={scrollContainerRef}
+        className={`flex-1 overflow-y-auto px-2 py-3 ${
+          draggedItem ? "cursor-grabbing select-none" : ""
+        }`}
+      >
         {!activeServer ? (
           <div className="px-2 py-6 text-center text-xs text-[#949ba4]">
             Chưa có Máy chủ nào. Bấm dấu + ở cột trái để tạo hoặc tham gia.
@@ -1583,35 +1847,7 @@ export function ChannelSidebar({
             {(uncategorizedChannels.length > 0 ||
               (canManageLayout && draggedItem?.kind === "channel")) && (
               <div
-                onDragOver={(e) => {
-                  if (
-                    !canManageLayout ||
-                    !draggedItem ||
-                    draggedItem.kind !== "channel"
-                  ) {
-                    return;
-                  }
-                  e.preventDefault();
-                  if (dropTarget?.kind !== "uncategorized") {
-                    setDropTarget({ kind: "uncategorized" });
-                  }
-                }}
-                onDrop={(e) => {
-                  if (
-                    !canManageLayout ||
-                    !draggedItem ||
-                    draggedItem.kind !== "channel"
-                  ) {
-                    return;
-                  }
-                  e.preventDefault();
-                  commitChannelMove(
-                    draggedItem.channel,
-                    null,
-                    uncategorizedChannels.length,
-                  );
-                  clearDragState();
-                }}
+                data-dnd-kind="uncategorized"
                 className={`space-y-0.5 rounded-lg transition ${
                   dropTarget?.kind === "uncategorized"
                     ? "bg-[#b545f0]/10 ring-1 ring-[#e879f9]/70"
@@ -1657,80 +1893,15 @@ export function ChannelSidebar({
                     <div className="pointer-events-none absolute -top-1 right-1 left-1 z-20 h-0.5 rounded-full bg-[#e879f9] shadow-[0_0_8px_#e879f9]" />
                   )}
                   <div
-                    draggable={canManageLayout}
-                    onDragStart={(e) => {
-                      if (!canManageLayout) return;
+                    data-dnd-kind="category"
+                    data-dnd-id={category.id}
+                    onPointerDown={(e) => {
                       e.stopPropagation();
-                      e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", category.id);
-                      setDraggedItem({
+                      startPointerDrag(e, {
                         kind: "category",
                         categoryId: category.id,
                       });
                     }}
-                    onDragOver={(e) => {
-                      if (!canManageLayout || !draggedItem) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (draggedItem.kind === "channel") {
-                        if (
-                          dropTarget?.kind !== "category-body" ||
-                          dropTarget.categoryId !== category.id
-                        ) {
-                          setDropTarget({
-                            kind: "category-body",
-                            categoryId: category.id,
-                          });
-                        }
-                        return;
-                      }
-                      if (
-                        draggedItem.kind === "category" &&
-                        draggedItem.categoryId !== category.id
-                      ) {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const pos =
-                          e.clientY < rect.top + rect.height / 2
-                            ? "before"
-                            : "after";
-                        if (
-                          dropTarget?.kind !== "category-header" ||
-                          dropTarget.categoryId !== category.id ||
-                          dropTarget.position !== pos
-                        ) {
-                          setDropTarget({
-                            kind: "category-header",
-                            categoryId: category.id,
-                            position: pos,
-                          });
-                        }
-                      }
-                    }}
-                    onDrop={(e) => {
-                      if (!canManageLayout || !draggedItem) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (draggedItem.kind === "channel") {
-                        commitChannelMove(
-                          draggedItem.channel,
-                          category.id,
-                          catChannels.length,
-                        );
-                      } else if (draggedItem.kind === "category") {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const pos =
-                          e.clientY < rect.top + rect.height / 2
-                            ? "before"
-                            : "after";
-                        commitCategoryMove(
-                          draggedItem.categoryId,
-                          category.id,
-                          pos,
-                        );
-                      }
-                      clearDragState();
-                    }}
-                    onDragEnd={clearDragState}
                     onContextMenu={(e) => {
                       if (!canManageLayout) return;
                       e.preventDefault();
@@ -1742,6 +1913,11 @@ export function ChannelSidebar({
                       );
                     }}
                     className={`group flex items-center justify-between rounded-md px-1 py-1 transition ${
+                      draggedItem?.kind === "category" &&
+                      draggedItem.categoryId === category.id
+                        ? "opacity-50"
+                        : ""
+                    } ${
                       isCatBodyDrop
                         ? "bg-[#b545f0]/15 ring-1 ring-[#e879f9]/80"
                         : "hover:bg-[#35373c]/60"
@@ -1764,6 +1940,7 @@ export function ChannelSidebar({
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
+                          data-dnd-ignore="true"
                           title="Đổi tên danh mục"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1775,6 +1952,7 @@ export function ChannelSidebar({
                         </button>
                         <button
                           type="button"
+                          data-dnd-ignore="true"
                           title="Tạo kênh trong danh mục"
                           onClick={(e) => {
                             e.stopPropagation();

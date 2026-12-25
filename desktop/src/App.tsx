@@ -168,6 +168,23 @@ export function App() {
     },
     [],
   );
+
+  useEffect(() => {
+    const handleOpenUserSettings = (e: Event) => {
+      const tab = (e as CustomEvent<UserSettingsTab | undefined>).detail;
+      openUserSettings(tab ?? "account");
+    };
+    window.addEventListener(
+      "zephord:open-user-settings",
+      handleOpenUserSettings,
+    );
+    return () => {
+      window.removeEventListener(
+        "zephord:open-user-settings",
+        handleOpenUserSettings,
+      );
+    };
+  }, [openUserSettings]);
   const [permChannel, setPermChannel] = useState<Channel | null>(null);
   const [channelModalState, setChannelModalState] = useState<{
     kind: ChannelKind;

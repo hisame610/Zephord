@@ -691,7 +691,7 @@ pub async fn delete_account(
     state.invalidate_user_tokens_permanently(auth_user.user_id);
     state.ws_hub.disconnect_user(auth_user.user_id);
     let _ = state.ws_hub.remove_voice_state(auth_user.user_id);
-    end_dm_calls_for_user(&state, auth_user.user_id);
+    end_dm_calls_for_user(&state, auth_user.user_id).await;
 
     let uploads_prefix = format!("uploads/{}/", auth_user.user_id);
     let avatars_prefix = format!("avatars/{}/", auth_user.user_id);

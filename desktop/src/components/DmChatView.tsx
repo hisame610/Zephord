@@ -1,4 +1,5 @@
 import {
+  ArrowDown,
   Ban,
   Check,
   CornerUpLeft,
@@ -11,6 +12,10 @@ import {
   PanelRight,
   Pencil,
   Phone,
+  PhoneMissed,
+  PhoneOff,
+  Pin,
+  PinOff,
   Plus,
   Reply,
   Search,
@@ -67,6 +72,7 @@ import {
   MessageSearchPanel,
   type DmSearchParticipant,
 } from "./MessageSearchPanel";
+import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
 import { UserProfileCard } from "./UserProfileCard";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 
@@ -87,6 +93,17 @@ function formatTime(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function formatCallCardDuration(secs: number): string {
+  if (!Number.isFinite(secs) || secs <= 0) return "";
+  const total = Math.floor(secs);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return m > 0 ? `${h} giờ ${m} phút` : `${h} giờ`;
+  if (m > 0) return s > 0 ? `${m} phút ${s} giây` : `${m} phút`;
+  return `${s} giây`;
 }
 
 interface DmMessageItemProps {
@@ -139,11 +156,15 @@ const DmMessageItem = memo(function DmMessageItem({
   const editDmMessage = useSocialStore((s) => s.editDmMessage);
   const deleteDmMessage = useSocialStore((s) => s.deleteDmMessage);
   const toggleDmReaction = useSocialStore((s) => s.toggleDmReaction);
+  const pinDmMessage = useSocialStore((s) => s.pinDmMessage);
+  const unpinDmMessage = useSocialStore((s) => s.unpinDmMessage);
+  const setDmJumpNotice = useSocialStore((s) => s.setDmJumpNotice);
 
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [pinToolbarInside, setPinToolbarInside] = useState(false);
   const [emojiPickerAnchor, setEmojiPickerAnchor] = useState<{
@@ -208,6 +229,84 @@ const DmMessageItem = memo(function DmMessageItem({
   );
 
   const isSelf = currentUserId === msg.sender_id;
+  const timeText = formatTime(msg.created_at);
+
+  if (msg.message_type === "call") {
+    const meta = msg.call_metadata ?? {
+      status: "ended" as const,
+      duration_secs: 0,
+      caller_id: msg.sender_id,
+    };
+    const callerIsSelf = currentUserId === meta.caller_id;
+    const callerLabel = callerIsSelf ? "Bạn" : peerDisplayName;
+    const durationText = formatCallCardDuration(meta.duration_secs);
+
+    let iconNode = <Phone className="h-4 w-4 text-[#23a55a]" />;
+    let titleNode = (
+      <span>
+        <strong className="font-semibold text-white">{callerLabel}</strong>{" "}
+        đã bắt đầu một cuộc gọi thoại
+        {durationText ? (
+          <span className="ml-1.5 text-xs text-[#9a8ec2]">
+            · {durationText}
+          </span>
+        ) : null}
+      </span>
+    );
+    let accentBorder = "border-purple-500/20 bg-[#1a132b]/85";
+
+    if (meta.status === "missed") {
+      iconNode = <PhoneMissed className="h-4 w-4 text-rose-400" />;
+      accentBorder = "border-rose-500/25 bg-rose-950/20";
+      titleNode = callerIsSelf ? (
+        <span>
+          <strong className="font-semibold text-rose-300">Cuộc gọi nhỡ</strong>{" "}
+          · {peerDisplayName} không bắt máy
+        </span>
+      ) : (
+        <span>
+          <strong className="font-semibold text-rose-300">Cuộc gọi nhỡ</strong>{" "}
+          từ <strong className="font-semibold text-white">{peerDisplayName}</strong>
+        </span>
+      );
+    } else if (meta.status === "declined") {
+      iconNode = <PhoneOff className="h-4 w-4 text-[#9a8ec2]" />;
+      accentBorder = "border-purple-500/20 bg-[#171124]/85";
+      titleNode = callerIsSelf ? (
+        <span>
+          Cuộc gọi đã bị từ chối bởi{" "}
+          <strong className="font-semibold text-white">{peerDisplayName}</strong>
+        </span>
+      ) : (
+        <span>Cuộc gọi đã bị từ chối</span>
+      );
+    }
+
+    return (
+      <div
+        ref={setRowRef}
+        className={`zp-msg-row my-1.5 flex justify-center px-2 ${
+          isHighlighted
+            ? "rounded-xl bg-[#d946ef]/15 ring-1 ring-[#e879f9]/70 transition-all duration-300"
+            : ""
+        }`}
+      >
+        <div
+          className={`flex max-w-md items-center gap-2.5 rounded-xl border px-3.5 py-2 text-xs text-[#d8ccf0] ${accentBorder}`}
+        >
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#120d1d] ring-1 ring-white/10">
+            {iconNode}
+          </span>
+          <div className="min-w-0 flex-1 leading-snug">{titleNode}</div>
+          <span className="shrink-0 text-[10px] text-[#9a8ec2]">
+            {timeText}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  const isPinned = Boolean(msg.pinned_at);
 
   const displayAttachments = useMemo<Attachment[]>(() => {
     if (msg.attachments && msg.attachments.length > 0) {
@@ -244,7 +343,6 @@ const DmMessageItem = memo(function DmMessageItem({
     ? extractStandaloneGifUrl(msg.content)
     : null;
   const showTextBubble = hasText && !standaloneGifUrl;
-  const timeText = formatTime(msg.created_at);
 
   const bubbleRadiusClass = isSelf
     ? `rounded-2xl ${isGroupedWithPrev ? "rounded-tr-md" : ""} ${
@@ -395,6 +493,43 @@ const DmMessageItem = memo(function DmMessageItem({
                 >
                   <Reply className="h-3.5 w-3.5" />
                 </button>
+
+                {!isBlocked && (
+                  <button
+                    type="button"
+                    disabled={pinBusy}
+                    title={isPinned ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn"}
+                    onClick={() => {
+                      if (!token || pinBusy) return;
+                      setPinBusy(true);
+                      const action = isPinned
+                        ? unpinDmMessage(token, dmChannelId, msg.id)
+                        : pinDmMessage(token, dmChannelId, msg.id);
+                      void action
+                        .catch((err) => {
+                          setDmJumpNotice(
+                            err instanceof Error && err.message
+                              ? err.message
+                              : isPinned
+                                ? "Không thể bỏ ghim tin nhắn."
+                                : "Không thể ghim tin nhắn.",
+                          );
+                        })
+                        .finally(() => setPinBusy(false));
+                    }}
+                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] disabled:opacity-50 ${
+                      isPinned
+                        ? "text-[#f0b232] hover:text-rose-400"
+                        : "text-[#c4b5fd] hover:text-white"
+                    }`}
+                  >
+                    {isPinned ? (
+                      <PinOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Pin className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
 
                 {isSelf && (
                   <button
@@ -618,7 +753,7 @@ const DmMessageItem = memo(function DmMessageItem({
             </div>
           )}
 
-          {(!isGroupedWithNext || msg.edited_at) && (
+          {(!isGroupedWithNext || msg.edited_at || isPinned) && (
             <div
               className={`mt-0.5 flex items-center gap-1.5 px-1 text-[10px] text-[#949ba4] ${
                 isSelf ? "justify-end" : "justify-start"
@@ -626,6 +761,12 @@ const DmMessageItem = memo(function DmMessageItem({
             >
               <span>{timeText}</span>
               {msg.edited_at && <span>(đã sửa)</span>}
+              {isPinned && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-[#f0b232]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#f0b232]">
+                  <Pin className="h-2.5 w-2.5" />
+                  Đã ghim
+                </span>
+              )}
             </div>
           )}
 
@@ -698,6 +839,14 @@ export function DmChatView() {
   const activeDmChannelId = useSocialStore((s) => s.activeDmChannelId);
   const dmMessagesByChannel = useSocialStore((s) => s.dmMessagesByChannel);
   const dmHasMoreByChannel = useSocialStore((s) => s.dmHasMoreByChannel);
+  const hasNewerByChannel = useSocialStore((s) => s.hasNewerByChannel);
+  const loadingNewerByChannel = useSocialStore((s) => s.loadingNewerByChannel);
+  const detachedNewCountByChannel = useSocialStore(
+    (s) => s.detachedNewCountByChannel,
+  );
+  const dmJumpNotice = useSocialStore((s) => s.dmJumpNotice);
+  const dmScrollTarget = useSocialStore((s) => s.dmScrollTarget);
+  const dmPresentScrollTarget = useSocialStore((s) => s.dmPresentScrollTarget);
   const loadingDmMessagesChannelId = useSocialStore(
     (s) => s.loadingDmMessagesChannelId,
   );
@@ -707,6 +856,14 @@ export function DmChatView() {
   const outgoingRequests = useSocialStore((s) => s.outgoingRequests);
   const setActiveHomeMode = useSocialStore((s) => s.setActiveHomeMode);
   const loadOlderDmMessages = useSocialStore((s) => s.loadOlderDmMessages);
+  const loadNewerDmMessages = useSocialStore((s) => s.loadNewerDmMessages);
+  const jumpToDmMessage = useSocialStore((s) => s.jumpToDmMessage);
+  const jumpDmToPresent = useSocialStore((s) => s.jumpDmToPresent);
+  const clearDmJumpNotice = useSocialStore((s) => s.clearDmJumpNotice);
+  const clearDmScrollTarget = useSocialStore((s) => s.clearDmScrollTarget);
+  const clearDmPresentScrollTarget = useSocialStore(
+    (s) => s.clearDmPresentScrollTarget,
+  );
   const sendDmMessage = useSocialStore((s) => s.sendDmMessage);
   const sendDmTyping = useSocialStore((s) => s.sendDmTyping);
   const startQuickDmCall = useSocialStore((s) => s.startQuickDmCall);
@@ -782,17 +939,30 @@ export function DmChatView() {
   const hasMore = activeDmChannelId
     ? Boolean(dmHasMoreByChannel[activeDmChannelId])
     : false;
+  const hasNewer = activeDmChannelId
+    ? Boolean(hasNewerByChannel[activeDmChannelId])
+    : false;
+  const isLoadingNewer = activeDmChannelId
+    ? Boolean(loadingNewerByChannel[activeDmChannelId])
+    : false;
+  const detachedNewCount = activeDmChannelId
+    ? (detachedNewCountByChannel[activeDmChannelId] ?? 0)
+    : 0;
   const isLoadingMessages =
     activeDmChannelId !== null &&
     loadingDmMessagesChannelId === activeDmChannelId;
   const typingUser = activeDmChannelId
     ? (dmTypingByChannel[activeDmChannelId] ?? null)
     : null;
+  const dmPins = useSocialStore((s) =>
+    activeDmChannelId ? s.dmPinsByChannel[activeDmChannelId] : undefined,
+  );
+  const loadDmPins = useSocialStore((s) => s.loadDmPins);
 
   const [showProfilePane, setShowProfilePane] = useState(true);
+  const [showPinnedPopover, setShowPinnedPopover] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchFocusSignal, setSearchFocusSignal] = useState(0);
-  const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
   const [emojiIndex, setEmojiIndex] = useState(0);
@@ -871,11 +1041,24 @@ export function DmChatView() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const highlightTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const lastTypingAtRef = useRef(0);
   const dragCounterRef = useRef(0);
 
   const pendingFilesRef = useRef(pendingFiles);
   pendingFilesRef.current = pendingFiles;
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setReplyTo(null);
@@ -884,8 +1067,12 @@ export function DmChatView() {
     setEditingMessageId(null);
     setComposerPicker(null);
     setShowSearch(false);
-    setJumpNotice(null);
-  }, [activeDmChannelId]);
+    setShowPinnedPopover(false);
+    clearDmJumpNotice();
+    if (token && activeDmChannelId) {
+      void loadDmPins(token, activeDmChannelId);
+    }
+  }, [activeDmChannelId, clearDmJumpNotice, loadDmPins, token]);
 
   useEffect(() => {
     if (!token || !activeDmChannelId) return;
@@ -918,11 +1105,13 @@ export function DmChatView() {
   } | null>(null);
   const prevLastMessageIdRef = useRef<string | null>(null);
   const prevChannelRef = useRef<string | null>(null);
+  const prevHasNewerRef = useRef(false);
 
   useEffect(() => {
     isNearBottomRef.current = true;
     pendingScrollAdjustRef.current = null;
     prevLastMessageIdRef.current = null;
+    prevHasNewerRef.current = false;
   }, [activeDmChannelId]);
 
   useLayoutEffect(() => {
@@ -941,33 +1130,68 @@ export function DmChatView() {
     if (channelChanged) {
       prevChannelRef.current = activeDmChannelId;
       prevLastMessageIdRef.current = null;
+      prevHasNewerRef.current = false;
       isNearBottomRef.current = true;
       pendingScrollAdjustRef.current = null;
     }
 
+    const wasDetached = prevHasNewerRef.current;
+    prevHasNewerRef.current = hasNewer;
+    const hasActiveJumpTarget = Boolean(
+      dmScrollTarget && dmScrollTarget.dmChannelId === activeDmChannelId,
+    );
+
     const lastMsg = messages[messages.length - 1] ?? null;
     const lastId = lastMsg?.id ?? null;
     if (lastId && lastId !== prevLastMessageIdRef.current) {
-      const isInitialLoad = prevLastMessageIdRef.current === null;
-      const isOwnMessage = Boolean(
-        currentUser?.id && lastMsg?.sender_id === currentUser.id,
-      );
-      if (isInitialLoad || isNearBottomRef.current || isOwnMessage) {
-        messagesEndRef.current?.scrollIntoView({
-          behavior:
-            isInitialLoad || channelChanged || gamingMode ? "auto" : "smooth",
-        });
+      if (!hasNewer && !wasDetached && !hasActiveJumpTarget) {
+        const isInitialLoad = prevLastMessageIdRef.current === null;
+        const isOwnMessage = Boolean(
+          currentUser?.id && lastMsg?.sender_id === currentUser.id,
+        );
+        if (isInitialLoad || isNearBottomRef.current || isOwnMessage) {
+          messagesEndRef.current?.scrollIntoView({
+            behavior:
+              isInitialLoad || channelChanged || gamingMode ? "auto" : "smooth",
+          });
+        }
       }
     }
     prevLastMessageIdRef.current = lastId;
-  }, [activeDmChannelId, messages, gamingMode, currentUser?.id]);
+  }, [
+    activeDmChannelId,
+    messages,
+    gamingMode,
+    currentUser?.id,
+    hasNewer,
+    dmScrollTarget,
+  ]);
 
   const handleDmListScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (hasNewer) {
+      isNearBottomRef.current = false;
+      if (activeChannel && !isLoadingNewer && distanceToBottom < 160) {
+        void loadNewerDmMessages(activeChannel.id, token);
+      }
+      return;
+    }
     isNearBottomRef.current = distanceToBottom < 120;
-  }, []);
+  }, [hasNewer, activeChannel, isLoadingNewer, loadNewerDmMessages, token]);
+
+  const handleJumpToPresent = useCallback(async () => {
+    if (!activeChannel) return;
+    if (hasNewer) {
+      await jumpDmToPresent(activeChannel.id, token);
+      return;
+    }
+    messagesEndRef.current?.scrollIntoView({
+      behavior: gamingMode ? "auto" : "smooth",
+    });
+    isNearBottomRef.current = true;
+  }, [activeChannel, hasNewer, jumpDmToPresent, token, gamingMode]);
 
   const handleLoadOlderDmMessages = useCallback(async () => {
     if (!token || !activeChannel) return;
@@ -990,14 +1214,76 @@ export function DmChatView() {
   }, []);
 
   const scrollToMessage = useCallback((messageId: string) => {
-    const el = messageRefs.current[messageId];
-    if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    setHighlightedMsgId(messageId);
-    window.setTimeout(() => {
-      setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
-    }, 2000);
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    let attempts = 0;
+    const tryScroll = () => {
+      scrollRafRef.current = null;
+      const el = messageRefs.current[messageId];
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        setHighlightedMsgId(messageId);
+        if (highlightTimerRef.current !== null) {
+          window.clearTimeout(highlightTimerRef.current);
+        }
+        highlightTimerRef.current = window.setTimeout(() => {
+          highlightTimerRef.current = null;
+          setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
+        }, 2300);
+        return;
+      }
+      if (attempts < 10) {
+        attempts += 1;
+        scrollRafRef.current = window.requestAnimationFrame(tryScroll);
+      }
+    };
+    scrollRafRef.current = window.requestAnimationFrame(tryScroll);
   }, []);
+
+  useEffect(() => {
+    if (!dmScrollTarget || dmScrollTarget.dmChannelId !== activeDmChannelId) {
+      return;
+    }
+    scrollToMessage(dmScrollTarget.messageId);
+    clearDmScrollTarget();
+  }, [
+    dmScrollTarget,
+    activeDmChannelId,
+    scrollToMessage,
+    clearDmScrollTarget,
+  ]);
+
+  useEffect(() => {
+    if (
+      !dmPresentScrollTarget ||
+      dmPresentScrollTarget.dmChannelId !== activeDmChannelId
+    ) {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      messagesEndRef.current?.scrollIntoView({
+        behavior: gamingMode ? "auto" : "smooth",
+      });
+    });
+    isNearBottomRef.current = true;
+    clearDmPresentScrollTarget();
+    return () => window.cancelAnimationFrame(frame);
+  }, [
+    dmPresentScrollTarget,
+    activeDmChannelId,
+    gamingMode,
+    clearDmPresentScrollTarget,
+  ]);
+
+  const handleJumpToDmMessage = useCallback(
+    async (messageId: string) => {
+      if (!activeChannel) return;
+      await jumpToDmMessage(activeChannel.id, messageId, token);
+    },
+    [activeChannel, jumpToDmMessage, token],
+  );
 
   const openSearch = useCallback(() => {
     setShowSearch(true);
@@ -1021,41 +1307,6 @@ export function DmChatView() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeChannel, suspendBackgroundUi, openSearch]);
 
-  const handleJumpFromSearch = useCallback(
-    async (messageId: string) => {
-      if (!token || !activeChannel) return;
-      setJumpNotice(null);
-      const dmId = activeChannel.id;
-
-      let found = (
-        useSocialStore.getState().dmMessagesByChannel[dmId] ?? []
-      ).some((m) => m.id === messageId);
-
-      let attempts = 0;
-      while (!found && attempts < 6) {
-        const state = useSocialStore.getState();
-        if (!state.dmHasMoreByChannel[dmId]) break;
-        attempts += 1;
-        await state.loadOlderDmMessages(token, dmId);
-        found = (
-          useSocialStore.getState().dmMessagesByChannel[dmId] ?? []
-        ).some((m) => m.id === messageId);
-      }
-
-      if (found) {
-        window.requestAnimationFrame(() => {
-          window.requestAnimationFrame(() => {
-            scrollToMessage(messageId);
-          });
-        });
-      } else {
-        setJumpNotice(
-          "Tin nhắn nằm quá sâu trong lịch sử nên chưa thể cuộn tới ngay.",
-        );
-      }
-    },
-    [token, activeChannel, scrollToMessage],
-  );
 
   const dmParticipants: DmSearchParticipant[] = useMemo(() => {
     if (!activeChannel) return [];
@@ -1252,7 +1503,10 @@ export function DmChatView() {
         : EMPTY_DM_MESSAGES;
       for (let i = dmMessages.length - 1; i >= 0; i -= 1) {
         const candidate = dmMessages[i];
-        if (candidate.sender_id === currentUser.id) {
+        if (
+          candidate.sender_id === currentUser.id &&
+          candidate.message_type !== "call"
+        ) {
           e.preventDefault();
           setEditingMessageId(candidate.id);
           return;
@@ -1372,7 +1626,7 @@ export function DmChatView() {
   };
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-[#313338]">
+    <main className="relative flex min-w-0 flex-1 flex-col bg-[#313338]">
       {/* DM Header */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[#1e1f22] px-4">
         <button
@@ -1456,6 +1710,25 @@ export function DmChatView() {
 
           <button
             type="button"
+            data-pin-toggle="true"
+            title="Tin nhắn đã ghim"
+            onClick={() => setShowPinnedPopover((prev) => !prev)}
+            className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition ${
+              showPinnedPopover
+                ? "bg-[#b545f0] text-white"
+                : "bg-[#251c38] text-[#c4b5fd] hover:bg-[#2e2246] hover:text-white"
+            }`}
+          >
+            <Pin className="h-4 w-4" />
+            {dmPins && dmPins.length > 0 && (
+              <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#f0b232] px-1 text-[10px] font-bold leading-none text-[#120d1d]">
+                {dmPins.length > 99 ? "99+" : dmPins.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             title="Tìm kiếm tin nhắn (Ctrl+F)"
             onClick={() => {
               if (showSearch) {
@@ -1503,13 +1776,23 @@ export function DmChatView() {
         </div>
       </header>
 
+      {showPinnedPopover && (
+        <PinnedMessagesPopover
+          dmChannelId={activeChannel.id}
+          isBlocked={isBlocked}
+          peerDisplayName={peerName}
+          peerAvatarUrl={peer.avatar_url}
+          onClose={() => setShowPinnedPopover(false)}
+        />
+      )}
+
       {/* Body Split: Call Stage + Chat + Right Profile Card */}
-      {jumpNotice && (
+      {dmJumpNotice && (
         <div className="flex items-center justify-between border-b border-purple-500/25 bg-[#23163b] px-4 py-1.5 text-xs text-[#e9d5ff]">
-          <span>{jumpNotice}</span>
+          <span>{dmJumpNotice}</span>
           <button
             type="button"
-            onClick={() => setJumpNotice(null)}
+            onClick={clearDmJumpNotice}
             className="font-semibold text-[#f0abfc] hover:text-white"
           >
             Đóng
@@ -1558,6 +1841,7 @@ export function DmChatView() {
           )}
 
           {/* Messages Scroll Container */}
+          <div className="relative flex min-h-0 flex-1 flex-col">
           <div
             ref={scrollContainerRef}
             onScroll={handleDmListScroll}
@@ -1611,6 +1895,8 @@ export function DmChatView() {
 
                   const isGroupedWithPrev = Boolean(
                     prev &&
+                      prev.message_type !== "call" &&
+                      msg.message_type !== "call" &&
                       prev.sender_id === msg.sender_id &&
                       !msg.reply_to &&
                       Number.isFinite(msgTime) &&
@@ -1620,6 +1906,8 @@ export function DmChatView() {
 
                   const isGroupedWithNext = Boolean(
                     next &&
+                      next.message_type !== "call" &&
+                      msg.message_type !== "call" &&
                       next.sender_id === msg.sender_id &&
                       !next.reply_to &&
                       Number.isFinite(msgTime) &&
@@ -1656,7 +1944,7 @@ export function DmChatView() {
                         setReplyTo(targetMsg);
                         textareaRef.current?.focus();
                       }}
-                      onJumpToMessage={scrollToMessage}
+                      onJumpToMessage={handleJumpToDmMessage}
                       onOpenProfile={openProfilePopout}
                       onOpenImage={handleOpenImage}
                       registerRef={registerRef}
@@ -1666,7 +1954,34 @@ export function DmChatView() {
               </div>
             )}
 
+            {isLoadingNewer && (
+              <div className="mt-3 flex items-center justify-center gap-1.5 py-1 text-xs text-[#c4b5fd]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#e879f9]" />
+                <span>Đang tải tin nhắn mới hơn...</span>
+              </div>
+            )}
+
             <div ref={messagesEndRef} />
+          </div>
+
+          {hasNewer && (
+            <div className="pointer-events-none absolute inset-x-4 bottom-3 z-20 flex justify-center">
+              <div className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2.5 rounded-full border border-purple-500/45 bg-[#1b1230]/95 px-3.5 py-1.5 text-xs text-[#ede9fe] shadow-lg">
+                <span className="font-medium text-[#d8b4fe]">
+                  Bạn đang xem tin nhắn cũ
+                  {detachedNewCount > 0 ? ` (${detachedNewCount} tin mới)` : ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleJumpToPresent()}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#b545f0]/30 px-2.5 py-0.5 font-semibold text-white transition hover:bg-[#b545f0]/55"
+                >
+                  <span>Nhảy tới hiện tại</span>
+                  <ArrowDown className="h-3.5 w-3.5 text-[#f0abfc]" />
+                </button>
+              </div>
+            </div>
+          )}
           </div>
 
           {/* Typing Indicator */}
@@ -2117,7 +2432,6 @@ export function DmChatView() {
             dmChannelId={activeChannel.id}
             participants={dmParticipants}
             focusSignal={searchFocusSignal}
-            onJumpToMessage={handleJumpFromSearch}
             onClose={() => setShowSearch(false)}
           />
         )}

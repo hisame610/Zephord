@@ -287,6 +287,14 @@ pub enum ServerWsEvent {
         dm_channel_id: Uuid,
         message_id: Uuid,
     },
+    DmMessagePinUpdate {
+        dm_channel_id: Uuid,
+        message_id: Uuid,
+        is_pinned: bool,
+        pinned_at: Option<DateTime<Utc>>,
+        pinned_by: Option<Uuid>,
+        message: Option<DmMessageResponse>,
+    },
     DmReactionUpdated {
         dm_channel_id: Uuid,
         message_id: Uuid,

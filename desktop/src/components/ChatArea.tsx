@@ -59,17 +59,41 @@ export function ChatArea() {
   const hasMore = useChatStore((s) =>
     s.activeChannelId ? Boolean(s.hasMoreByChannel[s.activeChannelId]) : false,
   );
+  const hasNewer = useChatStore((s) =>
+    s.activeChannelId ? Boolean(s.hasNewerByChannel[s.activeChannelId]) : false,
+  );
+  const isLoadingNewer = useChatStore((s) =>
+    s.activeChannelId
+      ? Boolean(s.loadingNewerByChannel[s.activeChannelId])
+      : false,
+  );
+  const detachedNewCount = useChatStore((s) =>
+    s.activeChannelId
+      ? (s.detachedNewCountByChannel[s.activeChannelId] ?? 0)
+      : 0,
+  );
   const isLoadingMessages = useChatStore(
     (s) =>
       Boolean(s.activeChannelId) &&
       s.loadingMessagesChannelId === s.activeChannelId,
   );
   const wsError = useChatStore((s) => s.wsError);
+  const jumpNotice = useChatStore((s) => s.jumpNotice);
+  const scrollTarget = useChatStore((s) => s.scrollTarget);
+  const presentScrollTarget = useChatStore((s) => s.presentScrollTarget);
 
   const loadOlderMessages = useChatStore((s) => s.loadOlderMessages);
+  const loadNewerMessages = useChatStore((s) => s.loadNewerMessages);
+  const jumpToMessage = useChatStore((s) => s.jumpToMessage);
+  const jumpToPresent = useChatStore((s) => s.jumpToPresent);
   const loadServerMembers = useChatStore((s) => s.loadServerMembers);
   const selectChannel = useChatStore((s) => s.selectChannel);
   const clearWsError = useChatStore((s) => s.clearWsError);
+  const clearJumpNotice = useChatStore((s) => s.clearJumpNotice);
+  const clearScrollTarget = useChatStore((s) => s.clearScrollTarget);
+  const clearPresentScrollTarget = useChatStore(
+    (s) => s.clearPresentScrollTarget,
+  );
   const gamingMode = useGamingModeStore((s) => s.isActive);
   const isWindowBackgrounded = useGamingModeStore(
     (s) => s.isWindowBackgrounded,
@@ -107,7 +131,6 @@ export function ChatArea() {
   const [showMembers, setShowMembers] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchFocusSignal, setSearchFocusSignal] = useState(0);
-  const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<
     string | null
   >(null);
@@ -135,28 +158,42 @@ export function ChatArea() {
   } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevLastMessageIdRef = useRef<string | null>(null);
+  const prevHasNewerRef = useRef(false);
   const messageInputRef = useRef<MessageInputHandle | null>(null);
   const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const highlightTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setReplyTo(null);
     setShowPins(false);
     setUploadError(null);
-    setJumpNotice(null);
+    clearJumpNotice();
     setLightboxIndex(null);
     setShowJumpToPresent(false);
     setUnreadJumpCount(0);
     isNearBottomRef.current = true;
     pendingScrollAdjustRef.current = null;
     prevLastMessageIdRef.current = null;
-  }, [activeChannelId]);
+    prevHasNewerRef.current = false;
+  }, [activeChannelId, clearJumpNotice]);
 
   useEffect(() => {
     setShowSearch(false);
-    setJumpNotice(null);
-  }, [activeServerId]);
+    clearJumpNotice();
+  }, [activeServerId, clearJumpNotice]);
 
   useLayoutEffect(() => {
     const pending = pendingScrollAdjustRef.current;
@@ -170,51 +207,79 @@ export function ChatArea() {
   }, [messages]);
 
   useEffect(() => {
+    const wasDetached = prevHasNewerRef.current;
+    prevHasNewerRef.current = hasNewer;
+    const hasActiveJumpTarget = Boolean(
+      (scrollTarget && scrollTarget.channelId === activeChannelId) ||
+        (pendingJumpMessage && pendingJumpMessage.channelId === activeChannelId),
+    );
+
     const lastMsg = messages[messages.length - 1] ?? null;
     const lastId = lastMsg?.id ?? null;
     if (lastId && lastId !== prevLastMessageIdRef.current) {
-      const isInitialLoad = prevLastMessageIdRef.current === null;
-      const isOwnMessage = Boolean(
-        currentUserId && lastMsg?.author_id === currentUserId,
-      );
-      if (isInitialLoad || isNearBottomRef.current || isOwnMessage) {
-        messagesEndRef.current?.scrollIntoView({
-          behavior: isInitialLoad || gamingMode ? "auto" : "smooth",
-        });
-        setShowJumpToPresent(false);
-        setUnreadJumpCount(0);
-      } else {
-        const prevIdx = messages.findIndex(
-          (m) => m.id === prevLastMessageIdRef.current,
+      if (!hasNewer && !wasDetached && !hasActiveJumpTarget) {
+        const isInitialLoad = prevLastMessageIdRef.current === null;
+        const isOwnMessage = Boolean(
+          currentUserId && lastMsg?.author_id === currentUserId,
         );
-        const addedCount = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
-        setUnreadJumpCount((prev) => prev + Math.max(1, addedCount));
-        setShowJumpToPresent(true);
+        if (isInitialLoad || isNearBottomRef.current || isOwnMessage) {
+          messagesEndRef.current?.scrollIntoView({
+            behavior: isInitialLoad || gamingMode ? "auto" : "smooth",
+          });
+          setShowJumpToPresent(false);
+          setUnreadJumpCount(0);
+        } else {
+          const prevIdx = messages.findIndex(
+            (m) => m.id === prevLastMessageIdRef.current,
+          );
+          const addedCount = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
+          setUnreadJumpCount((prev) => prev + Math.max(1, addedCount));
+          setShowJumpToPresent(true);
+        }
       }
     }
     prevLastMessageIdRef.current = lastId;
-  }, [messages, gamingMode, currentUserId]);
+  }, [
+    messages,
+    gamingMode,
+    currentUserId,
+    hasNewer,
+    scrollTarget,
+    pendingJumpMessage,
+    activeChannelId,
+  ]);
 
   const handleMessageListScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (hasNewer) {
+      isNearBottomRef.current = false;
+      if (activeChannelId && !isLoadingNewer && distanceToBottom < 160) {
+        void loadNewerMessages(activeChannelId, token);
+      }
+      return;
+    }
     const nearBottom = distanceToBottom < 120;
     isNearBottomRef.current = nearBottom;
     if (nearBottom) {
       setShowJumpToPresent(false);
       setUnreadJumpCount(0);
     }
-  }, []);
+  }, [hasNewer, activeChannelId, isLoadingNewer, loadNewerMessages, token]);
 
-  const handleJumpToPresent = useCallback(() => {
+  const handleJumpToPresent = useCallback(async () => {
+    if (hasNewer && activeChannelId) {
+      await jumpToPresent(activeChannelId, token);
+      return;
+    }
     messagesEndRef.current?.scrollIntoView({
       behavior: gamingMode ? "auto" : "smooth",
     });
     isNearBottomRef.current = true;
     setShowJumpToPresent(false);
     setUnreadJumpCount(0);
-  }, [gamingMode]);
+  }, [hasNewer, activeChannelId, jumpToPresent, token, gamingMode]);
 
   const handleLoadOlderMessages = useCallback(async () => {
     if (!token || !activeChannelId) return;
@@ -274,44 +339,88 @@ export function ChatArea() {
   );
 
   const scrollToMessage = useCallback((messageId: string) => {
-    const el = messageRefs.current.get(messageId);
-    if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    setHighlightedMessageId(messageId);
-    if (highlightTimerRef.current !== null) {
-      window.clearTimeout(highlightTimerRef.current);
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
     }
-    highlightTimerRef.current = window.setTimeout(() => {
-      setHighlightedMessageId(null);
-    }, 2000);
+    let attempts = 0;
+    const tryScroll = () => {
+      scrollRafRef.current = null;
+      const el = messageRefs.current.get(messageId);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        setHighlightedMessageId(messageId);
+        if (highlightTimerRef.current !== null) {
+          window.clearTimeout(highlightTimerRef.current);
+        }
+        highlightTimerRef.current = window.setTimeout(() => {
+          highlightTimerRef.current = null;
+          setHighlightedMessageId((prev) =>
+            prev === messageId ? null : prev,
+          );
+        }, 2300);
+        return;
+      }
+      if (attempts < 10) {
+        attempts += 1;
+        scrollRafRef.current = window.requestAnimationFrame(tryScroll);
+      }
+    };
+    scrollRafRef.current = window.requestAnimationFrame(tryScroll);
   }, []);
+
+  useEffect(() => {
+    if (!scrollTarget || scrollTarget.channelId !== activeChannelId) return;
+    scrollToMessage(scrollTarget.messageId);
+    clearScrollTarget();
+  }, [scrollTarget, activeChannelId, scrollToMessage, clearScrollTarget]);
+
+  useEffect(() => {
+    if (
+      !presentScrollTarget ||
+      presentScrollTarget.channelId !== activeChannelId
+    ) {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      messagesEndRef.current?.scrollIntoView({
+        behavior: gamingMode ? "auto" : "smooth",
+      });
+    });
+    isNearBottomRef.current = true;
+    setShowJumpToPresent(false);
+    setUnreadJumpCount(0);
+    clearPresentScrollTarget();
+    return () => window.cancelAnimationFrame(frame);
+  }, [
+    presentScrollTarget,
+    activeChannelId,
+    gamingMode,
+    clearPresentScrollTarget,
+  ]);
 
   useEffect(() => {
     if (!pendingJumpMessage || activeChannelId !== pendingJumpMessage.channelId) {
       return;
     }
-    const existsInMessages = messages.some(
-      (m) => m.id === pendingJumpMessage.messageId,
-    );
-    if (existsInMessages) {
-      const targetId = pendingJumpMessage.messageId;
-      const frame = window.requestAnimationFrame(() => {
-        scrollToMessage(targetId);
-        setPendingJumpMessage(null);
-      });
-      return () => window.cancelAnimationFrame(frame);
-    }
-    if (!isLoadingMessages && messages.length > 0) {
-      setPendingJumpMessage(null);
-    }
+    const target = pendingJumpMessage;
+    setPendingJumpMessage(null);
+    void jumpToMessage(target.channelId, target.messageId, token);
   }, [
     pendingJumpMessage,
     activeChannelId,
-    messages,
-    isLoadingMessages,
-    scrollToMessage,
+    jumpToMessage,
+    token,
     setPendingJumpMessage,
   ]);
+
+  const handleJumpToChannelMessage = useCallback(
+    async (messageId: string) => {
+      if (!activeChannelId) return;
+      await jumpToMessage(activeChannelId, messageId, token);
+    },
+    [activeChannelId, jumpToMessage, token],
+  );
 
   const openSearch = useCallback(() => {
     setShowSearch(true);
@@ -341,47 +450,6 @@ export function ChatArea() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeChannel, suspendBackgroundUi, openSearch]);
 
-  const handleJumpFromSearch = useCallback(
-    async (channelId: string, messageId: string) => {
-      if (!token) return;
-      setJumpNotice(null);
-
-      if (useChatStore.getState().activeChannelId !== channelId) {
-        setPendingJumpMessage({ channelId, messageId });
-        await selectChannel(token, channelId);
-      }
-
-      let found = (
-        useChatStore.getState().messagesByChannel[channelId] ?? []
-      ).some((m) => m.id === messageId);
-
-      let attempts = 0;
-      while (!found && attempts < 6) {
-        const state = useChatStore.getState();
-        if (!state.hasMoreByChannel[channelId]) break;
-        attempts += 1;
-        await state.loadOlderMessages(token, channelId);
-        found = (
-          useChatStore.getState().messagesByChannel[channelId] ?? []
-        ).some((m) => m.id === messageId);
-      }
-
-      if (found) {
-        window.requestAnimationFrame(() => {
-          window.requestAnimationFrame(() => {
-            scrollToMessage(messageId);
-            setPendingJumpMessage(null);
-          });
-        });
-      } else {
-        setPendingJumpMessage(null);
-        setJumpNotice(
-          "Tin nhắn nằm quá sâu trong lịch sử nên chưa thể cuộn tới ngay.",
-        );
-      }
-    },
-    [token, selectChannel, setPendingJumpMessage, scrollToMessage],
-  );
 
   const handleReply = useCallback((msg: Message) => {
     setReplyTo(msg);
@@ -567,6 +635,7 @@ export function ChatArea() {
             <>
               <button
                 type="button"
+                data-pin-toggle="true"
                 title="Tin nhắn đã ghim"
                 onClick={() => setShowPins((prev) => !prev)}
                 className={`shrink-0 rounded p-1.5 transition hover:bg-[#383a40] ${
@@ -647,7 +716,6 @@ export function ChatArea() {
         <PinnedMessagesPopover
           channelId={activeChannelId}
           onClose={() => setShowPins(false)}
-          onJumpToMessage={scrollToMessage}
         />
       )}
 
@@ -672,7 +740,7 @@ export function ChatArea() {
           <span>{jumpNotice}</span>
           <button
             type="button"
-            onClick={() => setJumpNotice(null)}
+            onClick={clearJumpNotice}
             className="font-semibold text-[#f0abfc] hover:text-white"
           >
             Đóng
@@ -791,7 +859,7 @@ export function ChatArea() {
                         isGroupedWithPrev={isGroupedWithPrev}
                         isGroupedWithNext={isGroupedWithNext}
                         onReply={handleReply}
-                        onJumpToMessage={scrollToMessage}
+                        onJumpToMessage={handleJumpToChannelMessage}
                         onOpenImage={handleOpenImage}
                         registerRef={registerRef}
                       />
@@ -800,21 +868,47 @@ export function ChatArea() {
                 </div>
               )}
 
+              {isLoadingNewer && (
+                <div className="mt-3 flex items-center justify-center gap-1.5 py-1 text-xs text-[#c4b5fd]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#e879f9]" />
+                  <span>Đang tải tin nhắn mới hơn...</span>
+                </div>
+              )}
+
               <div ref={messagesEndRef} />
             </div>
 
-            {showJumpToPresent && (
-              <button
-                type="button"
-                onClick={handleJumpToPresent}
-                className="absolute bottom-3 right-5 z-20 inline-flex items-center gap-1.5 rounded-full border border-purple-500/40 bg-[#1b1230]/95 px-3 py-1.5 text-xs font-semibold text-[#ede9fe] shadow-lg transition hover:border-purple-400/70 hover:bg-[#251a40] hover:text-white"
-              >
-                <ArrowDown className="h-3.5 w-3.5 text-[#c084fc]" />
-                <span>
-                  Nhảy tới hiện tại
-                  {unreadJumpCount > 0 ? ` (${unreadJumpCount} tin mới)` : ""}
-                </span>
-              </button>
+            {hasNewer ? (
+              <div className="pointer-events-none absolute inset-x-4 bottom-3 z-20 flex justify-center">
+                <div className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2.5 rounded-full border border-purple-500/45 bg-[#1b1230]/95 px-3.5 py-1.5 text-xs text-[#ede9fe] shadow-lg">
+                  <span className="font-medium text-[#d8b4fe]">
+                    Bạn đang xem tin nhắn cũ
+                    {detachedNewCount > 0 ? ` (${detachedNewCount} tin mới)` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleJumpToPresent()}
+                    className="inline-flex items-center gap-1 rounded-full bg-[#b545f0]/30 px-2.5 py-0.5 font-semibold text-white transition hover:bg-[#b545f0]/55"
+                  >
+                    <span>Nhảy tới hiện tại</span>
+                    <ArrowDown className="h-3.5 w-3.5 text-[#f0abfc]" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              showJumpToPresent && (
+                <button
+                  type="button"
+                  onClick={() => void handleJumpToPresent()}
+                  className="absolute bottom-3 right-5 z-20 inline-flex items-center gap-1.5 rounded-full border border-purple-500/40 bg-[#1b1230]/95 px-3 py-1.5 text-xs font-semibold text-[#ede9fe] shadow-lg transition hover:border-purple-400/70 hover:bg-[#251a40] hover:text-white"
+                >
+                  <ArrowDown className="h-3.5 w-3.5 text-[#c084fc]" />
+                  <span>
+                    Nhảy tới hiện tại
+                    {unreadJumpCount > 0 ? ` (${unreadJumpCount} tin mới)` : ""}
+                  </span>
+                </button>
+              )
             )}
             </div>
 
@@ -904,7 +998,6 @@ export function ChatArea() {
                   channels={activeServer.channels}
                   members={activeMembers}
                   focusSignal={searchFocusSignal}
-                  onJumpToMessage={handleJumpFromSearch}
                   onClose={() => setShowSearch(false)}
                 />
               )}

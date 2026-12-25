@@ -641,6 +641,15 @@ export type ServerWsEvent =
       message_id: string;
     }
   | {
+      type: "dm_message_pin_update";
+      dm_channel_id: string;
+      message_id: string;
+      is_pinned: boolean;
+      pinned_at: string | null;
+      pinned_by: string | null;
+      message?: DmMessage;
+    }
+  | {
       type: "dm_reaction_updated";
       dm_channel_id: string;
       message_id: string;
@@ -754,6 +763,17 @@ export interface DmMessageReplyPreview {
   content: string;
 }
 
+export interface DmCallMetadata {
+  status: "ended" | "missed" | "declined";
+  duration_secs: number;
+  caller_id: string;
+}
+
+export type MessagePaginationParams =
+  | { limit?: number; before?: string; after?: never; around?: never }
+  | { limit?: number; after?: string; before?: never; around?: never }
+  | { limit?: number; around?: string; before?: never; after?: never };
+
 export interface DmMessage {
   id: string;
   dm_channel_id: string;
@@ -764,6 +784,10 @@ export interface DmMessage {
   attachment_type: string | null;
   edited_at: string | null;
   created_at: string;
+  pinned_at?: string | null;
+  pinned_by?: string | null;
+  message_type?: "default" | "call";
+  call_metadata?: DmCallMetadata | null;
   reply_to: DmMessageReplyPreview | null;
   reactions: MessageReactionSummary[];
   attachments: Attachment[];

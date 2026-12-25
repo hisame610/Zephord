@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
+import { formatVietnameseError } from "../lib/errorMessages";
 import { sendNativeNotification } from "../lib/nativeNotify";
 import { playNotificationPing } from "../lib/uiSounds";
 import type {
@@ -47,7 +48,23 @@ interface SocialState {
   dmMessagesByChannel: Record<string, DmMessage[]>;
   dmLoadedByChannel: Record<string, boolean>;
   dmHasMoreByChannel: Record<string, boolean>;
+  hasNewerByChannel: Record<string, boolean>;
+  loadingNewerByChannel: Record<string, boolean>;
+  detachedNewCountByChannel: Record<string, number>;
+  dmJumpNotice: string | null;
+  dmScrollTarget: {
+    dmChannelId: string;
+    messageId: string;
+    nonce: number;
+  } | null;
+  dmPresentScrollTarget: {
+    dmChannelId: string;
+    nonce: number;
+  } | null;
   loadingDmMessagesChannelId: string | null;
+  dmPinsByChannel: Record<string, DmMessage[]>;
+  loadingDmPinsByChannel: Record<string, boolean>;
+  dmPinsErrorByChannel: Record<string, string | null>;
   dmTypingByChannel: Record<string, DmTypingIndicator | null>;
   dmCallNotice: DmCallNotice | null;
 
@@ -56,6 +73,10 @@ interface SocialState {
   setActiveHomeMode: (mode: HomeMode) => void;
   setActiveFriendsTab: (tab: FriendsTab) => void;
   clearDmCallNotice: () => void;
+  setDmJumpNotice: (notice: string | null) => void;
+  clearDmJumpNotice: () => void;
+  clearDmScrollTarget: () => void;
+  clearDmPresentScrollTarget: () => void;
 
   loadSocialData: (token: string) => Promise<void>;
   refreshFriends: (token: string) => Promise<void>;
@@ -88,6 +109,32 @@ interface SocialState {
   markDmReadIfNeeded: (token: string, dmChannelId: string) => void;
   loadDmMessages: (token: string, dmChannelId: string) => Promise<void>;
   loadOlderDmMessages: (token: string, dmChannelId: string) => Promise<void>;
+  jumpToMessage: (
+    dmChannelId: string,
+    messageId: string,
+    token?: string | null,
+  ) => Promise<boolean>;
+  jumpToDmMessage: (
+    dmChannelId: string,
+    messageId: string,
+    token?: string | null,
+  ) => Promise<boolean>;
+  loadNewerMessages: (
+    dmChannelId: string,
+    token?: string | null,
+  ) => Promise<void>;
+  loadNewerDmMessages: (
+    dmChannelId: string,
+    token?: string | null,
+  ) => Promise<void>;
+  jumpToPresent: (
+    dmChannelId: string,
+    token?: string | null,
+  ) => Promise<void>;
+  jumpDmToPresent: (
+    dmChannelId: string,
+    token?: string | null,
+  ) => Promise<void>;
   sendDmMessage: (
     token: string,
     dmChannelId: string,
@@ -104,6 +151,17 @@ interface SocialState {
     content: string,
   ) => Promise<void>;
   deleteDmMessage: (
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+  ) => Promise<void>;
+  loadDmPins: (token: string, dmChannelId: string) => Promise<void>;
+  pinDmMessage: (
+    token: string,
+    dmChannelId: string,
+    messageId: string,
+  ) => Promise<void>;
+  unpinDmMessage: (
     token: string,
     dmChannelId: string,
     messageId: string,
@@ -132,8 +190,36 @@ interface SocialState {
 }
 
 const typingTimers = new Map<string, number>();
+let dmJumpReqSeq = 0;
+let dmScrollNonce = 0;
+const dmHistorySeq = new Map<string, number>();
+const dmLoadNewerCooldownUntil = new Map<string, number>();
+
+function getDmHistorySeq(dmChannelId: string): number {
+  return dmHistorySeq.get(dmChannelId) ?? 0;
+}
+
+function bumpDmHistorySeq(dmChannelId: string): number {
+  const next = (dmHistorySeq.get(dmChannelId) ?? 0) + 1;
+  dmHistorySeq.set(dmChannelId, next);
+  return next;
+}
+
+function resolveDmToken(override?: string | null): string | null {
+  if (override) return override;
+  if (typeof window !== "undefined") {
+    return window.localStorage.getItem("zephord_jwt");
+  }
+  return null;
+}
 
 function buildMessagePreview(msg: DmMessage): string {
+  if (msg.message_type === "call") {
+    const status = msg.call_metadata?.status;
+    if (status === "missed") return "📞 Cuộc gọi nhỡ";
+    if (status === "declined") return "📞 Cuộc gọi đã bị từ chối";
+    return "📞 Cuộc gọi thoại";
+  }
   const clean = msg.content.trim();
   if (clean) return clean.slice(0, 120);
   if (msg.attachment_name) return `[Tệp] ${msg.attachment_name}`;
@@ -141,6 +227,14 @@ function buildMessagePreview(msg: DmMessage): string {
     return `[Tệp] ${msg.attachments[0].filename}`;
   }
   return "[Tệp đính kèm]";
+}
+
+function sortDmPinsDesc(pins: DmMessage[]): DmMessage[] {
+  return [...pins].sort((a, b) => {
+    const ta = Date.parse(a.pinned_at ?? a.created_at) || 0;
+    const tb = Date.parse(b.pinned_at ?? b.created_at) || 0;
+    return tb - ta;
+  });
 }
 
 function patchProfile(
@@ -272,23 +366,42 @@ export const useSocialStore = create<SocialState>((set, get) => ({
   dmMessagesByChannel: {},
   dmLoadedByChannel: {},
   dmHasMoreByChannel: {},
+  hasNewerByChannel: {},
+  loadingNewerByChannel: {},
+  detachedNewCountByChannel: {},
+  dmJumpNotice: null,
+  dmScrollTarget: null,
+  dmPresentScrollTarget: null,
   loadingDmMessagesChannelId: null,
+  dmPinsByChannel: {},
+  loadingDmPinsByChannel: {},
+  dmPinsErrorByChannel: {},
   dmTypingByChannel: {},
   dmCallNotice: null,
 
-  enterHome: (mode) =>
+  enterHome: (mode) => {
+    dmJumpReqSeq += 1;
     set((state) => ({
       isHomeActive: true,
       activeHomeMode: mode ?? state.activeHomeMode,
-    })),
+      dmJumpNotice: null,
+    }));
+  },
 
-  exitHome: () => set({ isHomeActive: false }),
+  exitHome: () => {
+    dmJumpReqSeq += 1;
+    set({ isHomeActive: false, dmJumpNotice: null, dmScrollTarget: null });
+  },
 
   setActiveHomeMode: (mode) => set({ activeHomeMode: mode }),
 
   setActiveFriendsTab: (tab) => set({ activeFriendsTab: tab }),
 
   clearDmCallNotice: () => set({ dmCallNotice: null }),
+  setDmJumpNotice: (notice) => set({ dmJumpNotice: notice }),
+  clearDmJumpNotice: () => set({ dmJumpNotice: null }),
+  clearDmScrollTarget: () => set({ dmScrollTarget: null }),
+  clearDmPresentScrollTarget: () => set({ dmPresentScrollTarget: null }),
 
   loadSocialData: async (token) => {
     set({ loadingFriends: true, loadingDms: true });
@@ -410,11 +523,14 @@ export const useSocialStore = create<SocialState>((set, get) => ({
   },
 
   openDmWithUser: async (token, targetUserId) => {
+    dmJumpReqSeq += 1;
     const channel = await api.getOrCreateDmChannel(token, targetUserId);
     set((state) => ({
       isHomeActive: true,
       activeHomeMode: "dm",
       activeDmChannelId: channel.id,
+      dmJumpNotice: null,
+      dmScrollTarget: null,
       dmChannels: [
         { ...channel, unread_count: 0 },
         ...state.dmChannels.filter((c) => c.id !== channel.id),
@@ -505,12 +621,15 @@ export const useSocialStore = create<SocialState>((set, get) => ({
   },
 
   selectDmChannel: async (token, dmChannelId, fallbackPeer) => {
+    dmJumpReqSeq += 1;
     get().ensureDmChannel(dmChannelId, fallbackPeer ?? null, { token });
     const channel = get().dmChannels.find((c) => c.id === dmChannelId);
     set((state) => ({
       isHomeActive: true,
       activeHomeMode: "dm",
       activeDmChannelId: dmChannelId,
+      dmJumpNotice: null,
+      dmScrollTarget: null,
       dmChannels: state.dmChannels.map((c) =>
         c.id === dmChannelId ? { ...c, unread_count: 0 } : c,
       ),
@@ -519,7 +638,10 @@ export const useSocialStore = create<SocialState>((set, get) => ({
     if (!alreadyLoaded) {
       await get().loadDmMessages(token, dmChannelId);
     }
-    if ((channel?.unread_count ?? 0) > 0 || !alreadyLoaded) {
+    if (
+      !get().hasNewerByChannel[dmChannelId] &&
+      ((channel?.unread_count ?? 0) > 0 || !alreadyLoaded)
+    ) {
       void api.markDmRead(token, dmChannelId).catch(() => {});
     }
   },
@@ -547,18 +669,23 @@ export const useSocialStore = create<SocialState>((set, get) => ({
   },
 
   loadDmMessages: async (token, dmChannelId) => {
+    const chSeq = bumpDmHistorySeq(dmChannelId);
     set({ loadingDmMessagesChannelId: dmChannelId });
     try {
       const messages = await api.getDmMessages(token, dmChannelId, {
         limit: 50,
       });
+      if (chSeq !== getDmHistorySeq(dmChannelId)) return;
+      dmLoadNewerCooldownUntil.delete(dmChannelId);
       set((state) => ({
         dmMessagesByChannel: {
           ...state.dmMessagesByChannel,
-          [dmChannelId]: mergeLoadedDmMessages(
-            messages,
-            state.dmMessagesByChannel[dmChannelId],
-          ),
+          [dmChannelId]: state.hasNewerByChannel[dmChannelId]
+            ? messages
+            : mergeLoadedDmMessages(
+                messages,
+                state.dmMessagesByChannel[dmChannelId],
+              ),
         },
         dmLoadedByChannel: {
           ...state.dmLoadedByChannel,
@@ -568,26 +695,47 @@ export const useSocialStore = create<SocialState>((set, get) => ({
           ...state.dmHasMoreByChannel,
           [dmChannelId]: messages.length >= 50,
         },
+        hasNewerByChannel: {
+          ...state.hasNewerByChannel,
+          [dmChannelId]: false,
+        },
+        loadingNewerByChannel: {
+          ...state.loadingNewerByChannel,
+          [dmChannelId]: false,
+        },
+        detachedNewCountByChannel: {
+          ...state.detachedNewCountByChannel,
+          [dmChannelId]: 0,
+        },
       }));
     } finally {
-      set((state) =>
-        state.loadingDmMessagesChannelId === dmChannelId
-          ? { loadingDmMessagesChannelId: null }
-          : state,
-      );
+      if (chSeq === getDmHistorySeq(dmChannelId)) {
+        set((state) =>
+          state.loadingDmMessagesChannelId === dmChannelId
+            ? { loadingDmMessagesChannelId: null }
+            : state,
+        );
+      }
     }
   },
 
   loadOlderDmMessages: async (token, dmChannelId) => {
     const current = get().dmMessagesByChannel[dmChannelId] ?? [];
-    if (current.length === 0) return;
+    if (
+      current.length === 0 ||
+      get().loadingDmMessagesChannelId === dmChannelId
+    ) {
+      return;
+    }
     const oldest = current[0];
+    const chSeq = getDmHistorySeq(dmChannelId);
     set({ loadingDmMessagesChannelId: dmChannelId });
     try {
       const older = await api.getDmMessages(token, dmChannelId, {
         limit: 50,
         before: oldest.created_at,
       });
+      if (chSeq !== getDmHistorySeq(dmChannelId)) return;
       set((state) => {
         const existing = state.dmMessagesByChannel[dmChannelId] ?? [];
         const existingIds = new Set(existing.map((m) => m.id));
@@ -604,19 +752,304 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         };
       });
     } finally {
-      set((state) =>
-        state.loadingDmMessagesChannelId === dmChannelId
-          ? { loadingDmMessagesChannelId: null }
-          : state,
-      );
+      if (chSeq === getDmHistorySeq(dmChannelId)) {
+        set((state) =>
+          state.loadingDmMessagesChannelId === dmChannelId
+            ? { loadingDmMessagesChannelId: null }
+            : state,
+        );
+      }
     }
+  },
+
+  jumpToMessage: async (dmChannelId, messageId, tokenOverride) => {
+    const existing = get().dmMessagesByChannel[dmChannelId] ?? [];
+    if (existing.some((m) => m.id === messageId)) {
+      dmJumpReqSeq += 1;
+      set({
+        dmJumpNotice: null,
+        dmScrollTarget: {
+          dmChannelId,
+          messageId,
+          nonce: ++dmScrollNonce,
+        },
+      });
+      return true;
+    }
+
+    const token = resolveDmToken(tokenOverride);
+    if (!token) return false;
+
+    const reqSeq = ++dmJumpReqSeq;
+    const chSeq = bumpDmHistorySeq(dmChannelId);
+    const limit = 50;
+
+    set({
+      dmJumpNotice: null,
+      loadingDmMessagesChannelId: dmChannelId,
+    });
+
+    try {
+      const aroundMsgs = await api.getDmMessages(token, dmChannelId, {
+        around: messageId,
+        limit,
+      });
+      if (reqSeq !== dmJumpReqSeq || chSeq !== getDmHistorySeq(dmChannelId)) {
+        return false;
+      }
+
+      const anchorIdx = aroundMsgs.findIndex((m) => m.id === messageId);
+      if (anchorIdx === -1) {
+        set({
+          dmJumpNotice: "Tin nhắn gốc không còn tồn tại hoặc đã bị xóa.",
+        });
+        return false;
+      }
+
+      const newerCount = aroundMsgs.length - 1 - anchorIdx;
+      const hasNewer = newerCount >= Math.floor(limit / 2);
+      dmLoadNewerCooldownUntil.delete(dmChannelId);
+
+      set((state) => ({
+        dmMessagesByChannel: {
+          ...state.dmMessagesByChannel,
+          [dmChannelId]: aroundMsgs,
+        },
+        dmLoadedByChannel: {
+          ...state.dmLoadedByChannel,
+          [dmChannelId]: true,
+        },
+        dmHasMoreByChannel: {
+          ...state.dmHasMoreByChannel,
+          [dmChannelId]: true,
+        },
+        hasNewerByChannel: {
+          ...state.hasNewerByChannel,
+          [dmChannelId]: hasNewer,
+        },
+        loadingNewerByChannel: {
+          ...state.loadingNewerByChannel,
+          [dmChannelId]: false,
+        },
+        detachedNewCountByChannel: {
+          ...state.detachedNewCountByChannel,
+          [dmChannelId]: 0,
+        },
+        dmScrollTarget: {
+          dmChannelId,
+          messageId,
+          nonce: ++dmScrollNonce,
+        },
+      }));
+      return true;
+    } catch (err) {
+      if (reqSeq !== dmJumpReqSeq || chSeq !== getDmHistorySeq(dmChannelId)) {
+        return false;
+      }
+      const notice =
+        err instanceof ApiError && err.status === 404
+          ? "Tin nhắn gốc không còn tồn tại hoặc đã bị xóa."
+          : formatVietnameseError(err, "Không thể đi tới tin nhắn này.");
+      set({ dmJumpNotice: notice });
+      return false;
+    } finally {
+      if (chSeq === getDmHistorySeq(dmChannelId)) {
+        set((state) =>
+          state.loadingDmMessagesChannelId === dmChannelId
+            ? { loadingDmMessagesChannelId: null }
+            : state,
+        );
+      }
+    }
+  },
+
+  jumpToDmMessage: async (dmChannelId, messageId, tokenOverride) => {
+    return get().jumpToMessage(dmChannelId, messageId, tokenOverride);
+  },
+
+  loadNewerMessages: async (dmChannelId, tokenOverride) => {
+    const state = get();
+    if (
+      !state.hasNewerByChannel[dmChannelId] ||
+      state.loadingNewerByChannel[dmChannelId]
+    ) {
+      return;
+    }
+    const cooldown = dmLoadNewerCooldownUntil.get(dmChannelId) ?? 0;
+    if (Date.now() < cooldown) return;
+
+    const existing = state.dmMessagesByChannel[dmChannelId] ?? [];
+    if (existing.length === 0) return;
+    const lastId = existing[existing.length - 1].id;
+
+    const token = resolveDmToken(tokenOverride);
+    if (!token) return;
+
+    const chSeq = getDmHistorySeq(dmChannelId);
+    const limit = 50;
+
+    set((s) => ({
+      loadingNewerByChannel: {
+        ...s.loadingNewerByChannel,
+        [dmChannelId]: true,
+      },
+    }));
+
+    try {
+      const newer = await api.getDmMessages(token, dmChannelId, {
+        after: lastId,
+        limit,
+      });
+      if (chSeq !== getDmHistorySeq(dmChannelId)) return;
+
+      const reachedPresent = newer.length < limit;
+
+      set((s) => {
+        const current = s.dmMessagesByChannel[dmChannelId] ?? [];
+        const existingIds = new Set(current.map((m) => m.id));
+        const uniqueNewer = newer.filter((m) => !existingIds.has(m.id));
+        return {
+          dmMessagesByChannel: {
+            ...s.dmMessagesByChannel,
+            [dmChannelId]:
+              uniqueNewer.length > 0 ? [...current, ...uniqueNewer] : current,
+          },
+          hasNewerByChannel: {
+            ...s.hasNewerByChannel,
+            [dmChannelId]: !reachedPresent,
+          },
+          loadingNewerByChannel: {
+            ...s.loadingNewerByChannel,
+            [dmChannelId]: false,
+          },
+          ...(reachedPresent
+            ? {
+                detachedNewCountByChannel: {
+                  ...s.detachedNewCountByChannel,
+                  [dmChannelId]: 0,
+                },
+              }
+            : {}),
+        };
+      });
+
+      if (reachedPresent) {
+        get().markDmReadIfNeeded(token, dmChannelId);
+      }
+    } catch (err) {
+      if (chSeq !== getDmHistorySeq(dmChannelId)) return;
+      dmLoadNewerCooldownUntil.set(dmChannelId, Date.now() + 1500);
+      set((s) => ({
+        loadingNewerByChannel: {
+          ...s.loadingNewerByChannel,
+          [dmChannelId]: false,
+        },
+        dmJumpNotice: formatVietnameseError(
+          err,
+          "Không thể tải thêm tin nhắn mới hơn.",
+        ),
+      }));
+    }
+  },
+
+  loadNewerDmMessages: async (dmChannelId, tokenOverride) => {
+    return get().loadNewerMessages(dmChannelId, tokenOverride);
+  },
+
+  jumpToPresent: async (dmChannelId, tokenOverride) => {
+    const token = resolveDmToken(tokenOverride);
+    if (!token) return;
+
+    const reqSeq = ++dmJumpReqSeq;
+    const chSeq = bumpDmHistorySeq(dmChannelId);
+    dmLoadNewerCooldownUntil.delete(dmChannelId);
+
+    set((s) => ({
+      dmJumpNotice: null,
+      dmScrollTarget: null,
+      loadingDmMessagesChannelId: dmChannelId,
+      loadingNewerByChannel: {
+        ...s.loadingNewerByChannel,
+        [dmChannelId]: false,
+      },
+    }));
+
+    try {
+      const latest = await api.getDmMessages(token, dmChannelId, { limit: 50 });
+      if (reqSeq !== dmJumpReqSeq || chSeq !== getDmHistorySeq(dmChannelId)) {
+        return;
+      }
+
+      set((state) => ({
+        dmMessagesByChannel: {
+          ...state.dmMessagesByChannel,
+          [dmChannelId]: latest,
+        },
+        dmLoadedByChannel: {
+          ...state.dmLoadedByChannel,
+          [dmChannelId]: true,
+        },
+        dmHasMoreByChannel: {
+          ...state.dmHasMoreByChannel,
+          [dmChannelId]: latest.length >= 50,
+        },
+        hasNewerByChannel: {
+          ...state.hasNewerByChannel,
+          [dmChannelId]: false,
+        },
+        loadingNewerByChannel: {
+          ...state.loadingNewerByChannel,
+          [dmChannelId]: false,
+        },
+        detachedNewCountByChannel: {
+          ...state.detachedNewCountByChannel,
+          [dmChannelId]: 0,
+        },
+        dmPresentScrollTarget: {
+          dmChannelId,
+          nonce: ++dmScrollNonce,
+        },
+        dmChannels: state.dmChannels.map((c) =>
+          c.id === dmChannelId ? { ...c, unread_count: 0 } : c,
+        ),
+      }));
+      void api.markDmRead(token, dmChannelId).catch(() => {});
+    } catch (err) {
+      if (reqSeq !== dmJumpReqSeq || chSeq !== getDmHistorySeq(dmChannelId)) {
+        return;
+      }
+      set({
+        dmJumpNotice: formatVietnameseError(
+          err,
+          "Không thể tải tin nhắn mới nhất.",
+        ),
+      });
+    } finally {
+      if (chSeq === getDmHistorySeq(dmChannelId)) {
+        set((state) =>
+          state.loadingDmMessagesChannelId === dmChannelId
+            ? { loadingDmMessagesChannelId: null }
+            : state,
+        );
+      }
+    }
+  },
+
+  jumpDmToPresent: async (dmChannelId, tokenOverride) => {
+    return get().jumpToPresent(dmChannelId, tokenOverride);
   },
 
   sendDmMessage: async (token, dmChannelId, payload) => {
     const msg = await api.sendDmMessage(token, dmChannelId, payload);
+    const wasDetached = Boolean(get().hasNewerByChannel[dmChannelId]);
+    if (wasDetached) {
+      await get().jumpToPresent(dmChannelId, token);
+    }
     set((state) => {
       const list = state.dmMessagesByChannel[dmChannelId] ?? [];
-      const nextList = upsertDmMessageList(list, msg);
+      const nextList = state.hasNewerByChannel[dmChannelId]
+        ? list
+        : upsertDmMessageList(list, msg);
       const existingCh = state.dmChannels.find((c) => c.id === dmChannelId);
       const nextChannels = existingCh
         ? [
@@ -649,12 +1082,29 @@ export const useSocialStore = create<SocialState>((set, get) => ({
     );
     set((state) => {
       const list = state.dmMessagesByChannel[dmChannelId];
-      if (!list) return state;
+      const pins = state.dmPinsByChannel[dmChannelId];
+      if (!list && !pins) return state;
       return {
-        dmMessagesByChannel: {
-          ...state.dmMessagesByChannel,
-          [dmChannelId]: list.map((m) => (m.id === updated.id ? updated : m)),
-        },
+        ...(list
+          ? {
+              dmMessagesByChannel: {
+                ...state.dmMessagesByChannel,
+                [dmChannelId]: list.map((m) =>
+                  m.id === updated.id ? updated : m,
+                ),
+              },
+            }
+          : {}),
+        ...(pins
+          ? {
+              dmPinsByChannel: {
+                ...state.dmPinsByChannel,
+                [dmChannelId]: pins.map((m) =>
+                  m.id === updated.id ? updated : m,
+                ),
+              },
+            }
+          : {}),
       };
     });
   },
@@ -663,14 +1113,152 @@ export const useSocialStore = create<SocialState>((set, get) => ({
     await api.deleteDmMessage(token, dmChannelId, messageId);
     set((state) => {
       const list = state.dmMessagesByChannel[dmChannelId];
-      if (!list) return state;
+      const pins = state.dmPinsByChannel[dmChannelId];
       return {
-        dmMessagesByChannel: {
-          ...state.dmMessagesByChannel,
-          [dmChannelId]: list.filter((m) => m.id !== messageId),
-        },
+        ...(list
+          ? {
+              dmMessagesByChannel: {
+                ...state.dmMessagesByChannel,
+                [dmChannelId]: list.filter((m) => m.id !== messageId),
+              },
+            }
+          : {}),
+        ...(pins
+          ? {
+              dmPinsByChannel: {
+                ...state.dmPinsByChannel,
+                [dmChannelId]: pins.filter((m) => m.id !== messageId),
+              },
+            }
+          : {}),
       };
     });
+  },
+
+  loadDmPins: async (token, dmChannelId) => {
+    set((state) => ({
+      loadingDmPinsByChannel: {
+        ...state.loadingDmPinsByChannel,
+        [dmChannelId]: true,
+      },
+      dmPinsErrorByChannel: {
+        ...state.dmPinsErrorByChannel,
+        [dmChannelId]: null,
+      },
+    }));
+    try {
+      const pins = await api.getDmPins(token, dmChannelId);
+      set((state) => ({
+        dmPinsByChannel: {
+          ...state.dmPinsByChannel,
+          [dmChannelId]: sortDmPinsDesc(pins),
+        },
+      }));
+    } catch (err) {
+      set((state) => ({
+        dmPinsErrorByChannel: {
+          ...state.dmPinsErrorByChannel,
+          [dmChannelId]: formatVietnameseError(
+            err,
+            "Không thể tải danh sách tin nhắn đã ghim.",
+          ),
+        },
+      }));
+    } finally {
+      set((state) => ({
+        loadingDmPinsByChannel: {
+          ...state.loadingDmPinsByChannel,
+          [dmChannelId]: false,
+        },
+      }));
+    }
+  },
+
+  pinDmMessage: async (token, dmChannelId, messageId) => {
+    try {
+      const updated = await api.pinDmMessage(token, dmChannelId, messageId);
+      set((state) => {
+        const list = state.dmMessagesByChannel[dmChannelId];
+        const prevPins = state.dmPinsByChannel[dmChannelId];
+        const nextList = list
+          ? list.map((m) =>
+              m.id === messageId
+                ? {
+                    ...m,
+                    pinned_at: updated?.pinned_at ?? new Date().toISOString(),
+                    pinned_by: updated?.pinned_by ?? m.pinned_by ?? null,
+                  }
+                : m,
+            )
+          : undefined;
+        const baseMsg =
+          updated && updated.id
+            ? updated
+            : nextList?.find((m) => m.id === messageId);
+        const nextPins = baseMsg
+          ? sortDmPinsDesc([
+              baseMsg,
+              ...(prevPins ?? []).filter((m) => m.id !== messageId),
+            ])
+          : prevPins;
+        return {
+          ...(nextList
+            ? {
+                dmMessagesByChannel: {
+                  ...state.dmMessagesByChannel,
+                  [dmChannelId]: nextList,
+                },
+              }
+            : {}),
+          ...(nextPins
+            ? {
+                dmPinsByChannel: {
+                  ...state.dmPinsByChannel,
+                  [dmChannelId]: nextPins,
+                },
+              }
+            : {}),
+        };
+      });
+    } catch (err) {
+      throw new Error(formatVietnameseError(err, "Không thể ghim tin nhắn."));
+    }
+  },
+
+  unpinDmMessage: async (token, dmChannelId, messageId) => {
+    try {
+      await api.unpinDmMessage(token, dmChannelId, messageId);
+      set((state) => {
+        const list = state.dmMessagesByChannel[dmChannelId];
+        const prevPins = state.dmPinsByChannel[dmChannelId];
+        return {
+          ...(list
+            ? {
+                dmMessagesByChannel: {
+                  ...state.dmMessagesByChannel,
+                  [dmChannelId]: list.map((m) =>
+                    m.id === messageId
+                      ? { ...m, pinned_at: null, pinned_by: null }
+                      : m,
+                  ),
+                },
+              }
+            : {}),
+          ...(prevPins
+            ? {
+                dmPinsByChannel: {
+                  ...state.dmPinsByChannel,
+                  [dmChannelId]: prevPins.filter((m) => m.id !== messageId),
+                },
+              }
+            : {}),
+        };
+      });
+    } catch (err) {
+      throw new Error(
+        formatVietnameseError(err, "Không thể bỏ ghim tin nhắn."),
+      );
+    }
   },
 
   toggleDmReaction: async (token, dmChannelId, messageId, emoji) => {
@@ -859,6 +1447,7 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       case "dm_message_created": {
         const { dm_channel_id, message } = event;
         const state = get();
+        const isDetachedDm = Boolean(state.hasNewerByChannel[dm_channel_id]);
         const isWindowFocusedAndVisible =
           document.visibilityState === "visible" && document.hasFocus();
         const isViewingThisDm =
@@ -869,7 +1458,7 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         const isFromOther =
           currentUserId !== null && message.sender_id !== currentUserId;
 
-        if (isViewingThisDm && isFromOther && token) {
+        if (isViewingThisDm && !isDetachedDm && isFromOther && token) {
           void api.markDmRead(token, dm_channel_id).catch(() => {});
         }
 
@@ -890,10 +1479,8 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         }
 
         set((prev) => {
+          const isDetached = Boolean(prev.hasNewerByChannel[dm_channel_id]);
           const prevList = prev.dmMessagesByChannel[dm_channel_id];
-          const nextList = prevList
-            ? upsertDmMessageList(prevList, message)
-            : [message];
           const ch = prev.dmChannels.find((c) => c.id === dm_channel_id);
           const nextChannels = ch
             ? [
@@ -902,11 +1489,32 @@ export const useSocialStore = create<SocialState>((set, get) => ({
                   last_message_at: message.created_at,
                   last_message_preview: buildMessagePreview(message),
                   unread_count:
-                    isFromOther && !isViewingThisDm ? ch.unread_count + 1 : 0,
+                    isFromOther && (!isViewingThisDm || isDetached)
+                      ? ch.unread_count + 1
+                      : 0,
                 },
                 ...prev.dmChannels.filter((c) => c.id !== dm_channel_id),
               ]
             : prev.dmChannels;
+
+          if (isDetached) {
+            return {
+              dmChannels: nextChannels,
+              detachedNewCountByChannel: {
+                ...prev.detachedNewCountByChannel,
+                [dm_channel_id]:
+                  (prev.detachedNewCountByChannel[dm_channel_id] ?? 0) + 1,
+              },
+              dmTypingByChannel: {
+                ...prev.dmTypingByChannel,
+                [dm_channel_id]: null,
+              },
+            };
+          }
+
+          const nextList = prevList
+            ? upsertDmMessageList(prevList, message)
+            : [message];
           return {
             dmMessagesByChannel: {
               ...prev.dmMessagesByChannel,
@@ -939,14 +1547,29 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         const { dm_channel_id, message } = event;
         set((state) => {
           const list = state.dmMessagesByChannel[dm_channel_id];
-          if (!list) return state;
+          const pins = state.dmPinsByChannel[dm_channel_id];
+          if (!list && !pins) return state;
           return {
-            dmMessagesByChannel: {
-              ...state.dmMessagesByChannel,
-              [dm_channel_id]: list.map((m) =>
-                m.id === message.id ? message : m,
-              ),
-            },
+            ...(list
+              ? {
+                  dmMessagesByChannel: {
+                    ...state.dmMessagesByChannel,
+                    [dm_channel_id]: list.map((m) =>
+                      m.id === message.id ? message : m,
+                    ),
+                  },
+                }
+              : {}),
+            ...(pins
+              ? {
+                  dmPinsByChannel: {
+                    ...state.dmPinsByChannel,
+                    [dm_channel_id]: pins.map((m) =>
+                      m.id === message.id ? message : m,
+                    ),
+                  },
+                }
+              : {}),
           };
         });
         break;
@@ -956,12 +1579,91 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         const { dm_channel_id, message_id } = event;
         set((state) => {
           const list = state.dmMessagesByChannel[dm_channel_id];
-          if (!list) return state;
+          const pins = state.dmPinsByChannel[dm_channel_id];
+          if (!list && !pins) return state;
           return {
-            dmMessagesByChannel: {
-              ...state.dmMessagesByChannel,
-              [dm_channel_id]: list.filter((m) => m.id !== message_id),
-            },
+            ...(list
+              ? {
+                  dmMessagesByChannel: {
+                    ...state.dmMessagesByChannel,
+                    [dm_channel_id]: list.filter((m) => m.id !== message_id),
+                  },
+                }
+              : {}),
+            ...(pins
+              ? {
+                  dmPinsByChannel: {
+                    ...state.dmPinsByChannel,
+                    [dm_channel_id]: pins.filter((m) => m.id !== message_id),
+                  },
+                }
+              : {}),
+          };
+        });
+        break;
+      }
+
+      case "dm_message_pin_update": {
+        const {
+          dm_channel_id,
+          message_id,
+          is_pinned,
+          pinned_at,
+          pinned_by,
+          message,
+        } = event;
+        set((state) => {
+          const list = state.dmMessagesByChannel[dm_channel_id];
+          const nextList = list
+            ? list.map((m) =>
+                m.id === message_id
+                  ? {
+                      ...m,
+                      pinned_at: is_pinned ? pinned_at : null,
+                      pinned_by: is_pinned ? pinned_by : null,
+                    }
+                  : m,
+              )
+            : undefined;
+          const prevPins = state.dmPinsByChannel[dm_channel_id];
+          let nextPins = prevPins;
+          if (is_pinned) {
+            const existing =
+              message ??
+              nextList?.find((m) => m.id === message_id) ??
+              prevPins?.find((m) => m.id === message_id);
+            if (existing) {
+              const pinnedMsg: DmMessage = {
+                ...existing,
+                pinned_at: pinned_at ?? existing.pinned_at ?? new Date().toISOString(),
+                pinned_by: pinned_by ?? existing.pinned_by ?? null,
+              };
+              nextPins = sortDmPinsDesc([
+                pinnedMsg,
+                ...(prevPins ?? []).filter((m) => m.id !== message_id),
+              ]);
+            }
+          } else if (prevPins) {
+            nextPins = prevPins.filter((m) => m.id !== message_id);
+          }
+
+          return {
+            ...(nextList
+              ? {
+                  dmMessagesByChannel: {
+                    ...state.dmMessagesByChannel,
+                    [dm_channel_id]: nextList,
+                  },
+                }
+              : {}),
+            ...(nextPins !== prevPins
+              ? {
+                  dmPinsByChannel: {
+                    ...state.dmPinsByChannel,
+                    [dm_channel_id]: nextPins!,
+                  },
+                }
+              : {}),
           };
         });
         break;
@@ -971,14 +1673,29 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         const { dm_channel_id, message_id, reactions } = event;
         set((state) => {
           const list = state.dmMessagesByChannel[dm_channel_id];
-          if (!list) return state;
+          const pins = state.dmPinsByChannel[dm_channel_id];
+          if (!list && !pins) return state;
           return {
-            dmMessagesByChannel: {
-              ...state.dmMessagesByChannel,
-              [dm_channel_id]: list.map((m) =>
-                m.id === message_id ? { ...m, reactions } : m,
-              ),
-            },
+            ...(list
+              ? {
+                  dmMessagesByChannel: {
+                    ...state.dmMessagesByChannel,
+                    [dm_channel_id]: list.map((m) =>
+                      m.id === message_id ? { ...m, reactions } : m,
+                    ),
+                  },
+                }
+              : {}),
+            ...(pins
+              ? {
+                  dmPinsByChannel: {
+                    ...state.dmPinsByChannel,
+                    [dm_channel_id]: pins.map((m) =>
+                      m.id === message_id ? { ...m, reactions } : m,
+                    ),
+                  },
+                }
+              : {}),
           };
         });
         break;
@@ -1079,6 +1796,14 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       const nextDmMessages: Record<string, DmMessage[]> = {};
       const nextDmLoaded: Record<string, boolean> = {};
       const nextDmHasMore: Record<string, boolean> = {};
+      const nextDmHasNewer: Record<string, boolean> = {};
+      const nextDmDetachedNew: Record<string, number> = {};
+      for (const cid of Object.keys(state.dmMessagesByChannel)) {
+        if (cid !== keepId) {
+          dmHistorySeq.delete(cid);
+          dmLoadNewerCooldownUntil.delete(cid);
+        }
+      }
       if (keepId) {
         const activeList = state.dmMessagesByChannel[keepId];
         if (activeList !== undefined) {
@@ -1094,6 +1819,12 @@ export const useSocialStore = create<SocialState>((set, get) => ({
               nextDmHasMore[keepId] = state.dmHasMoreByChannel[keepId];
             }
           }
+          if (keepId in state.hasNewerByChannel) {
+            nextDmHasNewer[keepId] = state.hasNewerByChannel[keepId];
+          }
+          if (keepId in state.detachedNewCountByChannel) {
+            nextDmDetachedNew[keepId] = state.detachedNewCountByChannel[keepId];
+          }
         }
       }
 
@@ -1106,6 +1837,9 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         dmMessagesByChannel: nextDmMessages,
         dmLoadedByChannel: nextDmLoaded,
         dmHasMoreByChannel: nextDmHasMore,
+        hasNewerByChannel: nextDmHasNewer,
+        loadingNewerByChannel: {},
+        detachedNewCountByChannel: nextDmDetachedNew,
         dmTypingByChannel: nextDmTyping,
       };
     });
@@ -1117,6 +1851,10 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       window.clearTimeout(timer);
     }
     typingTimers.clear();
+    dmJumpReqSeq = 0;
+    dmScrollNonce = 0;
+    dmHistorySeq.clear();
+    dmLoadNewerCooldownUntil.clear();
     set({
       isHomeActive: false,
       activeHomeMode: "friends",
@@ -1132,9 +1870,28 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       dmMessagesByChannel: {},
       dmLoadedByChannel: {},
       dmHasMoreByChannel: {},
+      hasNewerByChannel: {},
+      loadingNewerByChannel: {},
+      detachedNewCountByChannel: {},
+      dmJumpNotice: null,
+      dmScrollTarget: null,
+      dmPresentScrollTarget: null,
       loadingDmMessagesChannelId: null,
+      dmPinsByChannel: {},
+      loadingDmPinsByChannel: {},
+      dmPinsErrorByChannel: {},
       dmTypingByChannel: {},
       dmCallNotice: null,
     });
   },
 }));
+
+export function jumpToDmMessage(
+  dmChannelId: string,
+  messageId: string,
+  token?: string | null,
+): Promise<boolean> {
+  return useSocialStore
+    .getState()
+    .jumpToDmMessage(dmChannelId, messageId, token);
+}

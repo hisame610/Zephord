@@ -127,6 +127,13 @@ pub fn router() -> Router<AppState> {
             "/api/v1/dms/{dm_channel_id}/messages/{message_id}/reactions",
             post(dms::toggle_dm_reaction),
         )
+        .route("/api/v1/dms/{dm_channel_id}/pins", get(dms::list_dm_pins))
+        .route(
+            "/api/v1/dms/{dm_channel_id}/pins/{message_id}",
+            post(dms::pin_dm_message)
+                .put(dms::pin_dm_message)
+                .delete(dms::unpin_dm_message),
+        )
         .route("/api/v1/dms/{dm_channel_id}/read", post(dms::mark_dm_read))
         .route("/api/v1/dms/{dm_channel_id}/typing", post(dms::send_dm_typing))
         .route(

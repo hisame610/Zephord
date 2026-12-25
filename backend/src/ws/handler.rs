@@ -505,7 +505,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
     writer_task.abort();
 
     if !state.ws_hub.is_user_online(user_id) {
-        end_dm_calls_for_user(&state, user_id);
+        end_dm_calls_for_user(&state, user_id).await;
         broadcast_presence_update(&state, user_id, false).await;
     }
 

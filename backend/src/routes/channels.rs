@@ -89,6 +89,30 @@ pub struct ReorderChannelsResponse {
 pub struct MessagesQuery {
     pub limit: Option<i64>,
     pub before: Option<DateTime<Utc>>,
+    pub around: Option<Uuid>,
+    pub after: Option<Uuid>,
+}
+
+pub(crate) fn validate_single_message_cursor(
+    has_before: bool,
+    has_after: bool,
+    has_around: bool,
+) -> AppResult<()> {
+    let count = u8::from(has_before) + u8::from(has_after) + u8::from(has_around);
+    if count > 1 {
+        return Err(AppError::BadRequest(
+            "Chỉ được truyền tối đa một trong các tham số phân trang: before, after hoặc around."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn split_around_limits(limit: i64) -> (i64, i64) {
+    let clamped = limit.clamp(1, 50);
+    let older_or_eq = (clamped + 1) / 2;
+    let newer = clamped - older_or_eq;
+    (older_or_eq, newer)
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,6 +180,12 @@ pub async fn get_messages(
     Path(channel_id): Path<Uuid>,
     Query(query): Query<MessagesQuery>,
 ) -> AppResult<Json<Vec<MessageResponse>>> {
+    validate_single_message_cursor(
+        query.before.is_some(),
+        query.after.is_some(),
+        query.around.is_some(),
+    )?;
+
     let (channel, _ctx, ch_perms) =
         load_channel_perm_context(&state.pool, channel_id, auth_user.user_id).await?;
     if !has_permission(ch_perms, perm::VIEW_CHANNEL) {
@@ -164,28 +194,113 @@ pub async fn get_messages(
         ));
     }
     if !has_permission(ch_perms, perm::READ_MESSAGE_HISTORY) {
+        if query.around.is_some() || query.after.is_some() {
+            return Err(AppError::Forbidden(
+                "Bạn không có quyền xem lịch sử tin nhắn trong kênh này.".to_string(),
+            ));
+        }
         return Ok(Json(Vec::new()));
     }
 
-    let limit = query.limit.unwrap_or(50).clamp(1, 100);
-    let sql = format!(
-        r#"
-        {MESSAGE_SELECT_SQL}
-        WHERE m.channel_id = $1
-          AND ($2::timestamptz IS NULL OR m.created_at < $2)
-        ORDER BY m.created_at DESC
-        LIMIT $3
-        "#
-    );
+    let rows = if let Some(around_id) = query.around {
+        let limit = query.limit.unwrap_or(50).clamp(1, 50);
+        let (older_or_eq_limit, newer_limit) = split_around_limits(limit);
 
-    let mut rows = sqlx::query_as::<_, MessageRow>(&sql)
+        let anchor_created_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+            "SELECT created_at FROM messages WHERE id = $1 AND channel_id = $2",
+        )
+        .bind(around_id)
         .bind(channel_id)
-        .bind(query.before)
-        .bind(limit)
-        .fetch_all(&state.pool)
-        .await?;
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| {
+            AppError::NotFound("Không tìm thấy tin nhắn yêu cầu trong kênh này.".to_string())
+        })?;
 
-    rows.reverse();
+        let sql = format!(
+            r#"
+            SELECT * FROM (
+                (
+                    {MESSAGE_SELECT_SQL}
+                    WHERE m.channel_id = $1
+                      AND (m.created_at, m.id) <= ($2, $3)
+                    ORDER BY m.created_at DESC, m.id DESC
+                    LIMIT $4
+                )
+                UNION ALL
+                (
+                    {MESSAGE_SELECT_SQL}
+                    WHERE m.channel_id = $1
+                      AND (m.created_at, m.id) > ($2, $3)
+                    ORDER BY m.created_at ASC, m.id ASC
+                    LIMIT $5
+                )
+            ) AS around_msgs
+            ORDER BY around_msgs.created_at ASC, around_msgs.id ASC
+            "#
+        );
+
+        sqlx::query_as::<_, MessageRow>(&sql)
+            .bind(channel_id)
+            .bind(anchor_created_at)
+            .bind(around_id)
+            .bind(older_or_eq_limit)
+            .bind(newer_limit)
+            .fetch_all(&state.pool)
+            .await?
+    } else if let Some(after_id) = query.after {
+        let limit = query.limit.unwrap_or(50).clamp(1, 50);
+
+        let anchor_created_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+            "SELECT created_at FROM messages WHERE id = $1 AND channel_id = $2",
+        )
+        .bind(after_id)
+        .bind(channel_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| {
+            AppError::NotFound("Không tìm thấy tin nhắn yêu cầu trong kênh này.".to_string())
+        })?;
+
+        let sql = format!(
+            r#"
+            {MESSAGE_SELECT_SQL}
+            WHERE m.channel_id = $1
+              AND (m.created_at, m.id) > ($2, $3)
+            ORDER BY m.created_at ASC, m.id ASC
+            LIMIT $4
+            "#
+        );
+
+        sqlx::query_as::<_, MessageRow>(&sql)
+            .bind(channel_id)
+            .bind(anchor_created_at)
+            .bind(after_id)
+            .bind(limit)
+            .fetch_all(&state.pool)
+            .await?
+    } else {
+        let limit = query.limit.unwrap_or(50).clamp(1, 100);
+        let sql = format!(
+            r#"
+            {MESSAGE_SELECT_SQL}
+            WHERE m.channel_id = $1
+              AND ($2::timestamptz IS NULL OR m.created_at < $2)
+            ORDER BY m.created_at DESC
+            LIMIT $3
+            "#
+        );
+
+        let mut rows = sqlx::query_as::<_, MessageRow>(&sql)
+            .bind(channel_id)
+            .bind(query.before)
+            .bind(limit)
+            .fetch_all(&state.pool)
+            .await?;
+
+        rows.reverse();
+        rows
+    };
 
     let messages =
         hydrate_messages(&state.pool, channel.server_id, rows, Some(auth_user.user_id)).await?;

@@ -640,7 +640,7 @@ pub async fn block_user(
 
     tx.commit().await?;
 
-    end_dm_call_between_users(&state, me, target_user_id, me);
+    end_dm_call_between_users(&state, me, target_user_id, me).await;
 
     let block_event = ServerWsEvent::UserBlockUpdated {
         blocker_id: me,

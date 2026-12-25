@@ -19,6 +19,8 @@ import {
 import { api } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
+import { useChatStore } from "../stores/chatStore";
+import { useSocialStore } from "../stores/useSocialStore";
 import type {
   Channel,
   DmMessageSearchItem,
@@ -47,10 +49,9 @@ type MessageSearchPanelProps =
       channels: Channel[];
       members: ServerMember[];
       focusSignal?: number;
-      onJumpToMessage: (
+      onJumpToMessage?: (
         channelId: string,
         messageId: string,
-        createdAt?: string,
       ) => void | Promise<void>;
       onClose: () => void;
     }
@@ -59,10 +60,7 @@ type MessageSearchPanelProps =
       dmChannelId: string;
       participants: DmSearchParticipant[];
       focusSignal?: number;
-      onJumpToMessage: (
-        messageId: string,
-        createdAt?: string,
-      ) => void | Promise<void>;
+      onJumpToMessage?: (messageId: string) => void | Promise<void>;
       onClose: () => void;
     };
 
@@ -166,6 +164,11 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
   const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeQueryForHighlight, setActiveQueryForHighlight] = useState("");
+  const [jumpingMessageId, setJumpingMessageId] = useState<string | null>(null);
+
+  const selectChannel = useChatStore((s) => s.selectChannel);
+  const jumpToChannelMessage = useChatStore((s) => s.jumpToMessage);
+  const jumpToDmMessage = useSocialStore((s) => s.jumpToDmMessage);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const requestIdRef = useRef(0);
@@ -389,6 +392,42 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
 
   const itemsCount = mode === "server" ? serverItems.length : dmItems.length;
 
+  const handleServerItemJump = async (item: ServerMessageSearchItem) => {
+    if (!token || props.mode !== "server" || jumpingMessageId === item.id) {
+      return;
+    }
+    setJumpingMessageId(item.id);
+    try {
+      if (props.onJumpToMessage) {
+        await props.onJumpToMessage(item.channel_id, item.id);
+        return;
+      }
+      if (useChatStore.getState().activeChannelId !== item.channel_id) {
+        await selectChannel(token, item.channel_id);
+        if (useChatStore.getState().activeChannelId !== item.channel_id) return;
+      }
+      await jumpToChannelMessage(item.channel_id, item.id, token);
+    } finally {
+      setJumpingMessageId((prev) => (prev === item.id ? null : prev));
+    }
+  };
+
+  const handleDmItemJump = async (item: DmMessageSearchItem) => {
+    if (!token || props.mode !== "dm" || jumpingMessageId === item.id) {
+      return;
+    }
+    setJumpingMessageId(item.id);
+    try {
+      if (props.onJumpToMessage) {
+        await props.onJumpToMessage(item.id);
+        return;
+      }
+      await jumpToDmMessage(props.dmChannelId, item.id, token);
+    } finally {
+      setJumpingMessageId((prev) => (prev === item.id ? null : prev));
+    }
+  };
+
   return (
     <aside className="flex h-full min-h-0 w-[360px] shrink-0 flex-col border-l border-purple-500/20 bg-[#140d24]">
       {/* Header + Search Input */}
@@ -555,14 +594,9 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() =>
-                      void props.onJumpToMessage(
-                        item.channel_id,
-                        item.id,
-                        item.created_at,
-                      )
-                    }
-                    className="group w-full rounded-xl border border-purple-500/15 bg-[#1b1230] p-2.5 text-left transition hover:border-[#d946ef]/50 hover:bg-[#22173a]"
+                    disabled={jumpingMessageId === item.id}
+                    onClick={() => void handleServerItemJump(item)}
+                    className="group w-full rounded-xl border border-purple-500/15 bg-[#1b1230] p-2.5 text-left transition hover:border-[#d946ef]/50 hover:bg-[#22173a] disabled:opacity-70"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
@@ -579,8 +613,14 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
                           {item.channel_name}
                         </span>
                       </div>
-                      <span className="shrink-0 rounded bg-[#b545f0]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#f0abfc] opacity-0 transition group-hover:opacity-100">
-                        Nhảy tới
+                      <span
+                        className={`shrink-0 rounded bg-[#b545f0]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#f0abfc] transition ${
+                          jumpingMessageId === item.id
+                            ? "opacity-100"
+                            : "opacity-0 group-hover:opacity-100"
+                        }`}
+                      >
+                        {jumpingMessageId === item.id ? "Đang mở..." : "Nhảy tới"}
                       </span>
                     </div>
 
@@ -670,10 +710,9 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() =>
-                      void props.onJumpToMessage(item.id, item.created_at)
-                    }
-                    className="group w-full rounded-xl border border-purple-500/15 bg-[#1b1230] p-2.5 text-left transition hover:border-[#d946ef]/50 hover:bg-[#22173a]"
+                    disabled={jumpingMessageId === item.id}
+                    onClick={() => void handleDmItemJump(item)}
+                    className="group w-full rounded-xl border border-purple-500/15 bg-[#1b1230] p-2.5 text-left transition hover:border-[#d946ef]/50 hover:bg-[#22173a] disabled:opacity-70"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
@@ -686,8 +725,14 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
                           {authorName}
                         </span>
                       </div>
-                      <span className="shrink-0 rounded bg-[#b545f0]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#f0abfc] opacity-0 transition group-hover:opacity-100">
-                        Nhảy tới
+                      <span
+                        className={`shrink-0 rounded bg-[#b545f0]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#f0abfc] transition ${
+                          jumpingMessageId === item.id
+                            ? "opacity-100"
+                            : "opacity-0 group-hover:opacity-100"
+                        }`}
+                      >
+                        {jumpingMessageId === item.id ? "Đang mở..." : "Nhảy tới"}
                       </span>
                     </div>
 

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { hasMentionForUser } from "../lib/mentions";
 import {
@@ -105,6 +105,19 @@ interface ChatState {
   pinsByChannel: Record<string, Message[]>;
   loadingPinsChannelId: string | null;
   hasMoreByChannel: Record<string, boolean>;
+  hasNewerByChannel: Record<string, boolean>;
+  loadingNewerByChannel: Record<string, boolean>;
+  detachedNewCountByChannel: Record<string, number>;
+  jumpNotice: string | null;
+  scrollTarget: {
+    channelId: string;
+    messageId: string;
+    nonce: number;
+  } | null;
+  presentScrollTarget: {
+    channelId: string;
+    nonce: number;
+  } | null;
   loadingMessagesChannelId: string | null;
   loadingServers: boolean;
   typingByChannel: Record<string, TypingUser[]>;
@@ -122,6 +135,9 @@ interface ChatState {
   disconnectWs: () => void;
   reset: () => void;
   clearWsError: () => void;
+  clearJumpNotice: () => void;
+  clearScrollTarget: () => void;
+  clearPresentScrollTarget: () => void;
   openMemberMenu: (userId: string) => void;
   closeMemberMenu: () => void;
   openProfilePopout: (userId: string, anchorRect: ProfilePopoutAnchor) => void;
@@ -164,6 +180,19 @@ interface ChatState {
   selectChannel: (token: string, channelId: string) => Promise<void>;
   markActiveChannelRead: () => void;
   loadOlderMessages: (token: string, channelId: string) => Promise<void>;
+  jumpToMessage: (
+    channelId: string,
+    messageId: string,
+    token?: string | null,
+  ) => Promise<boolean>;
+  loadNewerMessages: (
+    channelId: string,
+    token?: string | null,
+  ) => Promise<void>;
+  jumpToPresent: (
+    channelId: string,
+    token?: string | null,
+  ) => Promise<void>;
   loadPins: (token: string, channelId: string) => Promise<void>;
 
   createServer: (token: string, name: string) => Promise<ServerWithChannels>;
@@ -292,6 +321,36 @@ let lastLocalSoundPlayAt = 0;
 let channelCacheLru: string[] = [];
 const lastChannelFetchAt = new Map<string, number>();
 const inflightChannelFetches = new Set<string>();
+let channelJumpReqSeq = 0;
+let channelScrollNonce = 0;
+const channelHistorySeq = new Map<string, number>();
+const loadNewerCooldownUntil = new Map<string, number>();
+const pendingPresentOptimistic = new Map<
+  string,
+  { channelId: string; msg: Message }
+>();
+
+function getChannelHistorySeq(channelId: string): number {
+  return channelHistorySeq.get(channelId) ?? 0;
+}
+
+function bumpChannelHistorySeq(channelId: string): number {
+  const next = (channelHistorySeq.get(channelId) ?? 0) + 1;
+  channelHistorySeq.set(channelId, next);
+  return next;
+}
+
+function resolveChatToken(
+  override: string | null | undefined,
+  currentToken: string | null,
+): string | null {
+  if (override) return override;
+  if (currentToken) return currentToken;
+  if (typeof window !== "undefined") {
+    return window.localStorage.getItem("zephord_jwt");
+  }
+  return null;
+}
 
 function clearPendingOpByTarget(targetKey: string): void {
   for (const [opId, entry] of pendingOpRollbacks.entries()) {
@@ -371,12 +430,14 @@ function enforceChannelCacheLru(
     messagesByChannel: Record<string, Message[]>;
     pinsByChannel: Record<string, Message[]>;
     hasMoreByChannel: Record<string, boolean>;
+    hasNewerByChannel?: Record<string, boolean>;
   },
   keepChannelId: string | null,
 ): {
   messagesByChannel: Record<string, Message[]>;
   pinsByChannel: Record<string, Message[]>;
   hasMoreByChannel: Record<string, boolean>;
+  hasNewerByChannel?: Record<string, boolean>;
 } {
   const orderedIds: string[] = [];
   for (let i = channelCacheLru.length - 1; i >= 0; i -= 1) {
@@ -404,8 +465,9 @@ function enforceChannelCacheLru(
   for (const cid of keepSet) {
     const list = state.messagesByChannel[cid];
     if (list) {
+      const isDetached = Boolean(state.hasNewerByChannel?.[cid]);
       nextMessages[cid] =
-        cid === keepChannelId ? list : trimMessageList(list);
+        cid === keepChannelId || isDetached ? list : trimMessageList(list);
     }
   }
 
@@ -424,10 +486,21 @@ function enforceChannelCacheLru(
     }
   }
 
+  const nextHasNewer: Record<string, boolean> | undefined =
+    state.hasNewerByChannel ? {} : undefined;
+  if (nextHasNewer && state.hasNewerByChannel) {
+    for (const cid of keepSet) {
+      if (cid in state.hasNewerByChannel) {
+        nextHasNewer[cid] = state.hasNewerByChannel[cid];
+      }
+    }
+  }
+
   return {
     messagesByChannel: nextMessages,
     pinsByChannel: nextPins,
     hasMoreByChannel: nextHasMore,
+    ...(nextHasNewer ? { hasNewerByChannel: nextHasNewer } : {}),
   };
 }
 
@@ -503,6 +576,26 @@ function purgeServerFromChatState(
     if (!channelIds.has(cid)) nextHasMore[cid] = val;
   }
 
+  const nextHasNewer: Record<string, boolean> = {};
+  for (const [cid, val] of Object.entries(state.hasNewerByChannel)) {
+    if (!channelIds.has(cid)) nextHasNewer[cid] = val;
+  }
+
+  const nextLoadingNewer: Record<string, boolean> = {};
+  for (const [cid, val] of Object.entries(state.loadingNewerByChannel)) {
+    if (!channelIds.has(cid)) nextLoadingNewer[cid] = val;
+  }
+
+  const nextDetachedNew: Record<string, number> = {};
+  for (const [cid, val] of Object.entries(state.detachedNewCountByChannel)) {
+    if (!channelIds.has(cid)) nextDetachedNew[cid] = val;
+  }
+
+  for (const cid of channelIds) {
+    channelHistorySeq.delete(cid);
+    loadNewerCooldownUntil.delete(cid);
+  }
+
   const nextTyping: Record<string, TypingUser[]> = {};
   for (const [cid, list] of Object.entries(state.typingByChannel)) {
     if (!channelIds.has(cid)) nextTyping[cid] = list;
@@ -536,6 +629,9 @@ function purgeServerFromChatState(
     messagesByChannel: nextMessages,
     pinsByChannel: nextPins,
     hasMoreByChannel: nextHasMore,
+    hasNewerByChannel: nextHasNewer,
+    loadingNewerByChannel: nextLoadingNewer,
+    detachedNewCountByChannel: nextDetachedNew,
     typingByChannel: nextTyping,
     mentionCountByChannel: nextMentions,
     voicePresenceByChannel: nextVoicePresence,
@@ -585,6 +681,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
   pinsByChannel: {},
   loadingPinsChannelId: null,
   hasMoreByChannel: {},
+  hasNewerByChannel: {},
+  loadingNewerByChannel: {},
+  detachedNewCountByChannel: {},
+  jumpNotice: null,
+  scrollTarget: null,
+  presentScrollTarget: null,
   loadingMessagesChannelId: null,
   loadingServers: false,
   typingByChannel: {},
@@ -643,6 +745,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     channelCacheLru = [];
     lastChannelFetchAt.clear();
     inflightChannelFetches.clear();
+    channelJumpReqSeq = 0;
+    channelScrollNonce = 0;
+    channelHistorySeq.clear();
+    loadNewerCooldownUntil.clear();
+    pendingPresentOptimistic.clear();
     set({
       currentToken: null,
       currentUser: null,
@@ -665,6 +772,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
       pinsByChannel: {},
       loadingPinsChannelId: null,
       hasMoreByChannel: {},
+      hasNewerByChannel: {},
+      loadingNewerByChannel: {},
+      detachedNewCountByChannel: {},
+      jumpNotice: null,
+      scrollTarget: null,
+      presentScrollTarget: null,
       loadingMessagesChannelId: null,
       loadingServers: false,
       typingByChannel: {},
@@ -677,6 +790,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   clearWsError: () => set({ wsError: null }),
+  clearJumpNotice: () => set({ jumpNotice: null }),
+  clearScrollTarget: () => set({ scrollTarget: null }),
+  clearPresentScrollTarget: () => set({ presentScrollTarget: null }),
   openMemberMenu: (userId) =>
     set({ inspectedMemberUserId: userId, profilePopout: null }),
   closeMemberMenu: () => set({ inspectedMemberUserId: null }),
@@ -734,6 +850,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       const nextMessages: Record<string, Message[]> = {};
       const nextHasMore: Record<string, boolean> = {};
+      const nextHasNewer: Record<string, boolean> = {};
+      const nextDetachedNew: Record<string, number> = {};
       const nextPins: Record<string, Message[]> = {};
 
       if (keepId) {
@@ -747,6 +865,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (keepId in state.hasMoreByChannel) {
               nextHasMore[keepId] = state.hasMoreByChannel[keepId];
             }
+          }
+          if (keepId in state.hasNewerByChannel) {
+            nextHasNewer[keepId] = state.hasNewerByChannel[keepId];
+          }
+          if (keepId in state.detachedNewCountByChannel) {
+            nextDetachedNew[keepId] = state.detachedNewCountByChannel[keepId];
           }
         }
         if (state.pinsByChannel[keepId]) {
@@ -763,6 +887,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         messagesByChannel: nextMessages,
         pinsByChannel: nextPins,
         hasMoreByChannel: nextHasMore,
+        hasNewerByChannel: nextHasNewer,
+        loadingNewerByChannel: {},
+        detachedNewCountByChannel: nextDetachedNew,
         typingByChannel: nextTyping,
       };
     });
@@ -953,12 +1080,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
       set((state) => {
         let nextMessagesByChannel = state.messagesByChannel;
         let nextPinsByChannel = state.pinsByChannel;
+        let nextHasNewer = state.hasNewerByChannel;
+        let nextLoadingNewer = state.loadingNewerByChannel;
+        let nextDetachedNew = state.detachedNewCountByChannel;
         if (wasActiveChannelRevoked && prevChannelId) {
           const { [prevChannelId]: _m, ...restMessages } =
             state.messagesByChannel;
           const { [prevChannelId]: _p, ...restPins } = state.pinsByChannel;
+          const { [prevChannelId]: _hn, ...restHasNewer } =
+            state.hasNewerByChannel;
+          const { [prevChannelId]: _ln, ...restLoadingNewer } =
+            state.loadingNewerByChannel;
+          const { [prevChannelId]: _dn, ...restDetachedNew } =
+            state.detachedNewCountByChannel;
           nextMessagesByChannel = restMessages;
           nextPinsByChannel = restPins;
+          nextHasNewer = restHasNewer;
+          nextLoadingNewer = restLoadingNewer;
+          nextDetachedNew = restDetachedNew;
+          channelHistorySeq.delete(prevChannelId);
+          loadNewerCooldownUntil.delete(prevChannelId);
         }
         return {
           servers,
@@ -966,6 +1107,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
           activeChannelId: nextChannelId,
           messagesByChannel: nextMessagesByChannel,
           pinsByChannel: nextPinsByChannel,
+          hasNewerByChannel: nextHasNewer,
+          loadingNewerByChannel: nextLoadingNewer,
+          detachedNewCountByChannel: nextDetachedNew,
           ...(wasActiveChannelRevoked && !isHomeActive
             ? { wsError: "Bạn không còn quyền xem kênh trước đó." }
             : {}),
@@ -1207,11 +1351,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   selectServer: async (token, serverId) => {
     const server = get().servers.find((s) => s.id === serverId);
     if (!server) return;
+    channelJumpReqSeq += 1;
     const defaultChannelId = pickDefaultTextChannel(server);
     const prevPreview = get().rolePreview;
     set({
       activeServerId: serverId,
       activeChannelId: defaultChannelId,
+      jumpNotice: null,
+      scrollTarget: null,
       rolePreview:
         prevPreview && prevPreview.serverId === serverId ? prevPreview : null,
     });
@@ -1267,9 +1414,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   selectChannel: async (token, channelId) => {
+    channelJumpReqSeq += 1;
     touchChannelLru(channelId);
     set((state) => ({
       activeChannelId: channelId,
+      jumpNotice: null,
+      scrollTarget: null,
       servers: clearChannelUnreadInServers(state.servers, channelId),
       mentionCountByChannel: {
         ...state.mentionCountByChannel,
@@ -1277,21 +1427,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
       },
     }));
 
-    void useNotificationStore.getState().markChannelRead(channelId, token);
+    if (!get().hasNewerByChannel[channelId]) {
+      void useNotificationStore.getState().markChannelRead(channelId, token);
+    }
 
     const cached = get().messagesByChannel[channelId];
     if (cached !== undefined) {
+      if (get().hasNewerByChannel[channelId]) {
+        return;
+      }
       const lastFetched = lastChannelFetchAt.get(channelId) ?? 0;
       if (
         !inflightChannelFetches.has(channelId) &&
         Date.now() - lastFetched >= CHANNEL_REVALIDATE_COOLDOWN_MS
       ) {
+        const seqBefore = getChannelHistorySeq(channelId);
         inflightChannelFetches.add(channelId);
         void api
           .getMessages(token, channelId, { limit: 50 })
           .then((fresh) => {
+            if (
+              getChannelHistorySeq(channelId) !== seqBefore ||
+              get().hasNewerByChannel[channelId]
+            ) {
+              return;
+            }
             lastChannelFetchAt.set(channelId, Date.now());
             set((state) => {
+              if (state.hasNewerByChannel[channelId]) return state;
               const prevList = state.messagesByChannel[channelId] ?? [];
               const mergedList = mergeLatestMessages(prevList, fresh);
               return enforceChannelCacheLru(
@@ -1306,6 +1469,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                     [channelId]:
                       state.hasMoreByChannel[channelId] ?? fresh.length >= 50,
                   },
+                  hasNewerByChannel: state.hasNewerByChannel,
                 },
                 state.activeChannelId,
               );
@@ -1321,10 +1485,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return;
     }
 
+    const chSeq = bumpChannelHistorySeq(channelId);
     inflightChannelFetches.add(channelId);
     set({ loadingMessagesChannelId: channelId });
     try {
       const messages = await api.getMessages(token, channelId, { limit: 50 });
+      if (chSeq !== getChannelHistorySeq(channelId)) return;
       lastChannelFetchAt.set(channelId, Date.now());
       set((state) => {
         const lru = enforceChannelCacheLru(
@@ -1338,11 +1504,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
               ...state.hasMoreByChannel,
               [channelId]: messages.length >= 50,
             },
+            hasNewerByChannel: {
+              ...state.hasNewerByChannel,
+              [channelId]: false,
+            },
           },
           state.activeChannelId,
         );
         return {
           ...lru,
+          detachedNewCountByChannel: {
+            ...state.detachedNewCountByChannel,
+            [channelId]: 0,
+          },
           loadingMessagesChannelId:
             state.loadingMessagesChannelId === channelId
               ? null
@@ -1350,6 +1524,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         };
       });
     } catch (err) {
+      if (chSeq !== getChannelHistorySeq(channelId)) return;
       set((state) => ({
         loadingMessagesChannelId:
           state.loadingMessagesChannelId === channelId
@@ -1382,12 +1557,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return;
     }
     const oldest = existing[0];
+    const chSeq = getChannelHistorySeq(channelId);
     set({ loadingMessagesChannelId: channelId });
     try {
       const older = await api.getMessages(token, channelId, {
         limit: 50,
         before: oldest.created_at,
       });
+      if (chSeq !== getChannelHistorySeq(channelId)) return;
       set((state) => {
         const current = state.messagesByChannel[channelId] ?? [];
         const existingIds = new Set(current.map((m) => m.id));
@@ -1401,14 +1578,364 @@ export const useChatStore = create<ChatState>((set, get) => ({
             ...state.hasMoreByChannel,
             [channelId]: older.length >= 50,
           },
-          loadingMessagesChannelId: null,
+          loadingMessagesChannelId:
+            state.loadingMessagesChannelId === channelId
+              ? null
+              : state.loadingMessagesChannelId,
         };
       });
     } catch (err) {
-      set({
-        loadingMessagesChannelId: null,
+      if (chSeq !== getChannelHistorySeq(channelId)) return;
+      set((state) => ({
+        loadingMessagesChannelId:
+          state.loadingMessagesChannelId === channelId
+            ? null
+            : state.loadingMessagesChannelId,
         wsError: formatVietnameseError(err, "Không thể tải thêm tin nhắn."),
+      }));
+    }
+  },
+
+  jumpToMessage: async (channelId, messageId, tokenOverride) => {
+    const existing = get().messagesByChannel[channelId] ?? [];
+    if (existing.some((m) => m.id === messageId)) {
+      channelJumpReqSeq += 1;
+      set({
+        jumpNotice: null,
+        scrollTarget: {
+          channelId,
+          messageId,
+          nonce: ++channelScrollNonce,
+        },
       });
+      return true;
+    }
+
+    const token = resolveChatToken(tokenOverride, get().currentToken);
+    if (!token) return false;
+
+    const reqSeq = ++channelJumpReqSeq;
+    const chSeq = bumpChannelHistorySeq(channelId);
+    const limit = 50;
+
+    set({
+      jumpNotice: null,
+      loadingMessagesChannelId: channelId,
+    });
+
+    try {
+      const aroundMsgs = await api.getMessages(token, channelId, {
+        around: messageId,
+        limit,
+      });
+      if (
+        reqSeq !== channelJumpReqSeq ||
+        chSeq !== getChannelHistorySeq(channelId)
+      ) {
+        return false;
+      }
+
+      const anchorIdx = aroundMsgs.findIndex((m) => m.id === messageId);
+      if (anchorIdx === -1) {
+        set({
+          jumpNotice: "Tin nhắn gốc không còn tồn tại hoặc đã bị xóa.",
+        });
+        return false;
+      }
+
+      const newerCount = aroundMsgs.length - 1 - anchorIdx;
+      const hasNewer = newerCount >= Math.floor(limit / 2);
+
+      touchChannelLru(channelId);
+      lastChannelFetchAt.set(channelId, Date.now());
+      loadNewerCooldownUntil.delete(channelId);
+
+      set((state) => {
+        const lru = enforceChannelCacheLru(
+          {
+            messagesByChannel: {
+              ...state.messagesByChannel,
+              [channelId]: aroundMsgs,
+            },
+            pinsByChannel: state.pinsByChannel,
+            hasMoreByChannel: {
+              ...state.hasMoreByChannel,
+              [channelId]: true,
+            },
+            hasNewerByChannel: {
+              ...state.hasNewerByChannel,
+              [channelId]: hasNewer,
+            },
+          },
+          state.activeChannelId,
+        );
+        return {
+          ...lru,
+          loadingNewerByChannel: {
+            ...state.loadingNewerByChannel,
+            [channelId]: false,
+          },
+          detachedNewCountByChannel: {
+            ...state.detachedNewCountByChannel,
+            [channelId]: 0,
+          },
+          scrollTarget: {
+            channelId,
+            messageId,
+            nonce: ++channelScrollNonce,
+          },
+        };
+      });
+      return true;
+    } catch (err) {
+      if (
+        reqSeq !== channelJumpReqSeq ||
+        chSeq !== getChannelHistorySeq(channelId)
+      ) {
+        return false;
+      }
+      const notice =
+        err instanceof ApiError && err.status === 404
+          ? "Tin nhắn gốc không còn tồn tại hoặc đã bị xóa."
+          : formatVietnameseError(err, "Không thể đi tới tin nhắn này.");
+      set({ jumpNotice: notice });
+      return false;
+    } finally {
+      if (chSeq === getChannelHistorySeq(channelId)) {
+        set((state) =>
+          state.loadingMessagesChannelId === channelId
+            ? { loadingMessagesChannelId: null }
+            : state,
+        );
+      }
+    }
+  },
+
+  loadNewerMessages: async (channelId, tokenOverride) => {
+    const state = get();
+    if (
+      !state.hasNewerByChannel[channelId] ||
+      state.loadingNewerByChannel[channelId]
+    ) {
+      return;
+    }
+    const cooldown = loadNewerCooldownUntil.get(channelId) ?? 0;
+    if (Date.now() < cooldown) return;
+
+    const existing = state.messagesByChannel[channelId] ?? [];
+    let lastId: string | null = null;
+    for (let i = existing.length - 1; i >= 0; i -= 1) {
+      const candidate = existing[i];
+      if (
+        !candidate.optimistic &&
+        !candidate.sendFailed &&
+        !candidate.id.startsWith("temp-")
+      ) {
+        lastId = candidate.id;
+        break;
+      }
+    }
+    if (!lastId) return;
+
+    const token = resolveChatToken(tokenOverride, state.currentToken);
+    if (!token) return;
+
+    const chSeq = getChannelHistorySeq(channelId);
+    const limit = 50;
+
+    set((s) => ({
+      loadingNewerByChannel: {
+        ...s.loadingNewerByChannel,
+        [channelId]: true,
+      },
+    }));
+
+    try {
+      const newer = await api.getMessages(token, channelId, {
+        after: lastId,
+        limit,
+      });
+      if (chSeq !== getChannelHistorySeq(channelId)) return;
+
+      const reachedPresent = newer.length < limit;
+      lastChannelFetchAt.set(channelId, Date.now());
+
+      set((s) => {
+        const current = s.messagesByChannel[channelId] ?? [];
+        const existingIds = new Set(current.map((m) => m.id));
+        const uniqueNewer = newer.filter((m) => !existingIds.has(m.id));
+        return {
+          messagesByChannel: {
+            ...s.messagesByChannel,
+            [channelId]:
+              uniqueNewer.length > 0 ? [...current, ...uniqueNewer] : current,
+          },
+          hasNewerByChannel: {
+            ...s.hasNewerByChannel,
+            [channelId]: !reachedPresent,
+          },
+          loadingNewerByChannel: {
+            ...s.loadingNewerByChannel,
+            [channelId]: false,
+          },
+          ...(reachedPresent
+            ? {
+                detachedNewCountByChannel: {
+                  ...s.detachedNewCountByChannel,
+                  [channelId]: 0,
+                },
+              }
+            : {}),
+        };
+      });
+
+      if (
+        reachedPresent &&
+        !useSocialStore.getState().isHomeActive &&
+        get().activeChannelId === channelId
+      ) {
+        void useNotificationStore.getState().markChannelRead(channelId, token);
+      }
+    } catch (err) {
+      if (chSeq !== getChannelHistorySeq(channelId)) return;
+      loadNewerCooldownUntil.set(channelId, Date.now() + 1500);
+      set((s) => ({
+        loadingNewerByChannel: {
+          ...s.loadingNewerByChannel,
+          [channelId]: false,
+        },
+        wsError: formatVietnameseError(
+          err,
+          "Không thể tải thêm tin nhắn mới hơn.",
+        ),
+      }));
+    }
+  },
+
+  jumpToPresent: async (channelId, tokenOverride) => {
+    const token = resolveChatToken(tokenOverride, get().currentToken);
+    if (!token) return;
+
+    const reqSeq = ++channelJumpReqSeq;
+    const chSeq = bumpChannelHistorySeq(channelId);
+    loadNewerCooldownUntil.delete(channelId);
+
+    set((s) => ({
+      jumpNotice: null,
+      scrollTarget: null,
+      loadingMessagesChannelId: channelId,
+      loadingNewerByChannel: {
+        ...s.loadingNewerByChannel,
+        [channelId]: false,
+      },
+    }));
+
+    try {
+      const latest = await api.getMessages(token, channelId, { limit: 50 });
+      if (
+        reqSeq !== channelJumpReqSeq ||
+        chSeq !== getChannelHistorySeq(channelId)
+      ) {
+        return;
+      }
+
+      const mergedLatest = [...latest];
+      const latestIds = new Set(latest.map((m) => m.id));
+      for (const [tempKey, entry] of pendingPresentOptimistic.entries()) {
+        if (entry.channelId !== channelId) continue;
+        pendingPresentOptimistic.delete(tempKey);
+        if (latestIds.has(entry.msg.id)) {
+          clearPendingMessageTimer(tempKey);
+        } else {
+          mergedLatest.push(entry.msg);
+          latestIds.add(entry.msg.id);
+        }
+      }
+
+      touchChannelLru(channelId);
+      lastChannelFetchAt.set(channelId, Date.now());
+
+      set((state) => {
+        const lru = enforceChannelCacheLru(
+          {
+            messagesByChannel: {
+              ...state.messagesByChannel,
+              [channelId]: mergedLatest,
+            },
+            pinsByChannel: state.pinsByChannel,
+            hasMoreByChannel: {
+              ...state.hasMoreByChannel,
+              [channelId]: latest.length >= 50,
+            },
+            hasNewerByChannel: {
+              ...state.hasNewerByChannel,
+              [channelId]: false,
+            },
+          },
+          state.activeChannelId,
+        );
+        const isCurrentActive =
+          !useSocialStore.getState().isHomeActive &&
+          state.activeChannelId === channelId;
+        return {
+          ...lru,
+          loadingNewerByChannel: {
+            ...state.loadingNewerByChannel,
+            [channelId]: false,
+          },
+          detachedNewCountByChannel: {
+            ...state.detachedNewCountByChannel,
+            [channelId]: 0,
+          },
+          presentScrollTarget: {
+            channelId,
+            nonce: ++channelScrollNonce,
+          },
+          ...(isCurrentActive
+            ? {
+                servers: clearChannelUnreadInServers(state.servers, channelId),
+                mentionCountByChannel: {
+                  ...state.mentionCountByChannel,
+                  [channelId]: 0,
+                },
+              }
+            : {}),
+        };
+      });
+
+      if (
+        !useSocialStore.getState().isHomeActive &&
+        get().activeChannelId === channelId
+      ) {
+        void useNotificationStore.getState().markChannelRead(channelId, token);
+      }
+    } catch (err) {
+      if (
+        reqSeq !== channelJumpReqSeq ||
+        chSeq !== getChannelHistorySeq(channelId)
+      ) {
+        return;
+      }
+      for (const [tempKey, entry] of pendingPresentOptimistic.entries()) {
+        if (entry.channelId === channelId) {
+          pendingPresentOptimistic.delete(tempKey);
+          clearPendingMessageTimer(tempKey);
+        }
+      }
+      set({
+        wsError: formatVietnameseError(
+          err,
+          "Không thể tải tin nhắn mới nhất.",
+        ),
+      });
+    } finally {
+      if (chSeq === getChannelHistorySeq(channelId)) {
+        set((state) =>
+          state.loadingMessagesChannelId === channelId
+            ? { loadingMessagesChannelId: null }
+            : state,
+        );
+      }
     }
   },
 
@@ -1721,9 +2248,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
 
       lastChannelFetchAt.delete(channelId);
+      channelHistorySeq.delete(channelId);
+      loadNewerCooldownUntil.delete(channelId);
       const { [channelId]: _m, ...restMessages } = state.messagesByChannel;
       const { [channelId]: _p, ...restPins } = state.pinsByChannel;
       const { [channelId]: _h, ...restHasMore } = state.hasMoreByChannel;
+      const { [channelId]: _hn, ...restHasNewer } = state.hasNewerByChannel;
+      const { [channelId]: _ln, ...restLoadingNewer } =
+        state.loadingNewerByChannel;
+      const { [channelId]: _dn, ...restDetachedNew } =
+        state.detachedNewCountByChannel;
       const { [channelId]: _t, ...restTyping } = state.typingByChannel;
       const { [channelId]: _mc, ...restMentions } = state.mentionCountByChannel;
       const { [channelId]: _vp, ...restVoice } = state.voicePresenceByChannel;
@@ -1744,6 +2278,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         messagesByChannel: restMessages,
         pinsByChannel: restPins,
         hasMoreByChannel: restHasMore,
+        hasNewerByChannel: restHasNewer,
+        loadingNewerByChannel: restLoadingNewer,
+        detachedNewCountByChannel: restDetachedNew,
         typingByChannel: restTyping,
         mentionCountByChannel: restMentions,
         voicePresenceByChannel: restVoice,
@@ -2129,6 +2666,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       client_temp_id: tempId,
     });
 
+    const isDetached = Boolean(get().hasNewerByChannel[channelId]);
+
     if (currentUser) {
       const optimisticMsg: Message = {
         id: tempId,
@@ -2165,28 +2704,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
         sendError: sent ? undefined : "Mất kết nối máy chủ.",
       };
 
-      set((state) => {
-        const list = state.messagesByChannel[channelId] ?? [];
-        const hasExisting = list.some(
-          (m) => m.id === tempId || m.tempId === tempId,
-        );
-        return {
-          messagesByChannel: {
-            ...state.messagesByChannel,
-            [channelId]: hasExisting
-              ? list.map((m) =>
-                  m.id === tempId || m.tempId === tempId ? optimisticMsg : m,
-                )
-              : [...list, optimisticMsg],
-          },
-        };
-      });
+      if (isDetached) {
+        pendingPresentOptimistic.set(tempId, {
+          channelId,
+          msg: optimisticMsg,
+        });
+      } else {
+        set((state) => {
+          const list = state.messagesByChannel[channelId] ?? [];
+          const hasExisting = list.some(
+            (m) => m.id === tempId || m.tempId === tempId,
+          );
+          return {
+            messagesByChannel: {
+              ...state.messagesByChannel,
+              [channelId]: hasExisting
+                ? list.map((m) =>
+                    m.id === tempId || m.tempId === tempId ? optimisticMsg : m,
+                  )
+                : [...list, optimisticMsg],
+            },
+          };
+        });
+      }
     }
 
     clearPendingMessageTimer(tempId);
     if (sent) {
       const timer = window.setTimeout(() => {
         pendingMessageTimers.delete(tempId);
+        pendingPresentOptimistic.delete(tempId);
         set((state) => {
           const list = state.messagesByChannel[channelId];
           if (!list) return state;
@@ -2212,6 +2759,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
       }, 12_000);
       pendingMessageTimers.set(tempId, timer);
+    }
+
+    if (isDetached) {
+      void get().jumpToPresent(channelId);
     }
 
     return true;
@@ -2605,11 +3156,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
           messagesByChannel,
         } = get();
 
+        const matchedPresentPending = Boolean(
+          event.client_temp_id &&
+            pendingPresentOptimistic.has(event.client_temp_id),
+        );
+        if (matchedPresentPending && event.client_temp_id) {
+          clearPendingMessageTimer(event.client_temp_id);
+          pendingPresentOptimistic.set(event.client_temp_id, {
+            channelId: msg.channel_id,
+            msg,
+          });
+        }
+
         const alreadyExists = (messagesByChannel[msg.channel_id] ?? []).some(
           (m) => m.id === msg.id,
         );
         if (alreadyExists) break;
 
+        const isDetachedChannel = Boolean(
+          get().hasNewerByChannel[msg.channel_id],
+        );
         const isFromOther = currentUser ? msg.author_id !== currentUser.id : true;
         const isViewingChannel =
           !useSocialStore.getState().isHomeActive &&
@@ -2633,6 +3199,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set((state) => {
           const existing = state.messagesByChannel[msg.channel_id] ?? [];
           const currentTyping = state.typingByChannel[msg.channel_id] ?? [];
+          const isDetached = Boolean(state.hasNewerByChannel[msg.channel_id]);
 
           let nextServers = state.servers;
           let nextMentionCount = state.mentionCountByChannel;
@@ -2653,6 +3220,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
                   (state.mentionCountByChannel[msg.channel_id] ?? 0) + 1,
               };
             }
+          }
+
+          if (isDetached) {
+            return {
+              servers: nextServers,
+              mentionCountByChannel: nextMentionCount,
+              ...(!matchedPresentPending
+                ? {
+                    detachedNewCountByChannel: {
+                      ...state.detachedNewCountByChannel,
+                      [msg.channel_id]:
+                        (state.detachedNewCountByChannel[msg.channel_id] ?? 0) +
+                        1,
+                    },
+                  }
+                : {}),
+              typingByChannel: {
+                ...state.typingByChannel,
+                [msg.channel_id]: currentTyping.filter(
+                  (t) => t.userId !== msg.author_id,
+                ),
+              },
+            };
           }
 
           let nextMessagesList: Message[];
@@ -2712,7 +3302,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
 
         if (isFromOther) {
-          if (isViewingChannel && currentToken) {
+          if (isViewingChannel && !isDetachedChannel && currentToken) {
             void api.markChannelRead(currentToken, msg.channel_id).catch(() => {});
           } else if (!channelMuted && isMention) {
             playNotificationPing();
@@ -3277,11 +3867,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
           }
 
           lastChannelFetchAt.delete(event.channel_id);
+          channelHistorySeq.delete(event.channel_id);
+          loadNewerCooldownUntil.delete(event.channel_id);
           const { [event.channel_id]: _m, ...restMessages } =
             state.messagesByChannel;
           const { [event.channel_id]: _p, ...restPins } = state.pinsByChannel;
           const { [event.channel_id]: _h, ...restHasMore } =
             state.hasMoreByChannel;
+          const { [event.channel_id]: _hn, ...restHasNewer } =
+            state.hasNewerByChannel;
+          const { [event.channel_id]: _ln, ...restLoadingNewer } =
+            state.loadingNewerByChannel;
+          const { [event.channel_id]: _dn, ...restDetachedNew } =
+            state.detachedNewCountByChannel;
           const { [event.channel_id]: _t, ...restTyping } =
             state.typingByChannel;
           const { [event.channel_id]: _mc, ...restMentions } =
@@ -3304,6 +3902,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
             messagesByChannel: restMessages,
             pinsByChannel: restPins,
             hasMoreByChannel: restHasMore,
+            hasNewerByChannel: restHasNewer,
+            loadingNewerByChannel: restLoadingNewer,
+            detachedNewCountByChannel: restDetachedNew,
             typingByChannel: restTyping,
             mentionCountByChannel: restMentions,
             voicePresenceByChannel: restVoice,
@@ -3835,3 +4436,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       );
   },
 }));
+
+export function jumpToMessage(
+  channelId: string,
+  messageId: string,
+  token?: string | null,
+): Promise<boolean> {
+  return useChatStore.getState().jumpToMessage(channelId, messageId, token);
+}
