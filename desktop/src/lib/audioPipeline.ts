@@ -28,7 +28,7 @@ export interface MicDspChain {
   destroy: () => Promise<void>;
 }
 
-const GATE_POLL_MS = 20;
+const GATE_POLL_MS = 33;
 const GATE_ATTACK_TIME_CONSTANT = 0.0033; // ~10ms smooth attack
 const GATE_HOLD_MS = 180;
 const GATE_RELEASE_TIME_CONSTANT = 0.04; // ~120ms smooth release

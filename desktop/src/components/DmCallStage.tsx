@@ -15,7 +15,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { formatCallDuration } from "../lib/callSound";
 import { playSoundboardAudio } from "../lib/sound";
 import { useAuthStore } from "../stores/authStore";
@@ -25,9 +25,12 @@ import { useDmCallStore } from "../stores/useDmCallStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { DmChannel, ServerSound } from "../types/api";
 import { Avatar } from "./Avatar";
-import { GoLiveModal } from "./GoLiveModal";
 import { SoundboardPopover } from "./SoundboardPopover";
 import { StreamTile } from "./StreamTile";
+
+const GoLiveModal = lazy(() =>
+  import("./GoLiveModal").then((m) => ({ default: m.GoLiveModal })),
+);
 
 interface DmCallStageProps {
   dmChannel: DmChannel;
@@ -751,10 +754,12 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
       )}
 
       {showGoLiveModal && (
-        <GoLiveModal
-          isOpen
-          onClose={() => setShowGoLiveModal(false)}
-        />
+        <Suspense fallback={null}>
+          <GoLiveModal
+            isOpen
+            onClose={() => setShowGoLiveModal(false)}
+          />
+        </Suspense>
       )}
     </section>
   );

@@ -1,26 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, MonitorOff, X } from "lucide-react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  AlertTriangle,
+  Loader2,
+  LogOut,
+  MonitorOff,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
-import { ChannelPermissionsModal } from "./components/ChannelPermissionsModal";
 import { ChannelSidebar } from "./components/ChannelSidebar";
 import { ChatArea } from "./components/ChatArea";
-import { CreateChannelModal } from "./components/CreateChannelModal";
 import { DmChatView } from "./components/DmChatView";
 import { FriendsView } from "./components/FriendsView";
 import { HomeSidebar } from "./components/HomeSidebar";
 import { IncomingCallModal } from "./components/IncomingCallModal";
-import { InviteModal } from "./components/InviteModal";
 import { MemberActionMenu } from "./components/MemberActionMenu";
 import { PersistentStreamVideo } from "./components/PersistentStreamVideo";
-import { QrConfirmScreen } from "./components/QrConfirmScreen";
 import { RolePreviewBanner } from "./components/RolePreviewBanner";
-import { ServerActionModal } from "./components/ServerActionModal";
-import {
-  ServerSettingsModal,
-  type SettingsTab as ServerSettingsTab,
-} from "./components/ServerSettingsModal";
+import type { SettingsTab as ServerSettingsTab } from "./components/ServerSettingsModal";
 import { ServerSidebar } from "./components/ServerSidebar";
-import { SettingsModal, type UserSettingsTab } from "./components/SettingsModal";
+import type { UserSettingsTab } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UserProfilePopout } from "./components/UserProfilePopout";
 import { VoiceUserContextMenu } from "./components/VoiceUserContextMenu";
@@ -51,6 +57,42 @@ import type { Channel, ChannelKind, NativeScreenStats } from "./types/api";
 
 const PENDING_QR_STORAGE_KEY = "zephord_pending_qr";
 
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({
+    default: m.SettingsModal,
+  })),
+);
+const ServerSettingsModal = lazy(() =>
+  import("./components/ServerSettingsModal").then((m) => ({
+    default: m.ServerSettingsModal,
+  })),
+);
+const InviteModal = lazy(() =>
+  import("./components/InviteModal").then((m) => ({
+    default: m.InviteModal,
+  })),
+);
+const ChannelPermissionsModal = lazy(() =>
+  import("./components/ChannelPermissionsModal").then((m) => ({
+    default: m.ChannelPermissionsModal,
+  })),
+);
+const CreateChannelModal = lazy(() =>
+  import("./components/CreateChannelModal").then((m) => ({
+    default: m.CreateChannelModal,
+  })),
+);
+const ServerActionModal = lazy(() =>
+  import("./components/ServerActionModal").then((m) => ({
+    default: m.ServerActionModal,
+  })),
+);
+const QrConfirmScreen = lazy(() =>
+  import("./components/QrConfirmScreen").then((m) => ({
+    default: m.QrConfirmScreen,
+  })),
+);
+
 function readInitialQrTicket(): string | null {
   if (typeof window === "undefined") return null;
   const fromQuery = new URLSearchParams(window.location.search)
@@ -75,7 +117,9 @@ export function App() {
   const token = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
   const isInitializing = useAuthStore((s) => s.isInitializing);
+  const authError = useAuthStore((s) => s.error);
   const initAuth = useAuthStore((s) => s.initAuth);
+  const logout = useAuthStore((s) => s.logout);
 
   const servers = useChatStore((s) => s.servers);
   const activeServerId = useChatStore((s) => s.activeServerId);
@@ -274,6 +318,7 @@ export function App() {
   }, []);
 
   const currentUserId = user?.id ?? null;
+  const hasToken = Boolean(token);
 
   useEffect(() => {
     setServerModalOpen(false);
@@ -283,31 +328,38 @@ export function App() {
     setPermChannel(null);
     setChannelModalState(null);
     setInviteModalOpen(false);
-  }, [token, currentUserId]);
+  }, [hasToken, currentUserId]);
 
   useEffect(() => {
-    if (!token || !user) {
+    const { token: latestToken, user: latestUser } = useAuthStore.getState();
+    if (!hasToken || !currentUserId || !latestToken || !latestUser) {
       setCurrentSession(null, null);
-      disconnectWs();
       useSocialStore.getState().reset();
       useDmCallStore.getState().reset();
       useEmojiStore.getState().clear();
       return;
     }
-    setCurrentSession(token, {
-      id: user.id,
-      username: user.username,
-      display_name: user.display_name,
-      avatar_url: user.avatar_url,
+    setCurrentSession(latestToken, {
+      id: latestUser.id,
+      username: latestUser.username,
+      display_name: latestUser.display_name,
+      avatar_url: latestUser.avatar_url,
     });
+    void loadServers(latestToken);
+    void useEmojiStore.getState().fetchMyEmojis(latestToken);
+    void useSocialStore.getState().loadSocialData(latestToken);
+  }, [hasToken, currentUserId]);
+
+  useEffect(() => {
+    if (!token || !currentUserId) {
+      disconnectWs();
+      return;
+    }
     connectWs(token);
-    void loadServers(token);
-    void useEmojiStore.getState().fetchMyEmojis(token);
-    void useSocialStore.getState().loadSocialData(token);
     return () => {
       disconnectWs();
     };
-  }, [token, user, setCurrentSession, connectWs, disconnectWs, loadServers]);
+  }, [token, currentUserId]);
 
   useEffect(() => {
     return initAppPowerMonitor();
@@ -535,6 +587,44 @@ export function App() {
     );
   }
 
+  if (token && !user) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center bg-[#1e1f22] px-4 text-[#dbdee1]">
+        <UpdateBanner />
+        <div className="w-full max-w-md rounded-2xl border border-purple-500/30 bg-[#161122] p-6 text-center shadow-2xl">
+          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-amber-400/35 bg-amber-500/15 text-amber-300">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <h2 className="text-base font-bold text-white">
+            Máy chủ đang khởi động lại
+          </h2>
+          <p className="mt-2 text-xs leading-relaxed text-[#c4b5fd]">
+            {authError ||
+              "Máy chủ đang khởi động lại hoặc kết nối mạng gián đoạn. Phiên đăng nhập của bạn vẫn được giữ an toàn."}
+          </p>
+          <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+            <button
+              type="button"
+              onClick={() => void initAuth()}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#8b3dff] to-[#d946ef] px-4 py-2.5 text-xs font-semibold text-white transition hover:brightness-110"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Thử kết nối lại</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#3f4147] bg-[#2b2d31] px-4 py-2.5 text-xs font-medium text-[#dbdee1] transition hover:bg-[#35373c] hover:text-white"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Đăng nhập lại</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!user || !token) {
     return (
       <>
@@ -548,12 +638,14 @@ export function App() {
     return (
       <>
         <UpdateBanner />
-        <QrConfirmScreen
-          ticket={pendingQrTicket}
-          token={token}
-          user={user}
-          onDone={clearPendingQr}
-        />
+        <Suspense fallback={null}>
+          <QrConfirmScreen
+            ticket={pendingQrTicket}
+            token={token}
+            user={user}
+            onDone={clearPendingQr}
+          />
+        </Suspense>
       </>
     );
   }
@@ -738,31 +830,37 @@ export function App() {
       )}
 
       {serverModalOpen && (
-        <ServerActionModal
-          isOpen
-          onClose={() => setServerModalOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ServerActionModal
+            isOpen
+            onClose={() => setServerModalOpen(false)}
+          />
+        </Suspense>
       )}
 
       {serverSettingsOpen && activeServer && (
-        <ServerSettingsModal
-          isOpen
-          onClose={() => {
-            setServerSettingsOpen(false);
-            setServerSettingsInitialTab(undefined);
-          }}
-          server={activeServer}
-          initialTab={serverSettingsInitialTab}
-        />
+        <Suspense fallback={null}>
+          <ServerSettingsModal
+            isOpen
+            onClose={() => {
+              setServerSettingsOpen(false);
+              setServerSettingsInitialTab(undefined);
+            }}
+            server={activeServer}
+            initialTab={serverSettingsInitialTab}
+          />
+        </Suspense>
       )}
 
       {permChannel && activeServer && (
-        <ChannelPermissionsModal
-          isOpen
-          onClose={() => setPermChannel(null)}
-          server={activeServer}
-          channel={permChannel}
-        />
+        <Suspense fallback={null}>
+          <ChannelPermissionsModal
+            isOpen
+            onClose={() => setPermChannel(null)}
+            server={activeServer}
+            channel={permChannel}
+          />
+        </Suspense>
       )}
 
       {inspectedMemberUserId && activeServer && (
@@ -784,28 +882,34 @@ export function App() {
       )}
 
       {channelModalState && activeServer && (
-        <CreateChannelModal
-          serverId={activeServer.id}
-          defaultKind={channelModalState.kind}
-          initialCategoryId={channelModalState.categoryId}
-          onClose={() => setChannelModalState(null)}
-        />
+        <Suspense fallback={null}>
+          <CreateChannelModal
+            serverId={activeServer.id}
+            defaultKind={channelModalState.kind}
+            initialCategoryId={channelModalState.categoryId}
+            onClose={() => setChannelModalState(null)}
+          />
+        </Suspense>
       )}
 
       {userSettingsTab !== null && (
-        <SettingsModal
-          isOpen
-          initialTab={userSettingsTab}
-          onClose={() => setUserSettingsTab(null)}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen
+            initialTab={userSettingsTab}
+            onClose={() => setUserSettingsTab(null)}
+          />
+        </Suspense>
       )}
 
       {inviteModalOpen && activeServer && (
-        <InviteModal
-          serverId={activeServer.id}
-          serverName={activeServer.name}
-          onClose={() => setInviteModalOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <InviteModal
+            serverId={activeServer.id}
+            serverName={activeServer.name}
+            onClose={() => setInviteModalOpen(false)}
+          />
+        </Suspense>
       )}
 
       {(() => {

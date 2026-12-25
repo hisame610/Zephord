@@ -26,10 +26,10 @@ export function JumpToPresentPill({
   const surfaceClass = isDetached
     ? isGamingMode
       ? "border-fuchsia-400/60 bg-[#1b1130] text-[#f5f3ff]"
-      : "border-fuchsia-400/55 bg-[#1b1130]/90 text-[#f5f3ff] backdrop-blur-md shadow-[0_8px_24px_rgba(168,85,247,0.28)] hover:border-fuchsia-300/80 hover:bg-[#23163d]/95"
+      : "border-fuchsia-400/55 bg-[#1b1130]/95 text-[#f5f3ff] shadow-[0_8px_24px_rgba(168,85,247,0.28)] hover:border-fuchsia-300/80 hover:bg-[#23163d]/95"
     : isGamingMode
       ? "border-purple-400/40 bg-[#160f26] text-[#ede9fe] hover:border-fuchsia-400/65 hover:bg-[#1f1636]"
-      : "border-purple-400/35 bg-[#160f26]/85 text-[#ede9fe] backdrop-blur-md shadow-[0_8px_20px_rgba(15,10,28,0.55)] hover:border-fuchsia-400/65 hover:bg-[#211738]/90 hover:text-white";
+      : "border-purple-400/35 bg-[#160f26]/95 text-[#ede9fe] shadow-[0_8px_20px_rgba(15,10,28,0.55)] hover:border-fuchsia-400/65 hover:bg-[#211738]/95 hover:text-white";
 
   const motionClass = isGamingMode
     ? ""

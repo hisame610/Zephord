@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import {
   Columns2,
   Eye,
@@ -29,10 +29,13 @@ import {
 } from "../stores/voiceStore";
 import type { ServerMember } from "../types/api";
 import { Avatar } from "./Avatar";
-import { GoLiveModal } from "./GoLiveModal";
 import { PersistentStreamVideo } from "./PersistentStreamVideo";
 import { StreamTile } from "./StreamTile";
 import { ZephordSlider } from "./ui/ZephordSlider";
+
+const GoLiveModal = lazy(() =>
+  import("./GoLiveModal").then((m) => ({ default: m.GoLiveModal })),
+);
 
 interface VoiceStageProps {
   layoutMode: "side" | "full";
@@ -853,7 +856,9 @@ export function VoiceStage({
       </div>
 
       {showGoLiveModal && (
-        <GoLiveModal isOpen onClose={() => setShowGoLiveModal(false)} />
+        <Suspense fallback={null}>
+          <GoLiveModal isOpen onClose={() => setShowGoLiveModal(false)} />
+        </Suspense>
       )}
     </section>
   );

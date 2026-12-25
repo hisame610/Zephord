@@ -379,8 +379,8 @@ export const api = {
   changePassword(
     token: string,
     payload: { current_password: string; new_password: string },
-  ): Promise<{ message: string }> {
-    return request<{ message: string }>(
+  ): Promise<{ message: string; token?: string }> {
+    return request<{ message: string; token?: string }>(
       "/api/v1/users/me/change-password",
       {
         method: "POST",

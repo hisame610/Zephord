@@ -160,20 +160,20 @@ struct InsertedNotificationRow {
     created_at: chrono::DateTime<chrono::Utc>,
 }
 
-struct MessageNotificationContext<'a> {
+struct MessageNotificationContext {
     server_id: Uuid,
     channel_id: Uuid,
-    channel_name: &'a str,
+    channel_name: String,
     sender_id: Uuid,
     reply_to_id: Option<Uuid>,
-    content: &'a str,
-    viewer_ids: &'a [Uuid],
-    message: &'a MessageResponse,
+    content: String,
+    viewer_ids: Vec<Uuid>,
+    message: MessageResponse,
 }
 
 async fn dispatch_message_notifications(
     state: &AppState,
-    ctx: MessageNotificationContext<'_>,
+    ctx: MessageNotificationContext,
 ) -> AppResult<()> {
     sqlx::query(
         r#"
@@ -193,7 +193,7 @@ async fn dispatch_message_notifications(
     seen.insert(ctx.sender_id);
     let mut recipients: Vec<(Uuid, &'static str)> = Vec::new();
 
-    let mentioned_usernames = extract_mentioned_usernames(ctx.content);
+    let mentioned_usernames = extract_mentioned_usernames(&ctx.content);
     if !mentioned_usernames.is_empty() {
         let mentioned_ids = sqlx::query_scalar::<_, Uuid>(
             r#"
@@ -234,14 +234,14 @@ async fn dispatch_message_notifications(
         }
     }
 
-    if contains_everyone_mention(ctx.content) {
-        for &viewer_id in ctx.viewer_ids {
+    if contains_everyone_mention(&ctx.content) {
+        for &viewer_id in &ctx.viewer_ids {
             if seen.insert(viewer_id) {
                 recipients.push((viewer_id, "everyone"));
             }
         }
-    } else if contains_here_mention(ctx.content) {
-        for &viewer_id in ctx.viewer_ids {
+    } else if contains_here_mention(&ctx.content) {
+        for &viewer_id in &ctx.viewer_ids {
             if state.ws_hub.is_user_online(viewer_id) && seen.insert(viewer_id) {
                 recipients.push((viewer_id, "everyone"));
             }
@@ -258,7 +258,7 @@ async fn dispatch_message_notifications(
         .await?
         .unwrap_or_default();
 
-    let content_preview = build_content_preview(ctx.content, 140);
+    let content_preview = build_content_preview(&ctx.content, 140);
     let recipient_ids: Vec<Uuid> = recipients.iter().map(|(uid, _)| *uid).collect();
     let recipient_kinds: Vec<String> = recipients.iter().map(|(_, k)| (*k).to_string()).collect();
 
@@ -295,7 +295,7 @@ async fn dispatch_message_notifications(
                 server_id: ctx.server_id,
                 server_name: server_name.clone(),
                 channel_id: ctx.channel_id,
-                channel_name: ctx.channel_name.to_string(),
+                channel_name: ctx.channel_name.clone(),
                 message_id: ctx.message.id,
                 kind: row.kind,
                 content_preview: content_preview.clone(),
@@ -576,7 +576,7 @@ async fn handle_client_event(
                 ));
             }
 
-            if content.len() > 4000 {
+            if content.chars().count() > 4000 {
                 return Err(AppError::BadRequest(
                     "Nội dung tin nhắn tối đa 4000 ký tự.".to_string(),
                 ));
@@ -735,23 +735,22 @@ async fn handle_client_event(
                 },
             );
 
-            if let Err(err) = dispatch_message_notifications(
-                state,
-                MessageNotificationContext {
-                    server_id: channel.server_id,
-                    channel_id: channel.id,
-                    channel_name: &channel.name,
-                    sender_id: user_id,
-                    reply_to_id,
-                    content: &content,
-                    viewer_ids: &member_ids,
-                    message: &message,
-                },
-            )
-            .await
-            {
-                tracing::error!(error = ?err, "Không thể tạo thông báo tin nhắn mới");
-            }
+            let notif_state = state.clone();
+            let notif_ctx = MessageNotificationContext {
+                server_id: channel.server_id,
+                channel_id: channel.id,
+                channel_name: channel.name.clone(),
+                sender_id: user_id,
+                reply_to_id,
+                content,
+                viewer_ids: member_ids,
+                message,
+            };
+            tokio::spawn(async move {
+                if let Err(err) = dispatch_message_notifications(&notif_state, notif_ctx).await {
+                    tracing::error!(error = ?err, "Không thể tạo thông báo tin nhắn mới");
+                }
+            });
         }
         ClientWsEvent::EditMessage {
             message_id,
@@ -759,7 +758,7 @@ async fn handle_client_event(
             client_temp_id: _,
         } => {
             let content = content.trim().to_string();
-            if content.is_empty() || content.len() > 4000 {
+            if content.is_empty() || content.chars().count() > 4000 {
                 return Err(AppError::BadRequest(
                     "Nội dung tin nhắn phải từ 1 đến 4000 ký tự.".to_string(),
                 ));
@@ -903,7 +902,7 @@ async fn handle_client_event(
             client_temp_id: _,
         } => {
             let emoji = emoji.trim().to_string();
-            if emoji.is_empty() || emoji.len() > 128 {
+            if emoji.is_empty() || emoji.chars().count() > 128 {
                 return Err(AppError::BadRequest(
                     "Emoji không hợp lệ.".to_string(),
                 ));
@@ -1108,7 +1107,7 @@ async fn handle_client_event(
         ClientWsEvent::VoiceStateChange { muted, deafened } => {
             let channel_id_opt = state
                 .ws_hub
-                .update_voice_flags(user_id, muted, deafened)
+                .get_user_voice_state(user_id)
                 .map(|s| s.channel_id);
             if let Some(channel_id) = channel_id_opt {
                 if let Ok((_channel, ctx, ch_perms)) =

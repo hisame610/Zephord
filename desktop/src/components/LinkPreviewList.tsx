@@ -19,10 +19,39 @@ interface LinkPreviewListProps {
 
 const URL_REGEX = /https?:\/\/[^\s<>"'`]+/gi;
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif)(?:[?#].*)?$/i;
+const MAX_LINK_PREVIEW_CACHE_SIZE = 200;
 
-// Cache theo phiên ở phía client: mỗi URL chỉ gọi tối đa 1 lần
+// Cache theo phiên ở phía client (giới hạn FIFO tối đa 200 phần tử)
 const linkPreviewCache = new Map<string, LinkPreviewData | null>();
 const inflightRequests = new Map<string, Promise<LinkPreviewData | null>>();
+
+function setLinkPreviewCache(
+  url: string,
+  value: LinkPreviewData | null,
+): void {
+  if (linkPreviewCache.has(url)) {
+    linkPreviewCache.delete(url);
+  } else if (linkPreviewCache.size >= MAX_LINK_PREVIEW_CACHE_SIZE) {
+    const oldestKey = linkPreviewCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      linkPreviewCache.delete(oldestKey);
+    }
+  }
+  linkPreviewCache.set(url, value);
+}
+
+export function clearLinkPreviewCache(): void {
+  linkPreviewCache.clear();
+  inflightRequests.clear();
+}
+
+if (typeof window !== "undefined") {
+  window.removeEventListener(
+    "zephord:gaming-flush-cache",
+    clearLinkPreviewCache,
+  );
+  window.addEventListener("zephord:gaming-flush-cache", clearLinkPreviewCache);
+}
 
 function cleanExtractedUrl(raw: string): string {
   let cleaned = raw.trim();
@@ -131,7 +160,7 @@ async function fetchLinkPreview(
         { headers },
       );
       if (!res.ok) {
-        linkPreviewCache.set(url, null);
+        setLinkPreviewCache(url, null);
         return null;
       }
       const data = (await res.json()) as LinkPreviewData;
@@ -139,10 +168,10 @@ async function fetchLinkPreview(
         data && (data.title || data.description || data.image || data.site_name),
       );
       const normalized = hasUsefulMeta ? data : null;
-      linkPreviewCache.set(url, normalized);
+      setLinkPreviewCache(url, normalized);
       return normalized;
     } catch {
-      linkPreviewCache.set(url, null);
+      setLinkPreviewCache(url, null);
       return null;
     } finally {
       inflightRequests.delete(url);

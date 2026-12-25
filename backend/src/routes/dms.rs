@@ -268,6 +268,29 @@ fn compute_dm_call_outcome(
     }
 }
 
+fn validate_dm_call_accept_actor(call: &ActiveDmCall, actor_id: Uuid) -> AppResult<()> {
+    if call.callee_id != actor_id && call.caller_id != actor_id {
+        return Err(AppError::Forbidden(
+            "Bạn không tham gia cuộc gọi này.".to_string(),
+        ));
+    }
+    if call.status == "ringing" && call.callee_id != actor_id {
+        return Err(AppError::Forbidden(
+            "Chỉ người nhận cuộc gọi mới có thể chấp nhận cuộc gọi đang đổ chuông.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_dm_call_decline_actor(call: &ActiveDmCall, actor_id: Uuid) -> AppResult<()> {
+    if call.status == "ringing" && call.callee_id != actor_id {
+        return Err(AppError::Forbidden(
+            "Chỉ người nhận cuộc gọi mới có thể từ chối cuộc gọi đang đổ chuông.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn clone_dm_message_for_viewer(msg: &DmMessageResponse, viewer_id: Uuid) -> DmMessageResponse {
     let mut copy = msg.clone();
     for reaction in &mut copy.reactions {
@@ -778,22 +801,27 @@ pub async fn get_or_create_dm_channel(
         ));
     }
 
-    let peer_user = sqlx::query_as::<_, User>(
-        r#"
-        SELECT id, username, email, password_hash, display_name, avatar_url,
-            banner_url, banner_color, bio, pronouns, status, custom_status_text,
-            custom_status_emoji, custom_status_expires_at, profile_accent_color,
-            created_at, updated_at
-        FROM users
-        WHERE id = $1
-        "#,
-    )
-    .bind(target_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Không tìm thấy người dùng này.".to_string()))?;
-
-    ensure_dm_not_blocked(&state.pool, me, target_id).await?;
+    let (peer_user_opt, _) = tokio::try_join!(
+        async {
+            sqlx::query_as::<_, User>(
+                r#"
+                SELECT id, username, email, password_hash, display_name, avatar_url,
+                    banner_url, banner_color, bio, pronouns, status, custom_status_text,
+                    custom_status_emoji, custom_status_expires_at, profile_accent_color,
+                    created_at, updated_at
+                FROM users
+                WHERE id = $1
+                "#,
+            )
+            .bind(target_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(AppError::from)
+        },
+        ensure_dm_not_blocked(&state.pool, me, target_id),
+    )?;
+    let peer_user =
+        peer_user_opt.ok_or_else(|| AppError::NotFound("Không tìm thấy người dùng này.".to_string()))?;
 
     let (low_id, high_id) = ordered_pair(me, target_id);
 
@@ -811,74 +839,85 @@ pub async fn get_or_create_dm_channel(
     .fetch_one(&state.pool)
     .await?;
 
-    let last_message_preview = sqlx::query_scalar::<_, Option<String>>(
-        r#"
-        SELECT
-            CASE
-                WHEN message_type = 'call' THEN
-                    CASE call_metadata->>'status'
-                        WHEN 'missed' THEN 'Cuộc gọi nhỡ'
-                        WHEN 'declined' THEN 'Cuộc gọi bị từ chối'
-                        ELSE 'Cuộc gọi thoại'
+    let (last_message_preview, unread_count, peer_unread_count, me_user) = tokio::try_join!(
+        async {
+            sqlx::query_scalar::<_, Option<String>>(
+                r#"
+                SELECT
+                    CASE
+                        WHEN message_type = 'call' THEN
+                            CASE call_metadata->>'status'
+                                WHEN 'missed' THEN 'Cuộc gọi nhỡ'
+                                WHEN 'declined' THEN 'Cuộc gọi bị từ chối'
+                                ELSE 'Cuộc gọi thoại'
+                            END
+                        WHEN NULLIF(TRIM(content), '') IS NOT NULL THEN LEFT(TRIM(content), 120)
+                        WHEN attachment_name IS NOT NULL THEN '[Tệp] ' || attachment_name
+                        ELSE '[Tệp đính kèm]'
                     END
-                WHEN NULLIF(TRIM(content), '') IS NOT NULL THEN LEFT(TRIM(content), 120)
-                WHEN attachment_name IS NOT NULL THEN '[Tệp] ' || attachment_name
-                ELSE '[Tệp đính kèm]'
-            END
-        FROM dm_messages
-        WHERE dm_channel_id = $1
-        ORDER BY created_at DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(channel.id)
-    .fetch_optional(&state.pool)
-    .await?
-    .flatten();
-
-    let unread_count = sqlx::query_scalar::<_, i64>(
-        r#"
-        SELECT COUNT(*)::bigint
-        FROM dm_messages m
-        LEFT JOIN dm_read_states rs ON rs.dm_channel_id = m.dm_channel_id AND rs.user_id = $2
-        WHERE m.dm_channel_id = $1
-          AND m.sender_id <> $2
-          AND m.created_at > COALESCE(rs.last_read_at, TO_TIMESTAMP(0))
-        "#,
-    )
-    .bind(channel.id)
-    .bind(me)
-    .fetch_one(&state.pool)
-    .await?;
-
-    let peer_unread_count = sqlx::query_scalar::<_, i64>(
-        r#"
-        SELECT COUNT(*)::bigint
-        FROM dm_messages m
-        LEFT JOIN dm_read_states rs ON rs.dm_channel_id = m.dm_channel_id AND rs.user_id = $2
-        WHERE m.dm_channel_id = $1
-          AND m.sender_id <> $2
-          AND m.created_at > COALESCE(rs.last_read_at, TO_TIMESTAMP(0))
-        "#,
-    )
-    .bind(channel.id)
-    .bind(target_id)
-    .fetch_one(&state.pool)
-    .await?;
-
-    let me_user = sqlx::query_as::<_, User>(
-        r#"
-        SELECT id, username, email, password_hash, display_name, avatar_url,
-            banner_url, banner_color, bio, pronouns, status, custom_status_text,
-            custom_status_emoji, custom_status_expires_at, profile_accent_color,
-            created_at, updated_at
-        FROM users
-        WHERE id = $1
-        "#,
-    )
-    .bind(me)
-    .fetch_optional(&state.pool)
-    .await?;
+                FROM dm_messages
+                WHERE dm_channel_id = $1
+                ORDER BY created_at DESC
+                LIMIT 1
+                "#,
+            )
+            .bind(channel.id)
+            .fetch_optional(&state.pool)
+            .await
+            .map(|opt| opt.flatten())
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_scalar::<_, i64>(
+                r#"
+                SELECT COUNT(*)::bigint
+                FROM dm_messages m
+                LEFT JOIN dm_read_states rs ON rs.dm_channel_id = m.dm_channel_id AND rs.user_id = $2
+                WHERE m.dm_channel_id = $1
+                  AND m.sender_id <> $2
+                  AND m.created_at > COALESCE(rs.last_read_at, TO_TIMESTAMP(0))
+                "#,
+            )
+            .bind(channel.id)
+            .bind(me)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_scalar::<_, i64>(
+                r#"
+                SELECT COUNT(*)::bigint
+                FROM dm_messages m
+                LEFT JOIN dm_read_states rs ON rs.dm_channel_id = m.dm_channel_id AND rs.user_id = $2
+                WHERE m.dm_channel_id = $1
+                  AND m.sender_id <> $2
+                  AND m.created_at > COALESCE(rs.last_read_at, TO_TIMESTAMP(0))
+                "#,
+            )
+            .bind(channel.id)
+            .bind(target_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, User>(
+                r#"
+                SELECT id, username, email, password_hash, display_name, avatar_url,
+                    banner_url, banner_color, bio, pronouns, status, custom_status_text,
+                    custom_status_emoji, custom_status_expires_at, profile_accent_color,
+                    created_at, updated_at
+                FROM users
+                WHERE id = $1
+                "#,
+            )
+            .bind(me)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(AppError::from)
+        },
+    )?;
 
     let active_call = state
         .active_dm_calls
@@ -1410,7 +1449,7 @@ pub async fn send_dm_message(
     tx.commit().await?;
 
     let msg_for_sender = fetch_single_dm_message(&state.pool, inserted_id, Some(me)).await?;
-    let msg_for_peer = fetch_single_dm_message(&state.pool, inserted_id, Some(peer_id)).await?;
+    let msg_for_peer = clone_dm_message_for_viewer(&msg_for_sender, peer_id);
 
     state.ws_hub.send_to_user(
         me,
@@ -1475,7 +1514,7 @@ pub async fn edit_dm_message(
         .await?;
 
     let msg_for_sender = fetch_single_dm_message(&state.pool, message_id, Some(me)).await?;
-    let msg_for_peer = fetch_single_dm_message(&state.pool, message_id, Some(peer_id)).await?;
+    let msg_for_peer = clone_dm_message_for_viewer(&msg_for_sender, peer_id);
 
     state.ws_hub.send_to_user(
         me,
@@ -1736,9 +1775,20 @@ pub async fn start_dm_call(
         accepted_at: None,
     };
 
-    state
-        .active_dm_calls
-        .insert(dm_channel_id, new_call.clone());
+    match state.active_dm_calls.entry(dm_channel_id) {
+        dashmap::mapref::entry::Entry::Occupied(mut occupied) => {
+            let existing = occupied.get();
+            if existing.status == "ringing" || existing.status == "active" {
+                return Err(AppError::Conflict(
+                    "Cuộc gọi trong cuộc trò chuyện này đang diễn ra.".to_string(),
+                ));
+            }
+            occupied.insert(new_call.clone());
+        }
+        dashmap::mapref::entry::Entry::Vacant(vacant) => {
+            vacant.insert(new_call.clone());
+        }
+    }
 
     let caller_profile = to_public_profile(&state.ws_hub, caller);
     state.ws_hub.send_to_user(
@@ -1799,11 +1849,7 @@ pub async fn accept_dm_call(
                 AppError::NotFound("Cuộc gọi đã kết thúc hoặc không còn tồn tại.".to_string())
             })?;
 
-        if entry.callee_id != me && entry.caller_id != me {
-            return Err(AppError::Forbidden(
-                "Bạn không tham gia cuộc gọi này.".to_string(),
-            ));
-        }
+        validate_dm_call_accept_actor(entry.value(), me)?;
 
         if entry.status != "active" {
             entry.status = "active".to_string();
@@ -1835,9 +1881,13 @@ pub async fn decline_dm_call(
     let (_channel, peer_id) =
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
 
+    if let Some(existing) = state.active_dm_calls.get(&dm_channel_id) {
+        validate_dm_call_decline_actor(existing.value(), me)?;
+    }
+
     if let Some((_, call)) = state
         .active_dm_calls
-        .remove_if(&dm_channel_id, |_, c| c.status == "ringing")
+        .remove_if(&dm_channel_id, |_, c| c.status == "ringing" && c.callee_id == me)
     {
         let event = ServerWsEvent::DmCallDeclined {
             dm_channel_id,
@@ -1867,10 +1917,10 @@ pub async fn end_dm_call(
     let (_channel, peer_id) =
         load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
 
-    if let Some((_, call)) = state
-        .active_dm_calls
-        .remove_if(&dm_channel_id, |_, c| c.status == "ringing")
-    {
+    if let Some((_, call)) = state.active_dm_calls.remove_if(&dm_channel_id, |_, c| {
+        (c.status == "ringing" || c.status == "active")
+            && (c.caller_id == me || c.callee_id == me)
+    }) {
         let event = ServerWsEvent::DmCallEnded {
             dm_channel_id,
             call_id: call.call_id,
@@ -2307,5 +2357,44 @@ mod tests {
         assert_eq!(json["is_pinned"], true);
         assert_eq!(json["message"]["message_type"], "default");
         assert!(json["message"]["call_metadata"].is_null());
+    }
+
+    #[test]
+    fn dm_call_actor_authorization_blocks_caller_accept_and_decline_while_ringing() {
+        let caller_id = Uuid::new_v4();
+        let callee_id = Uuid::new_v4();
+        let outsider_id = Uuid::new_v4();
+        let call = ActiveDmCall {
+            call_id: Uuid::new_v4(),
+            dm_channel_id: Uuid::new_v4(),
+            caller_id,
+            callee_id,
+            status: "ringing".to_string(),
+            started_at: Utc::now(),
+            accepted_at: None,
+        };
+
+        assert!(matches!(
+            validate_dm_call_accept_actor(&call, caller_id),
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            validate_dm_call_accept_actor(&call, outsider_id),
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(validate_dm_call_accept_actor(&call, callee_id).is_ok());
+
+        assert!(matches!(
+            validate_dm_call_decline_actor(&call, caller_id),
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(validate_dm_call_decline_actor(&call, callee_id).is_ok());
+
+        let active_call = ActiveDmCall {
+            status: "active".to_string(),
+            accepted_at: Some(Utc::now()),
+            ..call
+        };
+        assert!(validate_dm_call_accept_actor(&active_call, caller_id).is_ok());
     }
 }

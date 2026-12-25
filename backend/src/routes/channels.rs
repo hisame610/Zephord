@@ -726,9 +726,7 @@ pub async fn delete_channel(
     }
 
     let viewer_ids_before_delete =
-        get_channel_viewer_ids(&state.pool, existing.server_id, channel_id)
-            .await
-            .unwrap_or_default();
+        get_channel_viewer_ids(&state.pool, existing.server_id, channel_id).await?;
 
     let mut tx = state.pool.begin().await?;
     let deleted = sqlx::query("DELETE FROM channels WHERE id = $1")
@@ -759,15 +757,15 @@ pub async fn delete_channel(
         }
     }
 
-    spawn_server_broadcast(
-        state.pool.clone(),
-        state.ws_hub.clone(),
-        existing.server_id,
-        ServerWsEvent::ChannelDeleted {
-            server_id: existing.server_id,
-            channel_id,
-        },
-    );
+    if !viewer_ids_before_delete.is_empty() {
+        state.ws_hub.broadcast_to_users(
+            &viewer_ids_before_delete,
+            &ServerWsEvent::ChannelDeleted {
+                server_id: existing.server_id,
+                channel_id,
+            },
+        );
+    }
 
     crate::routes::audit_logs::record_audit_log(
         &state.pool,

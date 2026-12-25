@@ -190,7 +190,7 @@ mod win_impl {
     use windows_capture::{
         capture::{Context, GraphicsCaptureApiHandler},
         frame::Frame,
-        graphics_capture_api::InternalCaptureControl,
+        graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl},
         monitor::Monitor,
         settings::{
             ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
@@ -1065,6 +1065,15 @@ mod win_impl {
             stop_ctx: stop_ctx.clone(),
         };
 
+        let min_update_interval =
+            if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
+                MinimumUpdateIntervalSettings::Custom(Duration::from_micros(
+                    1_000_000 / target_fps as u64,
+                ))
+            } else {
+                MinimumUpdateIntervalSettings::Default
+            };
+
         // Start windows-capture IMMEDIATELY in parallel with LiveKit connection so Frame #1 is
         // captured and cached before publish_track completes.
         let capture_control = match target_source {
@@ -1074,7 +1083,7 @@ mod win_impl {
                     CursorCaptureSettings::WithCursor,
                     DrawBorderSettings::WithoutBorder,
                     SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Default,
+                    min_update_interval,
                     DirtyRegionSettings::Default,
                     ColorFormat::Bgra8,
                     flags,
@@ -1086,7 +1095,7 @@ mod win_impl {
                     CursorCaptureSettings::WithCursor,
                     DrawBorderSettings::WithoutBorder,
                     SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Default,
+                    min_update_interval,
                     DirtyRegionSettings::Default,
                     ColorFormat::Bgra8,
                     flags,
@@ -1322,6 +1331,7 @@ mod win_impl {
             let audio_room = room.clone();
             let audio_stop = stop_flag.clone();
             let audio_slot = audio_handle_slot.clone();
+            let audio_app = app.clone();
             let source_kind = config.source_kind.clone();
             let source_pid = config.source_pid;
             Some(tauri::async_runtime::spawn(async move {
@@ -1350,6 +1360,14 @@ mod win_impl {
                         eprintln!(
                             "[Zephord NativeAudio] Bỏ qua âm thanh stream (video vẫn tiếp tục): {err}"
                         );
+                        if !audio_stop.load(Ordering::Relaxed)
+                            && ACTIVE_SESSION_ID.load(Ordering::SeqCst) == session_id
+                        {
+                            let _ = audio_app.emit(
+                                "native-screen-audio-warning",
+                                "Không thể thu âm thanh hệ thống cho luồng phát (hình ảnh vẫn tiếp tục chia sẻ).",
+                            );
+                        }
                     }
                 }
             }))

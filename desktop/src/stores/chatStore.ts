@@ -504,6 +504,55 @@ function enforceChannelCacheLru(
   };
 }
 
+function insertMessageRestored(
+  list: Message[],
+  msg: Message,
+  fallbackIndex: number,
+): Message[] {
+  if (list.some((m) => m.id === msg.id)) return list;
+  const targetMs = Date.parse(msg.created_at);
+  if (!Number.isNaN(targetMs)) {
+    const nextIdx = list.findIndex((m) => {
+      const ms = Date.parse(m.created_at);
+      return !Number.isNaN(ms) && ms > targetMs;
+    });
+    if (nextIdx >= 0) {
+      return [...list.slice(0, nextIdx), msg, ...list.slice(nextIdx)];
+    }
+    if (list.length > 0) {
+      const lastMs = Date.parse(list[list.length - 1].created_at);
+      if (!Number.isNaN(lastMs) && lastMs <= targetMs) {
+        return [...list, msg];
+      }
+    }
+  }
+  const clamped = Math.max(0, Math.min(fallbackIndex, list.length));
+  return [...list.slice(0, clamped), msg, ...list.slice(clamped)];
+}
+
+function takeFailedPresentOptimisticForChannel(
+  channelId: string,
+  fallbackError: string,
+): Message[] {
+  const restored: Message[] = [];
+  for (const [tempKey, entry] of pendingPresentOptimistic.entries()) {
+    if (entry.channelId !== channelId) continue;
+    pendingPresentOptimistic.delete(tempKey);
+    clearPendingMessageTimer(tempKey);
+    restored.push(
+      entry.msg.optimistic || entry.msg.sendFailed
+        ? {
+            ...entry.msg,
+            optimistic: false,
+            sendFailed: true,
+            sendError: entry.msg.sendError ?? fallbackError,
+          }
+        : entry.msg,
+    );
+  }
+  return restored;
+}
+
 function patchMessagesInChannels(
   byChannel: Record<string, Message[]>,
   targetChannelIds: Set<string> | null,
@@ -1814,7 +1863,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   jumpToPresent: async (channelId, tokenOverride) => {
     const token = resolveChatToken(tokenOverride, get().currentToken);
-    if (!token) return;
+    if (!token) {
+      const failedPending = takeFailedPresentOptimisticForChannel(
+        channelId,
+        "Phiên đăng nhập không khả dụng. Vui lòng thử lại.",
+      );
+      if (failedPending.length > 0) {
+        set((state) => {
+          const current = state.messagesByChannel[channelId] ?? [];
+          const existingIds = new Set(
+            current.map((m) => m.tempId ?? m.id),
+          );
+          const additions = failedPending.filter(
+            (m) => !existingIds.has(m.tempId ?? m.id) && !existingIds.has(m.id),
+          );
+          return {
+            wsError: "Không thể gửi tin nhắn lúc này. Vui lòng thử lại.",
+            ...(additions.length > 0
+              ? {
+                  messagesByChannel: {
+                    ...state.messagesByChannel,
+                    [channelId]: [...current, ...additions],
+                  },
+                }
+              : {}),
+          };
+        });
+      }
+      return;
+    }
 
     const reqSeq = ++channelJumpReqSeq;
     const chSeq = bumpChannelHistorySeq(channelId);
@@ -1916,17 +1993,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ) {
         return;
       }
-      for (const [tempKey, entry] of pendingPresentOptimistic.entries()) {
-        if (entry.channelId === channelId) {
-          pendingPresentOptimistic.delete(tempKey);
-          clearPendingMessageTimer(tempKey);
+      const errMsg = formatVietnameseError(
+        err,
+        "Không thể tải tin nhắn mới nhất.",
+      );
+      const restoredPending = takeFailedPresentOptimisticForChannel(
+        channelId,
+        errMsg,
+      );
+      set((state) => {
+        if (restoredPending.length === 0) {
+          return { wsError: errMsg };
         }
-      }
-      set({
-        wsError: formatVietnameseError(
-          err,
-          "Không thể tải tin nhắn mới nhất.",
-        ),
+        const current = state.messagesByChannel[channelId] ?? [];
+        const existingIds = new Set(current.map((m) => m.tempId ?? m.id));
+        const additions = restoredPending.filter(
+          (m) => !existingIds.has(m.tempId ?? m.id) && !existingIds.has(m.id),
+        );
+        return {
+          wsError: errMsg,
+          ...(additions.length > 0
+            ? {
+                messagesByChannel: {
+                  ...state.messagesByChannel,
+                  [channelId]: [...current, ...additions],
+                },
+              }
+            : {}),
+        };
       });
     } finally {
       if (chSeq === getChannelHistorySeq(channelId)) {
@@ -2709,6 +2803,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
           channelId,
           msg: optimisticMsg,
         });
+        if (!sent) {
+          set({
+            wsError:
+              "Mất kết nối máy chủ. Tin nhắn chưa được gửi — bạn có thể bấm Thử lại.",
+          });
+        }
       } else {
         set((state) => {
           const list = state.messagesByChannel[channelId] ?? [];
@@ -2716,6 +2816,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
             (m) => m.id === tempId || m.tempId === tempId,
           );
           return {
+            ...(!sent
+              ? {
+                  wsError:
+                    "Mất kết nối máy chủ. Tin nhắn chưa được gửi — bạn có thể bấm Thử lại.",
+                }
+              : {}),
             messagesByChannel: {
               ...state.messagesByChannel,
               [channelId]: hasExisting
@@ -2727,35 +2833,57 @@ export const useChatStore = create<ChatState>((set, get) => ({
           };
         });
       }
+    } else if (!sent) {
+      set({
+        wsError: "Mất kết nối máy chủ. Không thể gửi tin nhắn.",
+      });
     }
 
     clearPendingMessageTimer(tempId);
     if (sent) {
       const timer = window.setTimeout(() => {
         pendingMessageTimers.delete(tempId);
+        const pendingDetached = pendingPresentOptimistic.get(tempId);
         pendingPresentOptimistic.delete(tempId);
         set((state) => {
-          const list = state.messagesByChannel[channelId];
-          if (!list) return state;
+          const list = state.messagesByChannel[channelId] ?? [];
           const found = list.some(
             (m) => (m.tempId === tempId || m.id === tempId) && m.optimistic,
           );
-          if (!found) return state;
-          return {
-            messagesByChannel: {
-              ...state.messagesByChannel,
-              [channelId]: list.map((m) =>
-                m.tempId === tempId || m.id === tempId
-                  ? {
-                      ...m,
-                      optimistic: false,
-                      sendFailed: true,
-                      sendError: "Hết thời gian phản hồi từ máy chủ.",
-                    }
-                  : m,
-              ),
-            },
-          };
+          if (found) {
+            return {
+              wsError: "Hết thời gian phản hồi từ máy chủ khi gửi tin nhắn.",
+              messagesByChannel: {
+                ...state.messagesByChannel,
+                [channelId]: list.map((m) =>
+                  m.tempId === tempId || m.id === tempId
+                    ? {
+                        ...m,
+                        optimistic: false,
+                        sendFailed: true,
+                        sendError: "Hết thời gian phản hồi từ máy chủ.",
+                      }
+                    : m,
+                ),
+              },
+            };
+          }
+          if (pendingDetached && pendingDetached.msg.optimistic) {
+            const failedDetached: Message = {
+              ...pendingDetached.msg,
+              optimistic: false,
+              sendFailed: true,
+              sendError: "Hết thời gian phản hồi từ máy chủ.",
+            };
+            return {
+              wsError: "Hết thời gian phản hồi từ máy chủ khi gửi tin nhắn.",
+              messagesByChannel: {
+                ...state.messagesByChannel,
+                [channelId]: [...list, failedDetached],
+              },
+            };
+          }
+          return state;
         });
       }, 12_000);
       pendingMessageTimers.set(tempId, timer);
@@ -2800,8 +2928,32 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   editMessage: (messageId, content) => {
     const opId = `op-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const prevMessagesByChannel = get().messagesByChannel;
-    const prevPinsByChannel = get().pinsByChannel;
+    const originalByChannel = new Map<
+      string,
+      { content: string; edited_at: string | null }
+    >();
+    for (const [cid, list] of Object.entries(get().messagesByChannel)) {
+      const found = list.find((m) => m.id === messageId);
+      if (found) {
+        originalByChannel.set(cid, {
+          content: found.content,
+          edited_at: found.edited_at,
+        });
+      }
+    }
+    const originalPinByChannel = new Map<
+      string,
+      { content: string; edited_at: string | null }
+    >();
+    for (const [cid, list] of Object.entries(get().pinsByChannel)) {
+      const found = list.find((m) => m.id === messageId);
+      if (found) {
+        originalPinByChannel.set(cid, {
+          content: found.content,
+          edited_at: found.edited_at,
+        });
+      }
+    }
     const editedAt = new Date().toISOString();
 
     const patchEdit = (m: Message): Message | null =>
@@ -2832,9 +2984,54 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
 
     const rollback = () => {
-      set({
-        messagesByChannel: prevMessagesByChannel,
-        pinsByChannel: prevPinsByChannel,
+      set((state) => {
+        let msgsChanged = false;
+        const nextMsgs = { ...state.messagesByChannel };
+        for (const [cid, orig] of originalByChannel.entries()) {
+          const currentList = nextMsgs[cid];
+          if (!currentList) continue;
+          let channelChanged = false;
+          const patched = currentList.map((m) => {
+            if (m.id !== messageId) return m;
+            channelChanged = true;
+            return {
+              ...m,
+              content: orig.content,
+              edited_at: orig.edited_at,
+            };
+          });
+          if (channelChanged) {
+            nextMsgs[cid] = patched;
+            msgsChanged = true;
+          }
+        }
+
+        let pinsChanged = false;
+        const nextPins = { ...state.pinsByChannel };
+        for (const [cid, orig] of originalPinByChannel.entries()) {
+          const currentPins = nextPins[cid];
+          if (!currentPins) continue;
+          let channelChanged = false;
+          const patched = currentPins.map((m) => {
+            if (m.id !== messageId) return m;
+            channelChanged = true;
+            return {
+              ...m,
+              content: orig.content,
+              edited_at: orig.edited_at,
+            };
+          });
+          if (channelChanged) {
+            nextPins[cid] = patched;
+            pinsChanged = true;
+          }
+        }
+
+        if (!msgsChanged && !pinsChanged) return state;
+        return {
+          ...(msgsChanged ? { messagesByChannel: nextMsgs } : {}),
+          ...(pinsChanged ? { pinsByChannel: nextPins } : {}),
+        };
       });
     };
 
@@ -2857,13 +3054,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   deleteMessage: (messageId) => {
     const opId = `op-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const prevMessagesByChannel = get().messagesByChannel;
-    const prevPinsByChannel = get().pinsByChannel;
+    const removedMsgByChannel = new Map<
+      string,
+      { msg: Message; index: number }
+    >();
+    for (const [cid, list] of Object.entries(get().messagesByChannel)) {
+      const index = list.findIndex((m) => m.id === messageId);
+      if (index >= 0) {
+        removedMsgByChannel.set(cid, { msg: list[index], index });
+      }
+    }
+    const removedPinByChannel = new Map<
+      string,
+      { msg: Message; index: number }
+    >();
+    for (const [cid, list] of Object.entries(get().pinsByChannel)) {
+      const index = list.findIndex((m) => m.id === messageId);
+      if (index >= 0) {
+        removedPinByChannel.set(cid, { msg: list[index], index });
+      }
+    }
 
     set((state) => {
       const nextMsgs: Record<string, Message[]> = {};
       let msgsChanged = false;
       for (const [cid, list] of Object.entries(state.messagesByChannel)) {
+        if (!removedMsgByChannel.has(cid)) {
+          nextMsgs[cid] = list;
+          continue;
+        }
         const filtered = list.filter((m) => m.id !== messageId);
         nextMsgs[cid] = filtered;
         if (filtered.length !== list.length) msgsChanged = true;
@@ -2871,6 +3090,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const nextPins: Record<string, Message[]> = {};
       let pinsChanged = false;
       for (const [cid, list] of Object.entries(state.pinsByChannel)) {
+        if (!removedPinByChannel.has(cid)) {
+          nextPins[cid] = list;
+          continue;
+        }
         const filtered = list.filter((m) => m.id !== messageId);
         nextPins[cid] = filtered;
         if (filtered.length !== list.length) pinsChanged = true;
@@ -2888,9 +3111,47 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
 
     const rollback = () => {
-      set({
-        messagesByChannel: prevMessagesByChannel,
-        pinsByChannel: prevPinsByChannel,
+      set((state) => {
+        let msgsChanged = false;
+        const nextMsgs = { ...state.messagesByChannel };
+        for (const [cid, saved] of removedMsgByChannel.entries()) {
+          const currentList = nextMsgs[cid];
+          if (!currentList) continue;
+          const restored = insertMessageRestored(
+            currentList,
+            saved.msg,
+            saved.index,
+          );
+          if (restored !== currentList) {
+            nextMsgs[cid] = restored;
+            msgsChanged = true;
+          }
+        }
+
+        let pinsChanged = false;
+        const nextPins = { ...state.pinsByChannel };
+        for (const [cid, saved] of removedPinByChannel.entries()) {
+          const currentPins = nextPins[cid];
+          if (!currentPins || currentPins.some((m) => m.id === messageId)) {
+            continue;
+          }
+          const clamped = Math.max(
+            0,
+            Math.min(saved.index, currentPins.length),
+          );
+          nextPins[cid] = [
+            ...currentPins.slice(0, clamped),
+            saved.msg,
+            ...currentPins.slice(clamped),
+          ];
+          pinsChanged = true;
+        }
+
+        if (!msgsChanged && !pinsChanged) return state;
+        return {
+          ...(msgsChanged ? { messagesByChannel: nextMsgs } : {}),
+          ...(pinsChanged ? { pinsByChannel: nextPins } : {}),
+        };
       });
     };
 
@@ -3549,7 +3810,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
 
         if (currentUser && event.user_id === currentUser.id && currentToken) {
-          void get().loadServers(currentToken);
+          void get().syncServersAndPermissions(currentToken);
           void get().loadServerRoles(currentToken, event.server_id);
         }
         break;
@@ -4345,6 +4606,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
           }
 
           clearPendingMessageTimer(tempId);
+          const pendingDetached = pendingPresentOptimistic.get(tempId);
+          pendingPresentOptimistic.delete(tempId);
           set((state) => {
             const nextByChannel: Record<string, Message[]> = {};
             let changed = false;
@@ -4367,6 +4630,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
               } else {
                 nextByChannel[cid] = list;
               }
+            }
+            if (!changed && pendingDetached) {
+              const existingList =
+                nextByChannel[pendingDetached.channelId] ??
+                state.messagesByChannel[pendingDetached.channelId] ??
+                [];
+              nextByChannel[pendingDetached.channelId] = [
+                ...existingList,
+                {
+                  ...pendingDetached.msg,
+                  optimistic: false,
+                  sendFailed: true,
+                  sendError: event.message,
+                },
+              ];
+              changed = true;
             }
             return {
               wsError: event.message,

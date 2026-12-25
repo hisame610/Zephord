@@ -16,6 +16,7 @@ export const TAURI_EVENTS = {
   GLOBAL_TOGGLE_DEAFEN: "global-toggle-deafen",
   NATIVE_SCREEN_STOPPED: "native-screen-stopped",
   NATIVE_SCREEN_STATS: "native-screen-stats",
+  NATIVE_SCREEN_AUDIO_WARNING: "native-screen-audio-warning",
   GAMING_MODE_CHANGED: "gaming-mode-changed",
   ZEPHORD_RAM_STATS: "zephord-ram-stats",
 } as const;

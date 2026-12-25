@@ -82,6 +82,12 @@ pub struct ActionMessageResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ChangePasswordResponse {
+    pub message: String,
+    pub token: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct UsernameUpdateResponse {
     pub user: UserResponse,
     pub token: String,
@@ -511,7 +517,7 @@ pub async fn change_password(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Json(payload): Json<ChangePasswordRequest>,
-) -> AppResult<Json<ActionMessageResponse>> {
+) -> AppResult<Json<ChangePasswordResponse>> {
     if payload.current_password.is_empty() {
         return Err(AppError::BadRequest(
             "Vui lòng nhập mật khẩu hiện tại.".to_string(),
@@ -553,8 +559,17 @@ pub async fn change_password(
 
     state.invalidate_user_tokens(auth_user.user_id);
 
-    Ok(Json(ActionMessageResponse {
+    let token = jwt::create_token_with_min_iat(
+        user.id,
+        &user.username,
+        &state.config.jwt_secret,
+        state.config.jwt_expiration_hours,
+        state.min_valid_token_iat(user.id),
+    )?;
+
+    Ok(Json(ChangePasswordResponse {
         message: "Đã đổi mật khẩu thành công.".to_string(),
+        token,
     }))
 }
 

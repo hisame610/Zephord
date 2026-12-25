@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useState } from "react";
 import {
   MessageSquare,
   Monitor,
@@ -26,8 +26,11 @@ import { useDmCallStore } from "../stores/useDmCallStore";
 import { useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { ChannelPermissionOverwrite, Role } from "../types/api";
-import { GoLiveModal } from "./GoLiveModal";
 import { SoundboardPopover } from "./SoundboardPopover";
+
+const GoLiveModal = lazy(() =>
+  import("./GoLiveModal").then((m) => ({ default: m.GoLiveModal })),
+);
 
 const EMPTY_ROLES: Role[] = [];
 const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
@@ -498,10 +501,12 @@ export function UserPanel() {
         )}
 
       {showGoLiveModal && (
-        <GoLiveModal
-          isOpen
-          onClose={() => setShowGoLiveModal(false)}
-        />
+        <Suspense fallback={null}>
+          <GoLiveModal
+            isOpen
+            onClose={() => setShowGoLiveModal(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

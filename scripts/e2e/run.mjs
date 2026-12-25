@@ -8,6 +8,10 @@ import {
   runSuite4DmCallHistory,
   runSuite5QuickStatus,
 } from "./suites/v040.mjs";
+import {
+  runSuite6DmCallActiveLifecycle,
+  runSuite7UploadSecurity,
+} from "./suites/v041.mjs";
 
 async function cleanupResources({ userA, userB, cleanupCtx }) {
   console.log("\n[DỌN DẸP] Đang dọn tài nguyên test trong khối finally...");
@@ -15,9 +19,34 @@ async function cleanupResources({ userA, userB, cleanupCtx }) {
   if (cleanupCtx.hasPendingDmCall && cleanupCtx.dmChannelId && userA?.token) {
     try {
       await userA.api("POST", `/api/v1/dms/${cleanupCtx.dmChannelId}/call/end`);
+      cleanupCtx.hasPendingDmCall = false;
       console.log("  - Đã kết thúc cuộc gọi DM test đang treo.");
     } catch (err) {
       console.warn(`  - Không thể kết thúc cuộc gọi DM treo: ${err?.message}`);
+    }
+
+    try {
+      const recentRes = await userA.api(
+        "GET",
+        `/api/v1/dms/${cleanupCtx.dmChannelId}/messages?limit=5`
+      );
+      if (recentRes.ok && Array.isArray(recentRes.data)) {
+        const minCreatedMs = (cleanupCtx.runStartedAt || 0) - 5000;
+        for (const msg of recentRes.data) {
+          const createdMs = Date.parse(msg?.created_at);
+          if (
+            msg?.id &&
+            msg?.message_type === "call" &&
+            msg?.sender_id === userA.user?.id &&
+            !Number.isNaN(createdMs) &&
+            createdMs >= minCreatedMs
+          ) {
+            cleanupCtx.userADmMessageIds.add(msg.id);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(`  - Không thể quét thẻ cuộc gọi DM mồ côi: ${err?.message}`);
     }
   }
 
@@ -95,6 +124,7 @@ async function main() {
   });
 
   const cleanupCtx = {
+    runStartedAt: Date.now(),
     tempServer: null,
     dmChannelId: null,
     hasPendingDmCall: false,
@@ -164,6 +194,19 @@ async function main() {
       reporter,
       cleanupCtx,
       dmChannelId,
+    });
+
+    await runSuite6DmCallActiveLifecycle({
+      userA,
+      userB,
+      reporter,
+      cleanupCtx,
+      dmChannelId,
+    });
+
+    await runSuite7UploadSecurity({
+      userA,
+      reporter,
     });
 
     // Chạy Suite 5 trước khi finally xóa tempServer để User A & User B chắc chắn có server chung nhận WS user_profile_updated

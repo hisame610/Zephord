@@ -47,9 +47,11 @@ import {
   hideScreenShareBar,
   isTauriRuntime,
   isTauriWindows,
+  listenTauri,
   startNativeScreenShare as invokeStartNativeScreenShare,
   stopNativeScreenShare as invokeStopNativeScreenShare,
   stopProcessLoopbackCapture,
+  TAURI_EVENTS,
 } from "../lib/tauriBridge";
 import { wsClient } from "../lib/ws";
 import type {
@@ -146,6 +148,8 @@ let activeProcessLoopback: ProcessLoopbackAudioSession | null = null;
 let activeProcessLoopbackTrack: MediaStreamTrack | null = null;
 let streamNoticeTimer: number | null = null;
 let streamVisibilityCleanup: (() => void) | null = null;
+let nativeAudioWarningUnlisten: (() => void) | null = null;
+let nativeAudioWarningSeq = 0;
 const pendingScreenGraceTimers = new Map<string, number>();
 const SCREEN_SWITCH_GRACE_MS = 3800;
 
@@ -339,6 +343,14 @@ function clearStreamVisibilityListener(): void {
   if (streamVisibilityCleanup) {
     streamVisibilityCleanup();
     streamVisibilityCleanup = null;
+  }
+}
+
+function cleanupNativeAudioWarningListener(): void {
+  nativeAudioWarningSeq += 1;
+  if (nativeAudioWarningUnlisten) {
+    nativeAudioWarningUnlisten();
+    nativeAudioWarningUnlisten = null;
   }
 }
 
@@ -1285,6 +1297,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     stopHideShareBarLoop();
     clearScreenEndedListener();
     clearStreamVisibilityListener();
+    cleanupNativeAudioWarningListener();
     clearScreenTokenCache();
     clearAllScreenGraceTimers();
     await cleanupProcessLoopbackAudio(activeRoom);
@@ -1679,6 +1692,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       stopHideShareBarLoop();
       clearScreenEndedListener();
       clearStreamVisibilityListener();
+      cleanupNativeAudioWarningListener();
       clearScreenTokenCache();
       clearAllScreenGraceTimers();
       void cleanupProcessLoopbackAudio(null);
@@ -2749,6 +2763,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       try {
         clearScreenEndedListener();
         stopHideShareBarLoop();
+        cleanupNativeAudioWarningListener();
         await cleanupProcessLoopbackAudio(targetRoom);
         if (get().isNativeScreenSharing) {
           set({ isNativeScreenSharing: false, nativeScreenStats: null });
@@ -3062,6 +3077,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       try {
         stopHideShareBarLoop();
         clearScreenEndedListener();
+        cleanupNativeAudioWarningListener();
         await cleanupProcessLoopbackAudio(activeRoom, true);
         if (
           activeRoom &&
@@ -3070,6 +3086,35 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           await activeRoom.localParticipant
             .setScreenShareEnabled(false)
             .catch(() => {});
+        }
+
+        if (isTauriRuntime() && shareAudio) {
+          const listenerSeq = nativeAudioWarningSeq;
+          void listenTauri<string | undefined>(
+            TAURI_EVENTS.NATIVE_SCREEN_AUDIO_WARNING,
+            (warningMsg) => {
+              if (
+                listenerSeq !== nativeAudioWarningSeq ||
+                !get().isNativeScreenSharing
+              ) {
+                return;
+              }
+              const notice =
+                typeof warningMsg === "string" && warningMsg.trim()
+                  ? warningMsg.trim()
+                  : "Không thể thu âm thanh hệ thống cho luồng phát (hình ảnh vẫn tiếp tục chia sẻ).";
+              showTemporaryStreamNotice(notice, 6000);
+            },
+          ).then((unlisten) => {
+            if (
+              listenerSeq !== nativeAudioWarningSeq ||
+              !get().isNativeScreenSharing
+            ) {
+              unlisten();
+            } else {
+              nativeAudioWarningUnlisten = unlisten;
+            }
+          });
         }
 
         let tokenResponse: { token: string; url: string };
@@ -3128,6 +3173,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         });
         syncParticipants();
       } catch (err) {
+        cleanupNativeAudioWarningListener();
         clearScreenTokenCache();
         set({
           isScreenSharing: false,
@@ -3145,6 +3191,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     stopScreenShare: async () => {
       stopHideShareBarLoop();
       clearScreenEndedListener();
+      cleanupNativeAudioWarningListener();
       await cleanupProcessLoopbackAudio(activeRoom);
 
       const wasNative = get().isNativeScreenSharing;
@@ -3172,6 +3219,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     },
 
     handleNativeScreenStopped: (reason) => {
+      cleanupNativeAudioWarningListener();
       const wasActiveNative = get().isNativeScreenSharing;
       if (!wasActiveNative && !get().nativeScreenStats) return;
 

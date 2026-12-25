@@ -181,21 +181,6 @@ impl WsHub {
             .map(|(_, state)| state)
     }
 
-    pub fn update_voice_flags(
-        &self,
-        user_id: Uuid,
-        muted: bool,
-        deafened: bool,
-    ) -> Option<VoiceParticipantState> {
-        if let Some(mut entry) = self.voice_states.get_mut(&user_id) {
-            entry.muted = muted;
-            entry.deafened = deafened;
-            Some(entry.clone())
-        } else {
-            None
-        }
-    }
-
     pub fn update_voice_speaker_flags(
         &self,
         user_id: Uuid,

@@ -24,7 +24,14 @@ function getCallAudioContext(): AudioContext | null {
 
 function shouldMuteCallSounds(isIncoming: boolean): boolean {
   const settings = useSettingsStore.getState();
-  if (!settings.voiceSoundsEnabled) return true;
+  if (
+    !settings.soundEnabled ||
+    !settings.soundVoiceEnabled ||
+    !settings.voiceSoundsEnabled ||
+    settings.soundVolume <= 0
+  ) {
+    return true;
+  }
   if (isIncoming && useAuthStore.getState().user?.status === "dnd") {
     return true;
   }
@@ -39,6 +46,13 @@ function scheduleTone(
   peakGain: number,
   type: OscillatorType = "sine",
 ): void {
+  const rawVolume = useSettingsStore.getState().soundVolume;
+  const volumeScale = Number.isFinite(rawVolume)
+    ? Math.max(0, Math.min(1, rawVolume / 100))
+    : 0.8;
+  const scaledPeakGain = peakGain * volumeScale;
+  if (scaledPeakGain <= 0.0001) return;
+
   const now = ctx.currentTime + startOffsetSec;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -48,7 +62,7 @@ function scheduleTone(
 
   gain.gain.setValueAtTime(0.0001, now);
   gain.gain.exponentialRampToValueAtTime(
-    Math.max(0.001, peakGain),
+    Math.max(0.0002, scaledPeakGain),
     now + Math.min(0.03, durationSec * 0.25),
   );
   gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);

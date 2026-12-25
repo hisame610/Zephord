@@ -241,6 +241,13 @@ function renderActionDescription(log: AuditLogItem) {
         </>
       );
     }
+    case "member.voice_moderation":
+      return (
+        <>
+          đã điều chỉnh trạng thái thoại của{" "}
+          <span className="font-semibold text-white">@{target}</span>
+        </>
+      );
     case "emoji.create":
       return (
         <>
@@ -364,6 +371,29 @@ function buildMetadataDetails(log: AuditLogItem): string[] {
   } else if (log.action_type === "member.timeout") {
     if (typeof m.duration_seconds === "number" && m.duration_seconds > 0) {
       details.push(`Thời lượng: ${formatDurationVietnamese(m.duration_seconds)}`);
+    }
+  } else if (log.action_type === "member.voice_moderation") {
+    if (
+      typeof m.new_server_muted === "boolean" &&
+      (typeof m.old_server_muted !== "boolean" ||
+        m.old_server_muted !== m.new_server_muted)
+    ) {
+      details.push(m.new_server_muted ? "Tắt mic máy chủ" : "Mở mic máy chủ");
+    }
+    if (
+      typeof m.new_server_deafened === "boolean" &&
+      (typeof m.old_server_deafened !== "boolean" ||
+        m.old_server_deafened !== m.new_server_deafened)
+    ) {
+      details.push(
+        m.new_server_deafened ? "Tắt loa máy chủ" : "Mở loa máy chủ",
+      );
+    }
+    if (
+      typeof m.move_to_channel_id === "string" &&
+      m.move_to_channel_id.trim()
+    ) {
+      details.push("Chuyển phòng thoại");
     }
   } else if (log.action_type === "emoji.create") {
     if (m.is_animated === true) {

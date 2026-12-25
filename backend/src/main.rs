@@ -23,10 +23,19 @@ use crate::{config::Config, state::AppState, ws::hub::WsHub};
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
 
+    let is_prod = std::env::var("RENDER").is_ok()
+        || std::env::var("APP_ENV")
+            .map(|v| v.eq_ignore_ascii_case("production"))
+            .unwrap_or(false);
+    let default_log = if is_prod {
+        "backend=info,warn"
+    } else {
+        "backend=debug,info"
+    };
+
     tracing_subscriber::registry()
         .with(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("backend=debug,info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_log)),
         )
         .with(tracing_subscriber::fmt::layer())
         .init();
@@ -70,6 +79,7 @@ async fn main() -> anyhow::Result<()> {
         login_attempts: Arc::new(DashMap::new()),
         ip_rate_limits: Arc::new(DashMap::new()),
         link_preview_rate_limits: Arc::new(DashMap::new()),
+        upload_rate_limits: Arc::new(DashMap::new()),
         token_invalidated_before: Arc::new(DashMap::new()),
         active_dm_calls: Arc::new(DashMap::new()),
         link_preview_cache: Arc::new(DashMap::new()),

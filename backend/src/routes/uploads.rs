@@ -15,6 +15,7 @@ use crate::{
 };
 
 const MAX_FILE_BYTES: usize = 15 * 1024 * 1024;
+static UPLOAD_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
 
 const BLOCKED_MIMES: &[&str] = &[
     "text/html",
@@ -29,6 +30,7 @@ const BLOCKED_MIMES: &[&str] = &[
 
 const BLOCKED_EXTENSIONS: &[&str] = &[
     "html", "htm", "xhtml", "svg", "svgz", "exe", "dll", "bat", "cmd", "msi", "ps1", "vbs", "scr",
+    "hta", "lnk", "js", "jse", "vbe", "wsf", "wsh", "com", "pif", "reg",
 ];
 
 pub fn detect_image_magic(bytes: &[u8]) -> Option<(&'static str, &'static str, bool)> {
@@ -516,6 +518,16 @@ pub async fn upload_file(
     auth_user: AuthUser,
     mut multipart: Multipart,
 ) -> AppResult<(StatusCode, Json<Attachment>)> {
+    state.check_upload_rate_limit(
+        auth_user.user_id,
+        20,
+        std::time::Duration::from_secs(60),
+    )?;
+    let _permit = UPLOAD_SEMAPHORE
+        .acquire()
+        .await
+        .map_err(|_| AppError::Internal(anyhow!("Upload semaphore closed")))?;
+
     let mut file_data: Option<(String, String, axum::body::Bytes)> = None;
 
     while let Some(field) = multipart
@@ -583,4 +595,32 @@ pub async fn upload_file(
     .await?;
 
     Ok((StatusCode::CREATED, Json(attachment)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_attachment_security_blocks_dangerous_extensions_and_spoofed_html() {
+        for ext in ["lnk", "hta", "js", "jse", "vbe", "wsf", "wsh", "com", "pif", "reg"] {
+            let name = format!("payload.{ext}");
+            let res = validate_attachment_security(&name, "application/octet-stream", b"hello");
+            assert!(
+                matches!(res, Err(AppError::BadRequest(_))),
+                "Expected {name} to be blocked"
+            );
+        }
+
+        let html_spoof = validate_attachment_security(
+            "avatar.png",
+            "image/png",
+            b"<html><script>alert(1)</script></html>",
+        );
+        assert!(matches!(html_spoof, Err(AppError::BadRequest(_))));
+
+        let valid_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let ok_res = validate_attachment_security("avatar.png", "image/png", valid_png);
+        assert_eq!(ok_res.ok().as_deref(), Some("image/png"));
+    }
 }

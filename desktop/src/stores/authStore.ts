@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { clearLinkPreviewCache } from "../components/LinkPreviewList";
 import {
   api,
   ApiError,
@@ -24,6 +25,7 @@ import { useSocialStore } from "./useSocialStore";
 import { useVoiceStore } from "./voiceStore";
 
 const TOKEN_STORAGE_KEY = "zephord_jwt";
+let initAuthSeq = 0;
 
 function syncUserScopedStores(userId: string | null): void {
   useSettingsStore.getState().setActiveUser(userId);
@@ -48,6 +50,23 @@ function resetAllSessionStores(): void {
   useSocialStore.getState().reset();
   useDmCallStore.getState().reset();
   useEmojiStore.getState().clear();
+  clearLinkPreviewCache();
+}
+
+const COLD_START_RETRY_DELAYS_MS = [2000, 4000] as const;
+
+function isRetryableAuthInitError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    if (err.status === 401) return false;
+    return err.status >= 500 || err.status === 408 || err.status === 429;
+  }
+  return true;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
 }
 
 interface AuthState {
@@ -102,6 +121,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   error: null,
 
   initAuth: async () => {
+    const seq = ++initAuthSeq;
     const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
     if (!savedToken) {
       syncUserScopedStores(null);
@@ -109,37 +129,78 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return;
     }
 
+    const isStale = () =>
+      seq !== initAuthSeq ||
+      localStorage.getItem(TOKEN_STORAGE_KEY) !== savedToken;
+
     set({ isInitializing: true, error: null });
-    try {
-      const user = await api.me(savedToken);
-      resetUnauthorizedGuard();
-      syncUserScopedStores(user.id);
-      set({ token: savedToken, user, isInitializing: false });
-      useVoiceStore.getState().prewarmLiveKit(user.livekit_url);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        localStorage.removeItem(TOKEN_STORAGE_KEY);
-        resetAllSessionStores();
-        syncUserScopedStores(null);
-        set({
-          token: null,
-          user: null,
-          isInitializing: false,
-          error: SESSION_EXPIRED_MESSAGE,
-        });
-      } else {
-        syncUserScopedStores(null);
-        set({
-          token: null,
-          user: null,
-          isInitializing: false,
-          error: formatVietnameseError(
-            err,
-            "Không thể kết nối tới máy chủ xác thực.",
-          ),
-        });
+    let lastError: unknown = null;
+
+    for (
+      let attempt = 0;
+      attempt <= COLD_START_RETRY_DELAYS_MS.length;
+      attempt += 1
+    ) {
+      if (attempt > 0) {
+        await sleepMs(COLD_START_RETRY_DELAYS_MS[attempt - 1]);
+        if (isStale()) {
+          return;
+        }
+      }
+
+      try {
+        const user = await api.me(savedToken);
+        if (isStale()) {
+          return;
+        }
+        resetUnauthorizedGuard();
+        syncUserScopedStores(user.id);
+        set({ token: savedToken, user, isInitializing: false, error: null });
+        useVoiceStore.getState().prewarmLiveKit(user.livekit_url);
+        return;
+      } catch (err) {
+        if (isStale()) {
+          return;
+        }
+        lastError = err;
+        if (err instanceof ApiError && err.status === 401) {
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+          resetAllSessionStores();
+          syncUserScopedStores(null);
+          set({
+            token: null,
+            user: null,
+            isInitializing: false,
+            error: SESSION_EXPIRED_MESSAGE,
+          });
+          return;
+        }
+
+        if (
+          !isRetryableAuthInitError(err) ||
+          attempt === COLD_START_RETRY_DELAYS_MS.length
+        ) {
+          break;
+        }
       }
     }
+
+    if (isStale()) {
+      return;
+    }
+    syncUserScopedStores(null);
+    const coldStartMessage = isRetryableAuthInitError(lastError)
+      ? "Máy chủ đang khởi động lại hoặc kết nối mạng tạm thời gián đoạn. Phiên đăng nhập của bạn vẫn được giữ — vui lòng đợi ít giây rồi thử kết nối lại."
+      : formatVietnameseError(
+          lastError,
+          "Không thể kết nối tới máy chủ xác thực.",
+        );
+    set({
+      token: savedToken,
+      user: null,
+      isInitializing: false,
+      error: coldStartMessage,
+    });
   },
 
   login: async (identifier, password) => {
@@ -230,6 +291,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   completeAuth: (res) => {
+    initAuthSeq += 1;
     const prevToken = get().token;
     const prevUser = get().user;
     if (
@@ -255,6 +317,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: async (noticeMessage) => {
+    initAuthSeq += 1;
     const prevToken = get().token;
     const dmCall = useDmCallStore.getState();
     const activeDmChannelId = dmCall.dmChannelId;
@@ -447,6 +510,23 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       throw new Error("Chưa đăng nhập");
     }
     const res = await api.changePassword(token, payload);
+    if (res.token) {
+      const currentUser = get().user;
+      resetUnauthorizedGuard();
+      localStorage.setItem(TOKEN_STORAGE_KEY, res.token);
+      set({ token: res.token });
+      useChatStore.getState().setCurrentSession(
+        res.token,
+        currentUser
+          ? {
+              id: currentUser.id,
+              username: currentUser.username,
+              display_name: currentUser.display_name,
+              avatar_url: currentUser.avatar_url,
+            }
+          : useChatStore.getState().currentUser,
+      );
+    }
     return res.message;
   },
 

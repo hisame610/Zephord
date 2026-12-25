@@ -131,6 +131,7 @@ pub struct AppState {
     pub login_attempts: Arc<DashMap<String, LoginAttemptEntry>>,
     pub ip_rate_limits: Arc<DashMap<String, RateLimitEntry>>,
     pub link_preview_rate_limits: Arc<DashMap<Uuid, RateLimitEntry>>,
+    pub upload_rate_limits: Arc<DashMap<Uuid, RateLimitEntry>>,
     pub token_invalidated_before: Arc<DashMap<Uuid, i64>>,
     pub active_dm_calls: Arc<DashMap<Uuid, ActiveDmCall>>,
     pub link_preview_cache: Arc<DashMap<String, CachedLinkPreview>>,
@@ -179,11 +180,17 @@ impl AppState {
 
     pub fn invalidate_user_tokens(&self, user_id: Uuid) {
         let now_ts = Utc::now().timestamp();
-        let threshold = now_ts.saturating_add(1);
         if !self.token_invalidated_before.contains_key(&user_id) {
             self.evict_token_invalidations_if_needed(now_ts);
         }
-        self.token_invalidated_before.insert(user_id, threshold);
+        self.token_invalidated_before
+            .entry(user_id)
+            .and_modify(|prev| {
+                if *prev != i64::MAX {
+                    *prev = now_ts.saturating_add(1).max(prev.saturating_add(1));
+                }
+            })
+            .or_insert_with(|| now_ts.saturating_add(1));
     }
 
     pub fn invalidate_user_tokens_permanently(&self, user_id: Uuid) {
@@ -264,14 +271,15 @@ impl AppState {
         Ok(())
     }
 
-    pub fn check_link_preview_rate_limit(
-        &self,
+    fn check_user_rate_limit(
+        map: &DashMap<Uuid, RateLimitEntry>,
         user_id: Uuid,
         max_requests: u32,
         window: Duration,
+        action_label: &str,
     ) -> AppResult<()> {
         let now = Instant::now();
-        if let Some(mut existing) = self.link_preview_rate_limits.get_mut(&user_id) {
+        if let Some(mut existing) = map.get_mut(&user_id) {
             let elapsed = now.duration_since(existing.window_started_at);
             if elapsed >= window {
                 existing.count = 1;
@@ -281,7 +289,7 @@ impl AppState {
             if existing.count >= max_requests {
                 let remain = window.saturating_sub(elapsed).as_secs().max(1);
                 return Err(AppError::TooManyRequests(format!(
-                    "Bạn yêu cầu xem trước liên kết quá nhanh. Vui lòng thử lại sau {}.",
+                    "Bạn {action_label} quá nhanh. Vui lòng thử lại sau {}.",
                     format_wait_vi(remain)
                 )));
             }
@@ -289,23 +297,21 @@ impl AppState {
             return Ok(());
         }
 
-        if self.link_preview_rate_limits.len() >= MAX_RATE_LIMIT_ENTRIES {
-            self.link_preview_rate_limits
-                .retain(|_, v| now.duration_since(v.window_started_at) < window);
-            while self.link_preview_rate_limits.len() >= MAX_RATE_LIMIT_ENTRIES {
-                let oldest_key = self
-                    .link_preview_rate_limits
+        if map.len() >= MAX_RATE_LIMIT_ENTRIES {
+            map.retain(|_, v| now.duration_since(v.window_started_at) < window);
+            while map.len() >= MAX_RATE_LIMIT_ENTRIES {
+                let oldest_key = map
                     .iter()
                     .min_by_key(|entry| entry.value().window_started_at)
                     .map(|entry| *entry.key());
                 let Some(old_k) = oldest_key else {
                     break;
                 };
-                self.link_preview_rate_limits.remove(&old_k);
+                map.remove(&old_k);
             }
         }
 
-        self.link_preview_rate_limits.insert(
+        map.insert(
             user_id,
             RateLimitEntry {
                 count: 1,
@@ -313,5 +319,117 @@ impl AppState {
             },
         );
         Ok(())
+    }
+
+    pub fn check_link_preview_rate_limit(
+        &self,
+        user_id: Uuid,
+        max_requests: u32,
+        window: Duration,
+    ) -> AppResult<()> {
+        Self::check_user_rate_limit(
+            &self.link_preview_rate_limits,
+            user_id,
+            max_requests,
+            window,
+            "yêu cầu xem trước liên kết",
+        )
+    }
+
+    pub fn check_upload_rate_limit(
+        &self,
+        user_id: Uuid,
+        max_requests: u32,
+        window: Duration,
+    ) -> AppResult<()> {
+        Self::check_user_rate_limit(
+            &self.upload_rate_limits,
+            user_id,
+            max_requests,
+            window,
+            "tải tệp lên",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+
+    fn build_test_state() -> AppState {
+        let config = Config {
+            database_url: "postgres://postgres:postgres@127.0.0.1:5432/zephord_test".to_string(),
+            jwt_secret: "0123456789abcdef0123456789abcdef".to_string(),
+            jwt_expiration_hours: 168,
+            bind_addr: "127.0.0.1:0".to_string(),
+            cors_origins: None,
+            livekit_url: "wss://example.livekit.cloud".to_string(),
+            livekit_api_key: "key".to_string(),
+            livekit_api_secret: "secret".to_string(),
+            supabase_url: None,
+            supabase_service_key: None,
+            supabase_bucket: "attachments".to_string(),
+            mail_webhook_url: None,
+            mail_webhook_secret: None,
+            mail_sender_name: "Zephord".to_string(),
+            klipy_api_key: None,
+            giphy_api_key: None,
+            is_production: false,
+        };
+
+        AppState {
+            pool: PgPoolOptions::new()
+                .connect_lazy(&config.database_url)
+                .expect("lazy pool"),
+            config: Arc::new(config),
+            ws_hub: Arc::new(WsHub::new()),
+            http_client: reqwest::Client::new(),
+            mail_http_client: reqwest::Client::new(),
+            qr_sessions: Arc::new(RwLock::new(HashMap::new())),
+            pending_registrations: Arc::new(RwLock::new(HashMap::new())),
+            password_reset_otps: Arc::new(RwLock::new(HashMap::new())),
+            login_attempts: Arc::new(DashMap::new()),
+            ip_rate_limits: Arc::new(DashMap::new()),
+            link_preview_rate_limits: Arc::new(DashMap::new()),
+            upload_rate_limits: Arc::new(DashMap::new()),
+            token_invalidated_before: Arc::new(DashMap::new()),
+            active_dm_calls: Arc::new(DashMap::new()),
+            link_preview_cache: Arc::new(DashMap::new()),
+            gif_cache: Arc::new(DashMap::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn invalidate_user_tokens_is_strictly_monotonic_and_preserves_permanent_revocation() {
+        let state = build_test_state();
+        let user_id = Uuid::new_v4();
+
+        state.invalidate_user_tokens(user_id);
+        let first_min_iat = state
+            .min_valid_token_iat(user_id)
+            .expect("first invalidation threshold");
+        let first_token_iat = usize::try_from(first_min_iat).expect("positive iat");
+        assert!(state
+            .ensure_token_not_revoked(user_id, first_token_iat)
+            .is_ok());
+
+        state.invalidate_user_tokens(user_id);
+        let second_min_iat = state
+            .min_valid_token_iat(user_id)
+            .expect("second invalidation threshold");
+        assert!(
+            second_min_iat > first_min_iat,
+            "second invalidation ({second_min_iat}) must strictly exceed first ({first_min_iat})"
+        );
+        assert!(state
+            .ensure_token_not_revoked(user_id, first_token_iat)
+            .is_err());
+
+        state.invalidate_user_tokens_permanently(user_id);
+        assert_eq!(state.min_valid_token_iat(user_id), Some(i64::MAX));
+
+        state.invalidate_user_tokens(user_id);
+        assert_eq!(state.min_valid_token_iat(user_id), Some(i64::MAX));
     }
 }

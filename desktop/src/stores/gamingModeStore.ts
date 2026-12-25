@@ -374,7 +374,9 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
     const dmCall = useDmCallStore.getState();
     return {
       isScreenSharing: Boolean(
-        voice.isScreenSharing || dmCall.pendingScreenShare,
+        voice.isScreenSharing ||
+          voice.isNativeScreenSharing ||
+          dmCall.pendingScreenShare,
       ),
       isCameraOn: Boolean(voice.isCameraOn),
       isInVoice: Boolean(

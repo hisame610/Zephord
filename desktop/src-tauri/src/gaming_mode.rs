@@ -178,7 +178,6 @@ mod win32 {
         ("r5apex_dx12.exe", "Apex Legends"),
         ("genshinimpact.exe", "Genshin Impact"),
         ("starrail.exe", "Honkai: Star Rail"),
-        ("client-win64-shipping.exe", "Wuthering Waves"),
         ("narakabladepoint.exe", "Naraka: Bladepoint"),
         ("gta5.exe", "GTA V"),
         ("gta5_enhanced.exe", "GTA V"),
@@ -361,12 +360,12 @@ mod win32 {
         }
     }
 
-    fn clean_game_name_from_path(full_path: &str, exe_name: &str) -> String {
+    pub(super) fn clean_game_name_from_path(full_path: &str, exe_name: &str) -> String {
         let path_lower = full_path.to_ascii_lowercase();
         for marker in GAME_DIR_MARKERS {
             if let Some(pos) = path_lower.find(marker) {
                 let after = &full_path[(pos + marker.len())..];
-                if let Some(folder) = after.split('\\').next() {
+                if let Some(folder) = after.split(['\\', '/']).next() {
                     let folder_trimmed = folder.trim();
                     if !folder_trimmed.is_empty()
                         && !folder_trimmed.eq_ignore_ascii_case("binaries")
@@ -375,6 +374,27 @@ mod win32 {
                         return folder_trimmed.to_string();
                     }
                 }
+            }
+        }
+        if let Some(bin_pos) = path_lower.find("\\binaries\\win64\\") {
+            for seg in full_path[..bin_pos].rsplit(['\\', '/']) {
+                let trimmed = seg.trim();
+                if trimmed.is_empty() || trimmed.ends_with(':') {
+                    continue;
+                }
+                let seg_lower = trimmed.to_ascii_lowercase();
+                if matches!(
+                    seg_lower.as_str(),
+                    "client"
+                        | "engine"
+                        | "game"
+                        | "games"
+                        | "program files"
+                        | "program files (x86)"
+                ) {
+                    continue;
+                }
+                return trimmed.to_string();
             }
         }
         clean_game_name_from_exe(exe_name)
@@ -565,6 +585,14 @@ mod win32 {
     }
 
     pub fn sync_webview_low_memory(app: &AppHandle) {
+        if let Some(state) = app.try_state::<GamingModeState>() {
+            let window_visible = is_main_window_visible(app);
+            let inner = read_inner(&state.0);
+            let want_low = (inner.active || !window_visible) && !inner.is_media_active();
+            if want_low == inner.last_webview_low {
+                return;
+            }
+        }
         let Some(main_window) = app.get_webview_window("main") else {
             return;
         };
@@ -621,31 +649,44 @@ mod win32 {
             .to_string()
     }
 
-    static PROCESS_PATH_CACHE: OnceLock<Mutex<HashMap<u32, (String, String)>>> = OnceLock::new();
+    #[derive(Clone)]
+    struct CachedProcessPath {
+        exe_lower: String,
+        raw_path: String,
+        path_lower: String,
+    }
 
-    fn get_cached_process_path_lower(
-        cache: &mut HashMap<u32, (String, String)>,
+    static PROCESS_PATH_CACHE: OnceLock<Mutex<HashMap<u32, CachedProcessPath>>> = OnceLock::new();
+
+    fn get_cached_process_paths(
+        cache: &mut HashMap<u32, CachedProcessPath>,
         pid: u32,
         exe_lower: &str,
-    ) -> Option<String> {
-        if let Some((cached_exe, cached_path_lower)) = cache.get(&pid) {
-            if cached_exe == exe_lower {
-                return if cached_path_lower.is_empty() {
+    ) -> Option<(String, String)> {
+        if let Some(entry) = cache.get(&pid) {
+            if entry.exe_lower == exe_lower {
+                return if entry.path_lower.is_empty() {
                     None
                 } else {
-                    Some(cached_path_lower.clone())
+                    Some((entry.raw_path.clone(), entry.path_lower.clone()))
                 };
             }
         }
 
-        let path_lower = query_process_full_path(pid)
-            .map(|p| p.to_ascii_lowercase())
-            .unwrap_or_default();
-        cache.insert(pid, (exe_lower.to_string(), path_lower.clone()));
+        let raw_path = query_process_full_path(pid).unwrap_or_default();
+        let path_lower = raw_path.to_ascii_lowercase();
+        cache.insert(
+            pid,
+            CachedProcessPath {
+                exe_lower: exe_lower.to_string(),
+                raw_path: raw_path.clone(),
+                path_lower: path_lower.clone(),
+            },
+        );
         if path_lower.is_empty() {
             None
         } else {
-            Some(path_lower)
+            Some((raw_path, path_lower))
         }
     }
 
@@ -713,12 +754,14 @@ mod win32 {
             if proc_entry.exe_lower.ends_with("-win64-shipping.exe")
                 || proc_entry.exe_lower.ends_with("-win64-test.exe")
             {
-                let name = match get_cached_process_path_lower(
+                let name = match get_cached_process_paths(
                     &mut path_cache,
                     proc_entry.pid,
                     &proc_entry.exe_lower,
                 ) {
-                    Some(path) => clean_game_name_from_path(&path, &proc_entry.exe_name),
+                    Some((raw_path, _)) => {
+                        clean_game_name_from_path(&raw_path, &proc_entry.exe_name)
+                    }
                     None => clean_game_name_from_exe(&proc_entry.exe_name),
                 };
                 return Some(DetectedGame {
@@ -727,7 +770,7 @@ mod win32 {
                 });
             }
 
-            if let Some(path_lower) = get_cached_process_path_lower(
+            if let Some((raw_path, path_lower)) = get_cached_process_paths(
                 &mut path_cache,
                 proc_entry.pid,
                 &proc_entry.exe_lower,
@@ -736,7 +779,7 @@ mod win32 {
                     .iter()
                     .any(|marker| path_lower.contains(marker))
                 {
-                    let name = clean_game_name_from_path(&path_lower, &proc_entry.exe_name);
+                    let name = clean_game_name_from_path(&raw_path, &proc_entry.exe_name);
                     return Some(DetectedGame {
                         name,
                         exe: proc_entry.exe_name.clone(),
@@ -945,11 +988,36 @@ fn should_emit_ram_stats(app: &AppHandle, settings_open: bool) -> bool {
     visible && !minimized && (focused || settings_open)
 }
 
+fn has_gaming_transition(inner: &GamingModeInner, detected: Option<&DetectedGame>) -> bool {
+    let (next_name, next_exe) = if inner.auto_enabled {
+        match detected {
+            Some(g) => (Some(g.name.as_str()), Some(g.exe.as_str())),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let next_active = inner.manual_override || (inner.auto_enabled && detected.is_some());
+    inner.active != next_active
+        || inner.detected_game_name.as_deref() != next_name
+        || inner.detected_exe.as_deref() != next_exe
+}
+
 async fn apply_transition(
     app: &AppHandle,
     state: &Arc<RwLock<GamingModeInner>>,
     detected: Option<DetectedGame>,
 ) {
+    let changed_before_measure = {
+        let inner = read_inner(state);
+        has_gaming_transition(&inner, detected.as_ref())
+    };
+
+    if !changed_before_measure {
+        win32::sync_webview_low_memory(app);
+        return;
+    }
+
     let measured_ram = tokio::task::spawn_blocking(win32::get_app_ram_mb)
         .await
         .unwrap_or(0);
@@ -1225,4 +1293,44 @@ pub fn apply_tray_hidden_memory_mode(app: AppHandle) {
 /// (chỉ áp dụng nếu Gaming Mode hiện đang tắt).
 pub fn restore_tray_memory_mode(app: AppHandle) {
     win32::sync_webview_low_memory(&app);
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreal_client_shipping_resolves_install_folder_name() {
+        assert_eq!(
+            win32::clean_game_name_from_path(
+                r"D:\SteamLibrary\steamapps\common\Palworld\Pal\Binaries\Win64\Client-Win64-Shipping.exe",
+                "Client-Win64-Shipping.exe",
+            ),
+            "Palworld"
+        );
+        assert_eq!(
+            win32::clean_game_name_from_path(
+                r"C:\Games\Wuthering Waves\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+                "Client-Win64-Shipping.exe",
+            ),
+            "Wuthering Waves"
+        );
+    }
+
+    #[test]
+    fn transition_guard_skips_unchanged_state() {
+        let mut inner = GamingModeInner::default();
+        assert!(!has_gaming_transition(&inner, None));
+
+        let game = DetectedGame {
+            name: "Palworld".to_string(),
+            exe: "Client-Win64-Shipping.exe".to_string(),
+        };
+        assert!(has_gaming_transition(&inner, Some(&game)));
+
+        inner.active = true;
+        inner.detected_game_name = Some("Palworld".to_string());
+        inner.detected_exe = Some("Client-Win64-Shipping.exe".to_string());
+        assert!(!has_gaming_transition(&inner, Some(&game)));
+    }
 }
