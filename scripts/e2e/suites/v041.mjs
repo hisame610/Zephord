@@ -116,13 +116,15 @@ export async function runSuite6DmCallActiveLifecycle({
 
       // Xác nhận không có thẻ call trùng lặp nào khác được tạo trong khoảng thời gian này
       await sleep(250);
-      const dupCards = userA.events.filter(
-        (ev) =>
-          ev.seq > msgMarkA &&
-          ev.type === "dm_message_created" &&
-          ev.dm_channel_id === dmChannelId &&
-          ev.message?.message_type === "call"
-      );
+      const dupCards = userA.events
+        .slice(msgMarkA)
+        .map((entry) => entry.payload)
+        .filter(
+          (ev) =>
+            ev?.type === "dm_message_created" &&
+            ev?.dm_channel_id === dmChannelId &&
+            ev?.message?.message_type === "call"
+        );
       assert(
         dupCards.length === 1,
         `Kỳ vọng sinh đúng 1 thẻ call, nhận ${dupCards.length}`,
