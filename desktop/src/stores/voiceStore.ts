@@ -39,10 +39,17 @@ import {
   playVoiceLeave,
 } from "../lib/uiSounds";
 import {
+  startProcessLoopbackAudio,
+  type ProcessLoopbackAudioSession,
+} from "../lib/processLoopbackAudio";
+import {
+  checkProcessLoopbackSupport,
   hideScreenShareBar,
   isTauriRuntime,
+  isTauriWindows,
   startNativeScreenShare as invokeStartNativeScreenShare,
   stopNativeScreenShare as invokeStopNativeScreenShare,
+  stopProcessLoopbackCapture,
 } from "../lib/tauriBridge";
 import { wsClient } from "../lib/ws";
 import type {
@@ -135,6 +142,8 @@ let pingWarmTimer: number | null = null;
 let pingPowerUnsubscribe: (() => void) | null = null;
 let hideShareBarTimer: number | null = null;
 let screenTrackEndedCleanup: (() => void) | null = null;
+let activeProcessLoopback: ProcessLoopbackAudioSession | null = null;
+let activeProcessLoopbackTrack: MediaStreamTrack | null = null;
 let streamNoticeTimer: number | null = null;
 let streamVisibilityCleanup: (() => void) | null = null;
 const pendingScreenGraceTimers = new Map<string, number>();
@@ -484,6 +493,37 @@ function clearScreenEndedListener(): void {
   if (screenTrackEndedCleanup) {
     screenTrackEndedCleanup();
     screenTrackEndedCleanup = null;
+  }
+}
+
+async function cleanupProcessLoopbackAudio(
+  room: Room | null = activeRoom,
+  forceStopIpc = false,
+): Promise<void> {
+  const session = activeProcessLoopback;
+  const publishedTrack = activeProcessLoopbackTrack;
+  activeProcessLoopback = null;
+  activeProcessLoopbackTrack = null;
+
+  if (session) {
+    await session.stop();
+  } else if (forceStopIpc && isTauriWindows()) {
+    await stopProcessLoopbackCapture();
+  }
+
+  if (room && publishedTrack) {
+    try {
+      const pub = room.localParticipant.getTrackPublication(
+        Track.Source.ScreenShareAudio,
+      );
+      if (pub?.track && pub.track.mediaStreamTrack === publishedTrack) {
+        await room.localParticipant.unpublishTrack(pub.track, true);
+      } else {
+        await room.localParticipant.unpublishTrack(publishedTrack, true);
+      }
+    } catch {
+      // Ignore if room already closed or track already unpublished
+    }
   }
 }
 
@@ -1017,6 +1057,7 @@ interface VoiceState {
   isCameraOn: boolean;
   screenShareQuality: ScreenShareQuality;
   screenShareAudio: boolean;
+  screenShareSeparateAudio: boolean;
   videoTracks: VoiceVideoTrackItem[];
   watchedStreamIds: string[];
   watchingStreamId: string | null;
@@ -1066,6 +1107,7 @@ interface VoiceState {
     isOwner: boolean,
   ) => Promise<void>;
   disconnect: () => Promise<void>;
+  reset: () => Promise<void>;
   toggleMute: () => Promise<void>;
   toggleDeafen: () => Promise<void>;
   setParticipantVolume: (identity: string, volume: number) => void;
@@ -1076,6 +1118,7 @@ interface VoiceState {
   startScreenShare: (options?: {
     quality?: ScreenShareQuality;
     audio?: boolean;
+    separateAudio?: boolean;
     mode?: "fps" | "detail";
   }) => Promise<void>;
   startNativeScreenShare: (
@@ -1097,6 +1140,7 @@ interface VoiceState {
   toggleCamera: () => Promise<void>;
   setScreenShareQuality: (quality: ScreenShareQuality) => void;
   setScreenShareAudio: (enabled: boolean) => void;
+  setScreenShareSeparateAudio: (enabled: boolean) => void;
   setStreamLayoutMode: (mode: StreamLayoutMode) => void;
   setSpotlightStreamId: (streamId: string | null) => void;
   setSpotlightTrackKey: (key: string | null) => void;
@@ -1226,6 +1270,15 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     pendingScreenGraceTimers.clear();
   };
 
+  const showTemporaryStreamNotice = (message: string, durationMs = 5000) => {
+    clearStreamNoticeTimer();
+    streamNoticeTimer = window.setTimeout(() => {
+      streamNoticeTimer = null;
+      set({ streamNotice: null });
+    }, durationMs);
+    set({ streamNotice: message });
+  };
+
   const detachCurrentRoom = async () => {
     clearPttReleaseTimer();
     stopPingPolling();
@@ -1234,6 +1287,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     clearStreamVisibilityListener();
     clearScreenTokenCache();
     clearAllScreenGraceTimers();
+    await cleanupProcessLoopbackAudio(activeRoom);
     if (get().isNativeScreenSharing) {
       set({ isNativeScreenSharing: false, nativeScreenStats: null });
       void invokeStopNativeScreenShare();
@@ -1486,6 +1540,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     room.on(RoomEvent.LocalTrackUnpublished, (pub) => {
       if (pub.source === Track.Source.ScreenShare) {
         clearScreenEndedListener();
+        void cleanupProcessLoopbackAudio(room);
       }
       const sourceKey =
         pub.source === Track.Source.ScreenShare
@@ -1625,6 +1680,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       clearScreenEndedListener();
       clearStreamVisibilityListener();
       clearScreenTokenCache();
+      clearAllScreenGraceTimers();
+      void cleanupProcessLoopbackAudio(null);
+      if (get().isNativeScreenSharing) {
+        void invokeStopNativeScreenShare();
+      }
       activeRoom = null;
       if (activeMicProcessor) {
         const procToClose = activeMicProcessor;
@@ -1859,6 +1919,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     isCameraOn: false,
     screenShareQuality: "1080p60",
     screenShareAudio: true,
+    screenShareSeparateAudio: true,
     videoTracks: [],
     watchedStreamIds: [],
     watchingStreamId: null,
@@ -2185,6 +2246,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         voiceRegion: null,
         voiceTransportType: null,
       });
+    },
+
+    reset: async () => {
+      await get().disconnect();
     },
 
     syncVoiceChannelPermissions: async (channel, isOwner) => {
@@ -2648,6 +2713,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     startScreenShare: async (options) => {
       if (!activeRoom || get().connectionState !== "connected") return;
+      const targetRoom = activeRoom;
       const state = get();
       if (!state.canStream || state.serverMuted) {
         set({
@@ -2658,6 +2724,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
       const quality = options?.quality ?? state.screenShareQuality;
       const shareAudio = options?.audio ?? state.screenShareAudio;
+      const separateAudio =
+        options?.separateAudio ?? state.screenShareSeparateAudio;
       const preset = SCREEN_SHARE_PRESETS[quality];
       const effectiveContentHint =
         options?.mode === "detail"
@@ -2675,16 +2743,84 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       set({
         screenShareQuality: quality,
         screenShareAudio: shareAudio,
+        screenShareSeparateAudio: separateAudio,
       });
 
       try {
         clearScreenEndedListener();
         stopHideShareBarLoop();
-        const pub = await activeRoom.localParticipant.setScreenShareEnabled(
+        await cleanupProcessLoopbackAudio(targetRoom);
+        if (get().isNativeScreenSharing) {
+          set({ isNativeScreenSharing: false, nativeScreenStats: null });
+          await invokeStopNativeScreenShare();
+        }
+        if (
+          activeRoom !== targetRoom ||
+          get().connectionState !== "connected"
+        ) {
+          return;
+        }
+
+        let loopbackSession: ProcessLoopbackAudioSession | null = null;
+        let fallbackNotice: string | null = null;
+
+        if (isTauriWindows() && shareAudio && separateAudio) {
+          const support = await checkProcessLoopbackSupport();
+          if (
+            activeRoom !== targetRoom ||
+            get().connectionState !== "connected"
+          ) {
+            return;
+          }
+          if (!support.supported) {
+            fallbackNotice = support.reason
+              ? `Đang dùng thu âm hệ thống mặc định: ${support.reason}`
+              : "Thiết bị chưa hỗ trợ tách tiếng Zephord, đã chuyển sang thu âm mặc định.";
+          } else {
+            try {
+              const session = await startProcessLoopbackAudio({
+                mode: "exclude_self",
+                onEnded: (reason) => {
+                  if (activeProcessLoopback !== session) return;
+                  void cleanupProcessLoopbackAudio(activeRoom).then(() => {
+                    showTemporaryStreamNotice(
+                      reason ||
+                        "Thiết bị phát âm thanh đã ngắt kết nối, đã dừng âm thanh chia sẻ màn hình.",
+                      5500,
+                    );
+                    syncParticipants();
+                  });
+                },
+              });
+              if (
+                activeRoom !== targetRoom ||
+                get().connectionState !== "connected"
+              ) {
+                await session.stop();
+                return;
+              }
+              loopbackSession = session;
+              activeProcessLoopback = session;
+            } catch (loopbackErr) {
+              console.warn(
+                "[Voice] Process Loopback audio failed, falling back to getDisplayMedia audio:",
+                loopbackErr,
+              );
+              const detail =
+                loopbackErr instanceof Error && loopbackErr.message.trim()
+                  ? loopbackErr.message.trim()
+                  : "Không thể bật bộ thu âm tách tiếng.";
+              fallbackNotice = `Đang dùng thu âm mặc định (${detail})`;
+            }
+          }
+        }
+
+        const useDisplayAudio = shareAudio && !loopbackSession;
+        const pub = await targetRoom.localParticipant.setScreenShareEnabled(
           true,
           {
-            audio: shareAudio,
-            systemAudio: shareAudio ? "include" : "exclude",
+            audio: useDisplayAudio,
+            systemAudio: useDisplayAudio ? "include" : "exclude",
             resolution: {
               width: preset.width,
               height: preset.height,
@@ -2704,7 +2840,48 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           },
         );
 
-        const mediaTrack = pub?.track?.mediaStreamTrack;
+        if (
+          activeRoom !== targetRoom ||
+          get().connectionState !== "connected" ||
+          !pub?.track
+        ) {
+          await cleanupProcessLoopbackAudio(targetRoom);
+          return;
+        }
+
+        if (loopbackSession) {
+          if (
+            activeProcessLoopback === loopbackSession &&
+            loopbackSession.audioTrack.readyState === "live"
+          ) {
+            try {
+              activeProcessLoopbackTrack = loopbackSession.audioTrack;
+              await targetRoom.localParticipant.publishTrack(
+                loopbackSession.audioTrack,
+                {
+                  name: "screen_audio",
+                  source: Track.Source.ScreenShareAudio,
+                  audioPreset: AudioPresets.musicHighQualityStereo,
+                  dtx: false,
+                  red: false,
+                  forceStereo: true,
+                },
+              );
+            } catch (audioPubErr) {
+              console.warn(
+                "[Voice] Could not publish Process Loopback ScreenShareAudio:",
+                audioPubErr,
+              );
+              await cleanupProcessLoopbackAudio(targetRoom);
+              fallbackNotice =
+                "Không thể phát âm thanh tách tiếng lên phòng thoại, tiếp tục chia sẻ hình ảnh.";
+            }
+          } else {
+            await cleanupProcessLoopbackAudio(targetRoom);
+          }
+        }
+
+        const mediaTrack = pub.track.mediaStreamTrack;
         if (mediaTrack) {
           if ("contentHint" in mediaTrack) {
             mediaTrack.contentHint = effectiveContentHint;
@@ -2728,7 +2905,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           };
         }
 
-        const localVideo = pub?.track as LocalVideoTrack | undefined;
+        const localVideo = pub.track as LocalVideoTrack | undefined;
         const sender = localVideo?.sender;
         if (sender && typeof sender.getParameters === "function") {
           try {
@@ -2760,9 +2937,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         }
 
         set({ showVoiceStage: true });
+        if (fallbackNotice) {
+          showTemporaryStreamNotice(fallbackNotice, 6000);
+        }
         syncParticipants();
       } catch (err) {
         stopHideShareBarLoop();
+        await cleanupProcessLoopbackAudio(targetRoom);
         if (isUserCancelledCaptureError(err)) {
           // User closed or cancelled screen picker — ignore quietly
           return;
@@ -2879,6 +3060,18 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       });
 
       try {
+        stopHideShareBarLoop();
+        clearScreenEndedListener();
+        await cleanupProcessLoopbackAudio(activeRoom, true);
+        if (
+          activeRoom &&
+          isParticipantScreenSharing(activeRoom.localParticipant)
+        ) {
+          await activeRoom.localParticipant
+            .setScreenShareEnabled(false)
+            .catch(() => {});
+        }
+
         let tokenResponse: { token: string; url: string };
         const now = Date.now();
         if (
@@ -2952,6 +3145,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     stopScreenShare: async () => {
       stopHideShareBarLoop();
       clearScreenEndedListener();
+      await cleanupProcessLoopbackAudio(activeRoom);
 
       const wasNative = get().isNativeScreenSharing;
       if (wasNative || isTauriRuntime()) {
@@ -3086,6 +3280,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     setScreenShareQuality: (quality) => set({ screenShareQuality: quality }),
     setScreenShareAudio: (enabled) => set({ screenShareAudio: enabled }),
+    setScreenShareSeparateAudio: (enabled) =>
+      set({ screenShareSeparateAudio: enabled }),
     setStreamLayoutMode: (mode) => set({ streamLayoutMode: mode }),
     setSpotlightStreamId: (streamId) => {
       if (!streamId) {

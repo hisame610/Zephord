@@ -1,5 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   CaptureSourcesResponse,
@@ -60,6 +60,14 @@ export interface NativeRamStatsEvent {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function isTauriWindows(): boolean {
+  return (
+    isTauriRuntime() &&
+    typeof navigator !== "undefined" &&
+    /windows/i.test(navigator.userAgent)
+  );
 }
 
 export async function listenTauri<T = void>(
@@ -227,4 +235,134 @@ export async function updateWindowsPrefs(
 ): Promise<WindowsPrefsResponse | null> {
   if (!isTauriRuntime()) return null;
   return invoke<WindowsPrefsResponse>("update_windows_prefs", { prefs });
+}
+
+export type ProcessLoopbackMode = "exclude_self" | "include_pid";
+
+export interface ProcessLoopbackPcmFormat {
+  sample_rate: number;
+  channels: number;
+  sample_format: string;
+  bits_per_sample: number;
+  frame_duration_ms: number;
+  samples_per_channel: number;
+  samples_per_packet: number;
+  bytes_per_packet: number;
+}
+
+export interface ProcessLoopbackSupportInfo {
+  supported: boolean;
+  windows_build: number;
+  min_windows_build: number;
+  has_render_device: boolean;
+  reason: string | null;
+  format: ProcessLoopbackPcmFormat;
+}
+
+export interface ProcessLoopbackStartInfo {
+  session_id: number;
+  mode: ProcessLoopbackMode;
+  target_pid: number;
+  windows_build: number;
+  format: ProcessLoopbackPcmFormat;
+}
+
+const DEFAULT_PROCESS_LOOPBACK_FORMAT: ProcessLoopbackPcmFormat = {
+  sample_rate: 48_000,
+  channels: 2,
+  sample_format: "s16le",
+  bits_per_sample: 16,
+  frame_duration_ms: 20,
+  samples_per_channel: 960,
+  samples_per_packet: 1_920,
+  bytes_per_packet: 3_840,
+};
+
+function extractInvokeErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  if (typeof err === "string" && err.trim()) {
+    return err.trim();
+  }
+  if (
+    err &&
+    typeof err === "object" &&
+    "message" in err &&
+    typeof (err as { message?: unknown }).message === "string" &&
+    (err as { message: string }).message.trim()
+  ) {
+    return (err as { message: string }).message.trim();
+  }
+  return fallback;
+}
+
+export async function checkProcessLoopbackSupport(): Promise<ProcessLoopbackSupportInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      supported: false,
+      windows_build: 0,
+      min_windows_build: 19_041,
+      has_render_device: false,
+      reason:
+        "Tính năng tách tiếng phòng thoại Zephord chỉ khả dụng trên ứng dụng Desktop Windows.",
+      format: DEFAULT_PROCESS_LOOPBACK_FORMAT,
+    };
+  }
+  try {
+    return await invoke<ProcessLoopbackSupportInfo>(
+      "check_process_loopback_support",
+    );
+  } catch (err) {
+    return {
+      supported: false,
+      windows_build: 0,
+      min_windows_build: 19_041,
+      has_render_device: false,
+      reason: extractInvokeErrorMessage(
+        err,
+        "Không thể kiểm tra khả năng tách âm thanh hệ thống.",
+      ),
+      format: DEFAULT_PROCESS_LOOPBACK_FORMAT,
+    };
+  }
+}
+
+export type ProcessLoopbackPcmPayload = ArrayBuffer | Uint8Array | number[];
+
+export async function startProcessLoopbackCapture(
+  onPcm: Channel<ProcessLoopbackPcmPayload>,
+  opts?: { mode?: ProcessLoopbackMode; targetPid?: number | null },
+): Promise<ProcessLoopbackStartInfo> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      "Tính năng thu âm tách tiếng chỉ khả dụng trên ứng dụng Zephord Desktop Windows.",
+    );
+  }
+  try {
+    return await invoke<ProcessLoopbackStartInfo>(
+      "start_process_loopback_capture",
+      {
+        onPcm,
+        mode: opts?.mode ?? "exclude_self",
+        targetPid: opts?.targetPid ?? null,
+      },
+    );
+  } catch (err) {
+    throw new Error(
+      extractInvokeErrorMessage(
+        err,
+        "Không thể khởi động bộ thu âm tách tiếng Zephord.",
+      ),
+    );
+  }
+}
+
+export async function stopProcessLoopbackCapture(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("stop_process_loopback_capture");
+  } catch {
+    // Ignore cleanup failures
+  }
 }

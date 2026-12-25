@@ -1,5 +1,4 @@
 import {
-  ArrowDown,
   Ban,
   Check,
   CornerUpLeft,
@@ -64,6 +63,7 @@ import {
 import { EmojiGifPicker, QUICK_EMOJIS, type EmojiGifTab } from "./EmojiPicker";
 import { extractStandaloneGifUrl } from "../lib/gifFavorites";
 import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
+import { JumpToPresentPill } from "./JumpToPresentPill";
 import { LinkPreviewList } from "./LinkPreviewList";
 import { StandaloneGifMessage } from "./StandaloneGifMessage";
 import { MessageAttachments, formatFileSize } from "./MessageAttachments";
@@ -1097,8 +1097,13 @@ export function DmChatView() {
     };
   }, []);
 
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [scrolledNewCount, setScrolledNewCount] = useState(0);
+  const [isJumpingToPresent, setIsJumpingToPresent] = useState(false);
+
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
+  const isScrolledUpRef = useRef(false);
   const pendingScrollAdjustRef = useRef<{
     prevScrollHeight: number;
     prevScrollTop: number;
@@ -1109,6 +1114,10 @@ export function DmChatView() {
 
   useEffect(() => {
     isNearBottomRef.current = true;
+    isScrolledUpRef.current = false;
+    setIsScrolledUp(false);
+    setScrolledNewCount(0);
+    setIsJumpingToPresent(false);
     pendingScrollAdjustRef.current = null;
     prevLastMessageIdRef.current = null;
     prevHasNewerRef.current = false;
@@ -1132,6 +1141,10 @@ export function DmChatView() {
       prevLastMessageIdRef.current = null;
       prevHasNewerRef.current = false;
       isNearBottomRef.current = true;
+      isScrolledUpRef.current = false;
+      setIsScrolledUp(false);
+      setScrolledNewCount(0);
+      setIsJumpingToPresent(false);
       pendingScrollAdjustRef.current = null;
     }
 
@@ -1154,6 +1167,15 @@ export function DmChatView() {
             behavior:
               isInitialLoad || channelChanged || gamingMode ? "auto" : "smooth",
           });
+          isScrolledUpRef.current = false;
+          setIsScrolledUp(false);
+          setScrolledNewCount(0);
+        } else if (isScrolledUpRef.current) {
+          const prevIdx = messages.findIndex(
+            (m) => m.id === prevLastMessageIdRef.current,
+          );
+          const addedCount = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
+          setScrolledNewCount((prev) => prev + Math.max(1, addedCount));
         }
       }
     }
@@ -1170,28 +1192,69 @@ export function DmChatView() {
   const handleDmListScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (hasNewer) {
       isNearBottomRef.current = false;
-      if (activeChannel && !isLoadingNewer && distanceToBottom < 160) {
+      if (activeChannel && !isLoadingNewer && distFromBottom < 160) {
         void loadNewerDmMessages(activeChannel.id, token);
       }
       return;
     }
-    isNearBottomRef.current = distanceToBottom < 120;
+    if (distFromBottom > 360 && !isScrolledUpRef.current) {
+      isScrolledUpRef.current = true;
+      setIsScrolledUp(true);
+    } else if (distFromBottom < 120 && isScrolledUpRef.current) {
+      isScrolledUpRef.current = false;
+      setIsScrolledUp(false);
+      setScrolledNewCount(0);
+    }
+    isNearBottomRef.current = distFromBottom < 120;
   }, [hasNewer, activeChannel, isLoadingNewer, loadNewerDmMessages, token]);
 
   const handleJumpToPresent = useCallback(async () => {
     if (!activeChannel) return;
     if (hasNewer) {
-      await jumpDmToPresent(activeChannel.id, token);
+      if (isJumpingToPresent) return;
+      setIsJumpingToPresent(true);
+      try {
+        await jumpDmToPresent(activeChannel.id, token);
+        window.requestAnimationFrame(() => {
+          const el = scrollContainerRef.current;
+          if (el) {
+            el.scrollTo({
+              top: el.scrollHeight,
+              behavior: gamingMode ? "auto" : "smooth",
+            });
+          }
+        });
+        isNearBottomRef.current = true;
+        isScrolledUpRef.current = false;
+        setIsScrolledUp(false);
+        setScrolledNewCount(0);
+      } finally {
+        setIsJumpingToPresent(false);
+      }
       return;
     }
-    messagesEndRef.current?.scrollIntoView({
-      behavior: gamingMode ? "auto" : "smooth",
-    });
+    const el = scrollContainerRef.current;
+    if (el) {
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: gamingMode ? "auto" : "smooth",
+      });
+    }
     isNearBottomRef.current = true;
-  }, [activeChannel, hasNewer, jumpDmToPresent, token, gamingMode]);
+    isScrolledUpRef.current = false;
+    setIsScrolledUp(false);
+    setScrolledNewCount(0);
+  }, [
+    activeChannel,
+    hasNewer,
+    isJumpingToPresent,
+    jumpDmToPresent,
+    token,
+    gamingMode,
+  ]);
 
   const handleLoadOlderDmMessages = useCallback(async () => {
     if (!token || !activeChannel) return;
@@ -1268,6 +1331,9 @@ export function DmChatView() {
       });
     });
     isNearBottomRef.current = true;
+    isScrolledUpRef.current = false;
+    setIsScrolledUp(false);
+    setScrolledNewCount(0);
     clearDmPresentScrollTarget();
     return () => window.cancelAnimationFrame(frame);
   }, [
@@ -1964,24 +2030,14 @@ export function DmChatView() {
             <div ref={messagesEndRef} />
           </div>
 
-          {hasNewer && (
-            <div className="pointer-events-none absolute inset-x-4 bottom-3 z-20 flex justify-center">
-              <div className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2.5 rounded-full border border-purple-500/45 bg-[#1b1230]/95 px-3.5 py-1.5 text-xs text-[#ede9fe] shadow-lg">
-                <span className="font-medium text-[#d8b4fe]">
-                  Bạn đang xem tin nhắn cũ
-                  {detachedNewCount > 0 ? ` (${detachedNewCount} tin mới)` : ""}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleJumpToPresent()}
-                  className="inline-flex items-center gap-1 rounded-full bg-[#b545f0]/30 px-2.5 py-0.5 font-semibold text-white transition hover:bg-[#b545f0]/55"
-                >
-                  <span>Nhảy tới hiện tại</span>
-                  <ArrowDown className="h-3.5 w-3.5 text-[#f0abfc]" />
-                </button>
-              </div>
-            </div>
-          )}
+          <JumpToPresentPill
+            visible={hasNewer || isScrolledUp}
+            isDetached={hasNewer}
+            newCount={hasNewer ? detachedNewCount : scrolledNewCount}
+            loading={isJumpingToPresent}
+            isGamingMode={gamingMode}
+            onClick={() => void handleJumpToPresent()}
+          />
           </div>
 
           {/* Typing Indicator */}

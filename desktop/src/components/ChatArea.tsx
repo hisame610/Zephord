@@ -1,5 +1,5 @@
 import { DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Hash, Inbox, Loader2, Pin, Search, Tv, Upload, Users, Volume2 } from "lucide-react";
+import { Hash, Inbox, Loader2, Pin, Search, Tv, Upload, Users, Volume2 } from "lucide-react";
 import {
   hasPermission,
   isTimedOut,
@@ -20,6 +20,7 @@ import type {
 } from "../types/api";
 import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
 import { InboxPopover } from "./InboxPopover";
+import { JumpToPresentPill } from "./JumpToPresentPill";
 import { MembersSidebar } from "./MembersSidebar";
 import { MessageInput, type MessageInputHandle } from "./MessageInput";
 import { MessageItem } from "./MessageItem";
@@ -147,11 +148,13 @@ export function ChatArea() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [showJumpToPresent, setShowJumpToPresent] = useState(false);
-  const [unreadJumpCount, setUnreadJumpCount] = useState(0);
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [scrolledNewCount, setScrolledNewCount] = useState(0);
+  const [isJumpingToPresent, setIsJumpingToPresent] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
+  const isScrolledUpRef = useRef(false);
   const pendingScrollAdjustRef = useRef<{
     prevScrollHeight: number;
     prevScrollTop: number;
@@ -182,9 +185,11 @@ export function ChatArea() {
     setUploadError(null);
     clearJumpNotice();
     setLightboxIndex(null);
-    setShowJumpToPresent(false);
-    setUnreadJumpCount(0);
+    setIsScrolledUp(false);
+    setScrolledNewCount(0);
+    setIsJumpingToPresent(false);
     isNearBottomRef.current = true;
+    isScrolledUpRef.current = false;
     pendingScrollAdjustRef.current = null;
     prevLastMessageIdRef.current = null;
     prevHasNewerRef.current = false;
@@ -226,15 +231,15 @@ export function ChatArea() {
           messagesEndRef.current?.scrollIntoView({
             behavior: isInitialLoad || gamingMode ? "auto" : "smooth",
           });
-          setShowJumpToPresent(false);
-          setUnreadJumpCount(0);
-        } else {
+          isScrolledUpRef.current = false;
+          setIsScrolledUp(false);
+          setScrolledNewCount(0);
+        } else if (isScrolledUpRef.current) {
           const prevIdx = messages.findIndex(
             (m) => m.id === prevLastMessageIdRef.current,
           );
           const addedCount = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
-          setUnreadJumpCount((prev) => prev + Math.max(1, addedCount));
-          setShowJumpToPresent(true);
+          setScrolledNewCount((prev) => prev + Math.max(1, addedCount));
         }
       }
     }
@@ -252,34 +257,68 @@ export function ChatArea() {
   const handleMessageListScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (hasNewer) {
       isNearBottomRef.current = false;
-      if (activeChannelId && !isLoadingNewer && distanceToBottom < 160) {
+      if (activeChannelId && !isLoadingNewer && distFromBottom < 160) {
         void loadNewerMessages(activeChannelId, token);
       }
       return;
     }
-    const nearBottom = distanceToBottom < 120;
-    isNearBottomRef.current = nearBottom;
-    if (nearBottom) {
-      setShowJumpToPresent(false);
-      setUnreadJumpCount(0);
+    if (distFromBottom > 360 && !isScrolledUpRef.current) {
+      isScrolledUpRef.current = true;
+      setIsScrolledUp(true);
+    } else if (distFromBottom < 120 && isScrolledUpRef.current) {
+      isScrolledUpRef.current = false;
+      setIsScrolledUp(false);
+      setScrolledNewCount(0);
     }
+    isNearBottomRef.current = distFromBottom < 120;
   }, [hasNewer, activeChannelId, isLoadingNewer, loadNewerMessages, token]);
 
   const handleJumpToPresent = useCallback(async () => {
     if (hasNewer && activeChannelId) {
-      await jumpToPresent(activeChannelId, token);
+      if (isJumpingToPresent) return;
+      setIsJumpingToPresent(true);
+      try {
+        await jumpToPresent(activeChannelId, token);
+        window.requestAnimationFrame(() => {
+          const el = scrollContainerRef.current;
+          if (el) {
+            el.scrollTo({
+              top: el.scrollHeight,
+              behavior: gamingMode ? "auto" : "smooth",
+            });
+          }
+        });
+        isNearBottomRef.current = true;
+        isScrolledUpRef.current = false;
+        setIsScrolledUp(false);
+        setScrolledNewCount(0);
+      } finally {
+        setIsJumpingToPresent(false);
+      }
       return;
     }
-    messagesEndRef.current?.scrollIntoView({
-      behavior: gamingMode ? "auto" : "smooth",
-    });
+    const el = scrollContainerRef.current;
+    if (el) {
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: gamingMode ? "auto" : "smooth",
+      });
+    }
     isNearBottomRef.current = true;
-    setShowJumpToPresent(false);
-    setUnreadJumpCount(0);
-  }, [hasNewer, activeChannelId, jumpToPresent, token, gamingMode]);
+    isScrolledUpRef.current = false;
+    setIsScrolledUp(false);
+    setScrolledNewCount(0);
+  }, [
+    hasNewer,
+    activeChannelId,
+    isJumpingToPresent,
+    jumpToPresent,
+    token,
+    gamingMode,
+  ]);
 
   const handleLoadOlderMessages = useCallback(async () => {
     if (!token || !activeChannelId) return;
@@ -388,8 +427,9 @@ export function ChatArea() {
       });
     });
     isNearBottomRef.current = true;
-    setShowJumpToPresent(false);
-    setUnreadJumpCount(0);
+    isScrolledUpRef.current = false;
+    setIsScrolledUp(false);
+    setScrolledNewCount(0);
     clearPresentScrollTarget();
     return () => window.cancelAnimationFrame(frame);
   }, [
@@ -878,38 +918,14 @@ export function ChatArea() {
               <div ref={messagesEndRef} />
             </div>
 
-            {hasNewer ? (
-              <div className="pointer-events-none absolute inset-x-4 bottom-3 z-20 flex justify-center">
-                <div className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2.5 rounded-full border border-purple-500/45 bg-[#1b1230]/95 px-3.5 py-1.5 text-xs text-[#ede9fe] shadow-lg">
-                  <span className="font-medium text-[#d8b4fe]">
-                    Bạn đang xem tin nhắn cũ
-                    {detachedNewCount > 0 ? ` (${detachedNewCount} tin mới)` : ""}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleJumpToPresent()}
-                    className="inline-flex items-center gap-1 rounded-full bg-[#b545f0]/30 px-2.5 py-0.5 font-semibold text-white transition hover:bg-[#b545f0]/55"
-                  >
-                    <span>Nhảy tới hiện tại</span>
-                    <ArrowDown className="h-3.5 w-3.5 text-[#f0abfc]" />
-                  </button>
-                </div>
-              </div>
-            ) : (
-              showJumpToPresent && (
-                <button
-                  type="button"
-                  onClick={() => void handleJumpToPresent()}
-                  className="absolute bottom-3 right-5 z-20 inline-flex items-center gap-1.5 rounded-full border border-purple-500/40 bg-[#1b1230]/95 px-3 py-1.5 text-xs font-semibold text-[#ede9fe] shadow-lg transition hover:border-purple-400/70 hover:bg-[#251a40] hover:text-white"
-                >
-                  <ArrowDown className="h-3.5 w-3.5 text-[#c084fc]" />
-                  <span>
-                    Nhảy tới hiện tại
-                    {unreadJumpCount > 0 ? ` (${unreadJumpCount} tin mới)` : ""}
-                  </span>
-                </button>
-              )
-            )}
+            <JumpToPresentPill
+              visible={hasNewer || isScrolledUp}
+              isDetached={hasNewer}
+              newCount={hasNewer ? detachedNewCount : scrolledNewCount}
+              loading={isJumpingToPresent}
+              isGamingMode={gamingMode}
+              onClick={() => void handleJumpToPresent()}
+            />
             </div>
 
             <MessageInput

@@ -246,6 +246,7 @@ pub fn run() {
         .manage(tray::TrayState::default())
         .manage(gaming_mode::GamingModeState::default())
         .manage(native_capture::publisher::NativeCaptureState::default())
+        .manage(native_capture::audio::ProcessLoopbackState::default())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--autostart"]),
@@ -313,6 +314,10 @@ pub fn run() {
                     let _ = window.hide();
                     let _ = window.app_handle().emit("window-hidden-to-tray", ());
                     gaming_mode::apply_tray_hidden_memory_mode(window.app_handle().clone());
+                } else if let Some(loopback_state) =
+                    window.try_state::<native_capture::audio::ProcessLoopbackState>()
+                {
+                    native_capture::audio::stop_process_loopback_sync(&loopback_state);
                 }
             }
             WindowEvent::Focused(true) if window.label() == "main" => {
@@ -334,12 +339,20 @@ pub fn run() {
             native_capture::sources::list_capture_sources_fast,
             native_capture::sources::capture_source_thumbnails,
             native_capture::publisher::start_native_screen_share,
-            native_capture::publisher::stop_native_screen_share
+            native_capture::publisher::stop_native_screen_share,
+            native_capture::audio::check_process_loopback_support,
+            native_capture::audio::start_process_loopback_capture,
+            native_capture::audio::stop_process_loopback_capture
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                if let Some(loopback_state) =
+                    app_handle.try_state::<native_capture::audio::ProcessLoopbackState>()
+                {
+                    native_capture::audio::stop_process_loopback_sync(&loopback_state);
+                }
                 let capture_state = app_handle
                     .state::<native_capture::publisher::NativeCaptureState>()
                     .0

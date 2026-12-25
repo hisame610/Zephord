@@ -24,6 +24,7 @@ import {
   type AudioQuickMenuMode,
 } from "./AudioQuickMenu";
 import { Avatar } from "./Avatar";
+import { QuickStatusPopout } from "./QuickStatusPopout";
 import type { UserSettingsTab } from "./SettingsModal";
 
 interface ServerSidebarProps {
@@ -88,6 +89,9 @@ export function ServerSidebar({
     mode: AudioQuickMenuMode;
     anchorRect: DOMRect;
   } | null>(null);
+  const [statusPopoutRect, setStatusPopoutRect] = useState<DOMRect | null>(
+    null,
+  );
 
   const unreadByChannel = useNotificationStore((s) => s.unreadByChannel);
   const mentionsByChannel = useNotificationStore((s) => s.mentionsByChannel);
@@ -366,8 +370,15 @@ export function ServerSidebar({
         {user && (
           <button
             type="button"
-            title="Cài đặt tài khoản"
+            data-zephord-context="user-status-trigger"
+            title="Cài đặt tài khoản · Chuột phải để đổi trạng thái"
             onClick={() => onOpenUserSettings("account")}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              setStatusPopoutRect((prev) => (prev ? null : rect));
+            }}
             className="mt-1 rounded-full p-0.5 ring-2 ring-[#b545f0]/30 transition hover:ring-[#e879f9]"
           >
             <Avatar
@@ -379,6 +390,13 @@ export function ServerSidebar({
           </button>
         )}
       </div>
+
+      {statusPopoutRect && (
+        <QuickStatusPopout
+          anchorRect={statusPopoutRect}
+          onClose={() => setStatusPopoutRect(null)}
+        />
+      )}
 
       {quickMenu && (
         <AudioQuickMenu

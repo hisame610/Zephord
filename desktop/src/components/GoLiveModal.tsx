@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   AppWindow,
   Gamepad2,
   Loader2,
@@ -7,6 +8,7 @@ import {
   Presentation,
   Radio,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Volume2,
   X,
@@ -14,8 +16,11 @@ import {
 import { formatVietnameseError } from "../lib/errorMessages";
 import {
   captureSourceThumbnails,
+  checkProcessLoopbackSupport,
   isTauriRuntime,
+  isTauriWindows,
   listCaptureSourcesFast,
+  type ProcessLoopbackSupportInfo,
 } from "../lib/tauriBridge";
 import { useAuthStore } from "../stores/authStore";
 import { useVoiceStore } from "../stores/voiceStore";
@@ -28,6 +33,7 @@ let captureSourceCache: {
   thumbnails: Record<string, string>;
   updatedAt: number;
 } | null = null;
+let loopbackSupportCache: ProcessLoopbackSupportInfo | null = null;
 
 interface GoLiveModalProps {
   isOpen: boolean;
@@ -77,14 +83,19 @@ const QUALITY_PILLS: {
 
 export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
   const isDesktop = isTauriRuntime();
+  const isWindowsDesktop = isTauriWindows();
   const token = useAuthStore((s) => s.token);
   const storedQuality = useVoiceStore((s) => s.screenShareQuality);
   const storedAudio = useVoiceStore((s) => s.screenShareAudio);
+  const storedSeparateAudio = useVoiceStore((s) => s.screenShareSeparateAudio);
   const activeChannelName = useVoiceStore((s) => s.activeChannelName);
   const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
   const prewarmScreenToken = useVoiceStore((s) => s.prewarmScreenToken);
   const setScreenShareQuality = useVoiceStore((s) => s.setScreenShareQuality);
   const setScreenShareAudio = useVoiceStore((s) => s.setScreenShareAudio);
+  const setScreenShareSeparateAudio = useVoiceStore(
+    (s) => s.setScreenShareSeparateAudio,
+  );
   const startScreenShare = useVoiceStore((s) => s.startScreenShare);
   const startNativeScreenShare = useVoiceStore(
     (s) => s.startNativeScreenShare,
@@ -95,6 +106,10 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
   );
   const [quality, setQuality] = useState<ScreenShareQuality>(storedQuality);
   const [shareAudio, setShareAudio] = useState(storedAudio);
+  const [separateAudio, setSeparateAudio] = useState(storedSeparateAudio);
+  const [useWebViewFallback, setUseWebViewFallback] = useState(false);
+  const [loopbackSupport, setLoopbackSupport] =
+    useState<ProcessLoopbackSupportInfo | null>(() => loopbackSupportCache);
 
   const [sourceTab, setSourceTab] = useState<"windows" | "screens">("windows");
   const [screens, setScreens] = useState<CaptureSource[]>([]);
@@ -203,7 +218,19 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
     }
     setQuality(storedQuality);
     setShareAudio(storedAudio);
+    setSeparateAudio(storedSeparateAudio);
+    setUseWebViewFallback(false);
     setMode(storedQuality === "1080p30" ? "detail" : "fps");
+
+    let cancelled = false;
+    if (isWindowsDesktop) {
+      void checkProcessLoopbackSupport().then((info) => {
+        loopbackSupportCache = info;
+        if (!cancelled) {
+          setLoopbackSupport(info);
+        }
+      });
+    }
 
     if (isDesktop) {
       if (token) {
@@ -241,12 +268,17 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [
     isOpen,
     storedQuality,
     storedAudio,
+    storedSeparateAudio,
     isDesktop,
+    isWindowsDesktop,
     token,
     prewarmScreenToken,
     refreshSources,
@@ -270,20 +302,26 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
   const selectedSource =
     [...windows, ...screens].find((item) => item.id === selectedSourceId) ??
     null;
+  const effectiveDesktopSource =
+    selectedSource ??
+    screens.find((s) => s.is_primary) ??
+    screens[0] ??
+    windows[0] ??
+    null;
+  const isFullScreenSelected =
+    useWebViewFallback ||
+    !isDesktop ||
+    effectiveDesktopSource?.kind === "screen";
 
   const handleStart = async () => {
-    if (starting || loadingSources) return;
+    if (starting || (isDesktop && !useWebViewFallback && loadingSources)) return;
     setScreenShareQuality(quality);
     setScreenShareAudio(shareAudio);
+    setScreenShareSeparateAudio(separateAudio);
     setSourcesError(null);
 
-    if (isDesktop) {
-      const targetSource =
-        selectedSource ??
-        screens.find((s) => s.is_primary) ??
-        screens[0] ??
-        windows[0] ??
-        null;
+    if (isDesktop && !useWebViewFallback) {
+      const targetSource = effectiveDesktopSource;
       if (!targetSource || !token) {
         setSourcesError("Vui lòng chọn một màn hình hoặc ứng dụng để phát.");
         return;
@@ -312,6 +350,7 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
       await startScreenShare({
         quality,
         audio: shareAudio,
+        separateAudio,
         mode,
       });
       onClose();
@@ -376,47 +415,70 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
           {isDesktop && (
             <section className="space-y-3 rounded-xl border border-purple-500/20 bg-[#1C152B] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 rounded-lg bg-[#120D1B] p-1">
-                  <button
-                    type="button"
-                    onClick={() => setSourceTab("windows")}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                      sourceTab === "windows"
-                        ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] text-white shadow-sm"
-                        : "text-[#B4A7D6] hover:text-white"
-                    }`}
-                  >
-                    <AppWindow className="h-3.5 w-3.5" />
-                    <span>Ứng dụng ({windows.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSourceTab("screens")}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                      sourceTab === "screens"
-                        ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] text-white shadow-sm"
-                        : "text-[#B4A7D6] hover:text-white"
-                    }`}
-                  >
-                    <Monitor className="h-3.5 w-3.5" />
-                    <span>Màn hình ({screens.length})</span>
-                  </button>
-                </div>
+                {!useWebViewFallback ? (
+                  <div className="flex items-center gap-1.5 rounded-lg bg-[#120D1B] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setSourceTab("windows")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                        sourceTab === "windows"
+                          ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] text-white shadow-sm"
+                          : "text-[#B4A7D6] hover:text-white"
+                      }`}
+                    >
+                      <AppWindow className="h-3.5 w-3.5" />
+                      <span>Ứng dụng ({windows.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSourceTab("screens")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                        sourceTab === "screens"
+                          ? "bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] text-white shadow-sm"
+                          : "text-[#B4A7D6] hover:text-white"
+                      }`}
+                    >
+                      <Monitor className="h-3.5 w-3.5" />
+                      <span>Màn hình ({screens.length})</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-xs font-semibold text-[#E9E3F5]">
+                    Chế độ trình chọn màn hình chuẩn của Windows
+                  </div>
+                )}
 
-                <button
-                  type="button"
-                  disabled={loadingSources || loadingThumbnails}
-                  onClick={() => void refreshSources(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/25 bg-[#251C38] px-3 py-1.5 text-xs font-medium text-[#E9E3F5] transition hover:border-[#D946EF] hover:text-white disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${loadingSources || loadingThumbnails ? "animate-spin" : ""}`}
-                  />
-                  <span>Làm mới</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourcesError(null);
+                      setUseWebViewFallback((prev) => !prev);
+                    }}
+                    className="rounded-lg border border-purple-500/20 bg-[#161122] px-2.5 py-1.5 text-[11px] font-medium text-[#B4A7D6] transition hover:border-purple-400/50 hover:text-white"
+                  >
+                    {useWebViewFallback
+                      ? "Dùng bộ quay Native"
+                      : "Trình chọn chuẩn"}
+                  </button>
+
+                  {!useWebViewFallback && (
+                    <button
+                      type="button"
+                      disabled={loadingSources || loadingThumbnails}
+                      onClick={() => void refreshSources(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/25 bg-[#251C38] px-3 py-1.5 text-xs font-medium text-[#E9E3F5] transition hover:border-[#D946EF] hover:text-white disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${loadingSources || loadingThumbnails ? "animate-spin" : ""}`}
+                      />
+                      <span>Làm mới</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {sourceTab === "windows" && (
+              {!useWebViewFallback && sourceTab === "windows" && (
                 <div className="flex items-center gap-2 rounded-lg border border-purple-500/20 bg-[#161122] px-3 py-2 text-[11px] text-[#C4B5FD]">
                   <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#D946EF]" />
                   <span>
@@ -425,13 +487,31 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
                 </div>
               )}
 
+              {!useWebViewFallback &&
+                sourceTab === "screens" &&
+                loopbackSupport?.supported && (
+                  <div className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    <span>
+                      Tách tiếng phòng thoại Zephord (chống vọng) được bật tự động cho toàn màn hình
+                    </span>
+                  </div>
+                )}
+
+              {useWebViewFallback && (
+                <p className="rounded-lg border border-purple-500/20 bg-[#161122] px-3 py-2 text-[11px] leading-relaxed text-[#B4A7D6]">
+                  Sử dụng hộp thoại chọn màn hình chuẩn của Windows/WebView2 khi ứng dụng hoặc trình điều khiển GPU chặn quay Native.
+                </p>
+              )}
+
               {sourcesError && (
                 <div className="rounded-lg border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
                   {sourcesError}
                 </div>
               )}
 
-              {loadingSources && visibleSources.length === 0 ? (
+              {!useWebViewFallback &&
+                (loadingSources && visibleSources.length === 0 ? (
                 <div className="flex items-center justify-center py-10 text-xs text-[#9A8EC2]">
                   <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#D946EF]" />
                   Đang quét màn hình và cửa sổ...
@@ -518,7 +598,7 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
                     );
                   })}
                 </div>
-              )}
+              ))}
             </section>
           )}
 
@@ -672,7 +752,83 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
               </button>
             </label>
 
-            {!isDesktop && (
+            {isWindowsDesktop &&
+              shareAudio &&
+              isFullScreenSelected &&
+              loopbackSupport && (
+                <div className="mt-3 border-t border-purple-500/15 pt-3">
+                  {loopbackSupport.supported ? (
+                    useWebViewFallback ? (
+                      <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/25 bg-[#161122] px-3 py-2.5">
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-semibold text-white">
+                                Tách tiếng phòng thoại Zephord (chống vọng)
+                              </span>
+                              <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300 ring-1 ring-emerald-400/30">
+                                Khuyên dùng
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] leading-relaxed text-[#9A8EC2]">
+                              {separateAudio
+                                ? "Thu âm toàn máy sạch qua WASAPI, tự loại bỏ giọng phòng thoại Zephord."
+                                : "Đang tắt tách tiếng: dùng âm thanh hệ thống mặc định của trình chọn."}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={separateAudio}
+                          onClick={() => setSeparateAudio((prev) => !prev)}
+                          className={`relative h-5 w-9 shrink-0 rounded-full transition ${
+                            separateAudio ? "bg-emerald-500" : "bg-[#34294A]"
+                          }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                              separateAudio ? "translate-x-4" : "translate-x-0"
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-start gap-2.5 rounded-lg border border-emerald-500/25 bg-[#161122] px-3 py-2.5">
+                        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-semibold text-white">
+                              Tách tiếng phòng thoại Zephord (chống vọng)
+                            </span>
+                            <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300 ring-1 ring-emerald-400/30">
+                              Tự động bật
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-[#9A8EC2]">
+                            Luồng Native toàn màn hình đã tự động tách tiếng phòng thoại Zephord để người xem nghe tiếng game/nhạc sạch, không bị vọng giọng.
+                          </p>
+                        </div>
+                      </div>
+                    )
+                  ) : (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
+                      <span>
+                        Đang dùng thu âm hệ thống mặc định:{" "}
+                        {loopbackSupport.reason ||
+                          "Yêu cầu Windows 10 2004 (Build 19041) trở lên và thiết bị phát âm thanh đang hoạt động."}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            {(!isDesktop ||
+              (useWebViewFallback &&
+                (!loopbackSupport?.supported || !separateAudio))) && (
               <p className="mt-2.5 border-t border-purple-500/10 pt-2 text-[11px] leading-relaxed text-[#9A8EC2]">
                 Gợi ý: Ở hộp thoại chọn màn hình/cửa sổ kế tiếp, hãy đánh dấu{" "}
                 <span className="font-medium text-[#E9E3F5]">
@@ -687,11 +843,11 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
         {/* Footer */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-t border-purple-500/15 bg-[#120D1B] px-6 py-4">
           <div className="min-w-0 truncate text-[11px] text-[#9A8EC2]">
-            {isDesktop && selectedSource ? (
+            {isDesktop && !useWebViewFallback && effectiveDesktopSource ? (
               <span>
                 Nguồn đã chọn:{" "}
                 <strong className="text-[#E9E3F5]">
-                  {selectedSource.title}
+                  {effectiveDesktopSource.title}
                 </strong>
               </span>
             ) : (
@@ -714,7 +870,7 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
             </button>
             <button
               type="button"
-              disabled={loadingSources || starting}
+              disabled={(isDesktop && !useWebViewFallback && loadingSources) || starting}
               onClick={() => void handleStart()}
               className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#8B3DFF] to-[#D946EF] px-5 py-2 text-xs font-bold text-white shadow-lg shadow-fuchsia-500/25 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-55"
             >
@@ -725,7 +881,7 @@ export function GoLiveModal({ isOpen, onClose }: GoLiveModalProps) {
               )}
               {starting
                 ? "Đang khởi tạo..."
-                : isDesktop
+                : isDesktop && !useWebViewFallback
                   ? isScreenSharing
                     ? "Chuyển nguồn phát"
                     : "Bắt đầu phát trực tiếp"

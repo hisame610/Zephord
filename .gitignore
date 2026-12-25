@@ -3,6 +3,8 @@
 .env.local
 .env.*
 !.env.example
+scripts/e2e/.env.test.local
+!scripts/e2e/.env.test.example
 *.pem
 *.key
 *.sig

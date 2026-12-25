@@ -227,6 +227,11 @@ pub fn init_tray(app: &tauri::App) -> tauri::Result<()> {
                     let _ = app.emit("tray-set-status", status);
                 }
                 ID_QUIT => {
+                    if let Some(loopback_state) =
+                        app.try_state::<native_capture::audio::ProcessLoopbackState>()
+                    {
+                        native_capture::audio::stop_process_loopback_sync(&loopback_state);
+                    }
                     let capture_state = app
                         .state::<native_capture::publisher::NativeCaptureState>()
                         .0

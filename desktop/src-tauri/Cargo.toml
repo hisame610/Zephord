@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.3.5"
+version = "0.4.0"
 description = "Zephord - Lightweight chat and voice desktop client"
 authors = ["you"]
 edition = "2021"
@@ -34,6 +34,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
