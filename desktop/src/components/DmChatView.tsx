@@ -35,7 +35,6 @@ import {
   Suspense,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -72,7 +71,11 @@ import {
   formatMessageTimestamp,
   isSameLocalDay,
 } from "../lib/dateFormat";
-import { JumpToPresentPill, LoadOlderPill } from "./JumpToPresentPill";
+import {
+  JumpToPresentPill,
+  LoadOlderPill,
+  useMessageScrollAnchor,
+} from "./JumpToPresentPill";
 import { LinkPreviewList } from "./LinkPreviewList";
 import { StandaloneGifMessage } from "./StandaloneGifMessage";
 import { formatMessagePreviewText } from "../lib/voiceMessage";
@@ -1067,7 +1070,6 @@ export function DmChatView() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const highlightTimerRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
@@ -1126,119 +1128,46 @@ export function DmChatView() {
     };
   }, []);
 
-  const [isScrolledUp, setIsScrolledUp] = useState(false);
-  const [scrolledNewCount, setScrolledNewCount] = useState(0);
   const [isJumpingToPresent, setIsJumpingToPresent] = useState(false);
 
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const isNearBottomRef = useRef(true);
-  const isScrolledUpRef = useRef(false);
-  const pendingScrollAdjustRef = useRef<{
-    prevScrollHeight: number;
-    prevScrollTop: number;
-  } | null>(null);
-  const prevLastMessageIdRef = useRef<string | null>(null);
-  const prevChannelRef = useRef<string | null>(null);
-  const prevHasNewerRef = useRef(false);
-
-  useEffect(() => {
-    isNearBottomRef.current = true;
-    isScrolledUpRef.current = false;
-    setIsScrolledUp(false);
-    setScrolledNewCount(0);
-    setIsJumpingToPresent(false);
-    pendingScrollAdjustRef.current = null;
-    prevLastMessageIdRef.current = null;
-    prevHasNewerRef.current = false;
-  }, [activeDmChannelId]);
-
-  useLayoutEffect(() => {
-    const pending = pendingScrollAdjustRef.current;
-    const el = scrollContainerRef.current;
-    if (!pending || !el) return;
-    const diff = el.scrollHeight - pending.prevScrollHeight;
-    if (diff > 0) {
-      el.scrollTop = pending.prevScrollTop + diff;
+  const lastDmMessage = messages[messages.length - 1] ?? null;
+  const hasActiveDmJumpTarget = Boolean(
+    dmScrollTarget && dmScrollTarget.dmChannelId === activeDmChannelId,
+  );
+  const handleLoadNewerDm = useCallback(() => {
+    if (activeChannel) {
+      void loadNewerDmMessages(activeChannel.id, token);
     }
-    pendingScrollAdjustRef.current = null;
-  }, [messages]);
+  }, [activeChannel, loadNewerDmMessages, token]);
 
-  useEffect(() => {
-    const channelChanged = prevChannelRef.current !== activeDmChannelId;
-    if (channelChanged) {
-      prevChannelRef.current = activeDmChannelId;
-      prevLastMessageIdRef.current = null;
-      prevHasNewerRef.current = false;
-      isNearBottomRef.current = true;
-      isScrolledUpRef.current = false;
-      setIsScrolledUp(false);
-      setScrolledNewCount(0);
-      setIsJumpingToPresent(false);
-      pendingScrollAdjustRef.current = null;
-    }
-
-    const wasDetached = prevHasNewerRef.current;
-    prevHasNewerRef.current = hasNewer;
-    const hasActiveJumpTarget = Boolean(
-      dmScrollTarget && dmScrollTarget.dmChannelId === activeDmChannelId,
-    );
-
-    const lastMsg = messages[messages.length - 1] ?? null;
-    const lastId = lastMsg?.id ?? null;
-    if (lastId && lastId !== prevLastMessageIdRef.current) {
-      if (!hasNewer && !wasDetached && !hasActiveJumpTarget) {
-        const isInitialLoad = prevLastMessageIdRef.current === null;
-        const isOwnMessage = Boolean(
-          currentUser?.id && lastMsg?.sender_id === currentUser.id,
-        );
-        if (isInitialLoad || isNearBottomRef.current || isOwnMessage) {
-          messagesEndRef.current?.scrollIntoView({
-            behavior:
-              isInitialLoad || channelChanged || gamingMode ? "auto" : "smooth",
-          });
-          isScrolledUpRef.current = false;
-          setIsScrolledUp(false);
-          setScrolledNewCount(0);
-        } else if (isScrolledUpRef.current) {
-          const prevIdx = messages.findIndex(
-            (m) => m.id === prevLastMessageIdRef.current,
-          );
-          const addedCount = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
-          setScrolledNewCount((prev) => prev + Math.max(1, addedCount));
-        }
-      }
-    }
-    prevLastMessageIdRef.current = lastId;
-  }, [
-    activeDmChannelId,
+  const {
+    isScrolledUp,
+    scrolledNewCount,
+    scrollContainerRef,
+    scrollContentRef,
+    messagesEndRef,
+    scrollToBottom,
+    cancelProgrammaticScroll,
+    capturePrependAnchor,
+    handleScroll: handleDmListScroll,
+    handleWheel: handleDmListWheel,
+  } = useMessageScrollAnchor({
+    channelId: activeDmChannelId,
+    hasActiveChannel: Boolean(activeChannel),
     messages,
-    gamingMode,
-    currentUser?.id,
+    isOwnLastMessage: Boolean(
+      currentUser?.id && lastDmMessage?.sender_id === currentUser.id,
+    ),
     hasNewer,
-    dmScrollTarget,
-  ]);
+    isLoadingNewer,
+    hasActiveJumpTarget: hasActiveDmJumpTarget,
+    gamingMode,
+    onLoadNewer: handleLoadNewerDm,
+  });
 
-  const handleDmListScroll = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (hasNewer) {
-      isNearBottomRef.current = false;
-      if (activeChannel && !isLoadingNewer && distFromBottom < 160) {
-        void loadNewerDmMessages(activeChannel.id, token);
-      }
-      return;
-    }
-    if (distFromBottom > 360 && !isScrolledUpRef.current) {
-      isScrolledUpRef.current = true;
-      setIsScrolledUp(true);
-    } else if (distFromBottom < 120 && isScrolledUpRef.current) {
-      isScrolledUpRef.current = false;
-      setIsScrolledUp(false);
-      setScrolledNewCount(0);
-    }
-    isNearBottomRef.current = distFromBottom < 120;
-  }, [hasNewer, activeChannel, isLoadingNewer, loadNewerDmMessages, token]);
+  useEffect(() => {
+    setIsJumpingToPresent(false);
+  }, [activeDmChannelId]);
 
   const handleJumpToPresent = useCallback(async () => {
     if (!activeChannel) return;
@@ -1247,35 +1176,17 @@ export function DmChatView() {
       setIsJumpingToPresent(true);
       try {
         await jumpDmToPresent(activeChannel.id, token);
-        window.requestAnimationFrame(() => {
-          const el = scrollContainerRef.current;
-          if (el) {
-            el.scrollTo({
-              top: el.scrollHeight,
-              behavior: gamingMode ? "auto" : "smooth",
-            });
-          }
-        });
-        isNearBottomRef.current = true;
-        isScrolledUpRef.current = false;
-        setIsScrolledUp(false);
-        setScrolledNewCount(0);
+        if (!useSocialStore.getState().hasNewerByChannel[activeChannel.id]) {
+          window.requestAnimationFrame(() => {
+            scrollToBottom(!gamingMode);
+          });
+        }
       } finally {
         setIsJumpingToPresent(false);
       }
       return;
     }
-    const el = scrollContainerRef.current;
-    if (el) {
-      el.scrollTo({
-        top: el.scrollHeight,
-        behavior: gamingMode ? "auto" : "smooth",
-      });
-    }
-    isNearBottomRef.current = true;
-    isScrolledUpRef.current = false;
-    setIsScrolledUp(false);
-    setScrolledNewCount(0);
+    scrollToBottom(!gamingMode);
   }, [
     activeChannel,
     hasNewer,
@@ -1283,19 +1194,14 @@ export function DmChatView() {
     jumpDmToPresent,
     token,
     gamingMode,
+    scrollToBottom,
   ]);
 
   const handleLoadOlderDmMessages = useCallback(async () => {
     if (!token || !activeChannel) return;
-    const el = scrollContainerRef.current;
-    if (el) {
-      pendingScrollAdjustRef.current = {
-        prevScrollHeight: el.scrollHeight,
-        prevScrollTop: el.scrollTop,
-      };
-    }
+    capturePrependAnchor();
     await loadOlderDmMessages(token, activeChannel.id);
-  }, [token, activeChannel, loadOlderDmMessages]);
+  }, [token, activeChannel, capturePrependAnchor, loadOlderDmMessages]);
 
   const registerRef = useCallback((id: string, el: HTMLDivElement | null) => {
     if (el) {
@@ -1305,11 +1211,13 @@ export function DmChatView() {
     }
   }, []);
 
-  const scrollToMessage = useCallback((messageId: string) => {
-    if (scrollRafRef.current !== null) {
-      window.cancelAnimationFrame(scrollRafRef.current);
-      scrollRafRef.current = null;
-    }
+  const scrollToMessage = useCallback(
+    (messageId: string) => {
+      cancelProgrammaticScroll();
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
     let attempts = 0;
     const tryScroll = () => {
       scrollRafRef.current = null;
@@ -1332,7 +1240,7 @@ export function DmChatView() {
       }
     };
     scrollRafRef.current = window.requestAnimationFrame(tryScroll);
-  }, []);
+  }, [cancelProgrammaticScroll]);
 
   useEffect(() => {
     if (!dmScrollTarget || dmScrollTarget.dmChannelId !== activeDmChannelId) {
@@ -1355,20 +1263,15 @@ export function DmChatView() {
       return;
     }
     const frame = window.requestAnimationFrame(() => {
-      messagesEndRef.current?.scrollIntoView({
-        behavior: gamingMode ? "auto" : "smooth",
-      });
+      scrollToBottom(!gamingMode);
     });
-    isNearBottomRef.current = true;
-    isScrolledUpRef.current = false;
-    setIsScrolledUp(false);
-    setScrolledNewCount(0);
     clearDmPresentScrollTarget();
     return () => window.cancelAnimationFrame(frame);
   }, [
     dmPresentScrollTarget,
     activeDmChannelId,
     gamingMode,
+    scrollToBottom,
     clearDmPresentScrollTarget,
   ]);
 
@@ -1966,6 +1869,7 @@ export function DmChatView() {
           <div
             ref={scrollContainerRef}
             onScroll={handleDmListScroll}
+            onWheel={handleDmListWheel}
             className="@container flex-1 overflow-y-auto px-4 py-4"
           >
             {hasMore && (
@@ -2001,7 +1905,7 @@ export function DmChatView() {
                 </p>
               </div>
             ) : (
-              <div className="space-y-1">
+              <div ref={scrollContentRef} className="space-y-1">
                 {messages.map((msg, idx) => {
                   const prev = idx > 0 ? messages[idx - 1] : null;
                   const next =
@@ -2100,7 +2004,11 @@ export function DmChatView() {
               </div>
             )}
 
-            <div ref={messagesEndRef} />
+            <div
+              ref={messagesEndRef}
+              className="h-px w-full shrink-0"
+              aria-hidden="true"
+            />
           </div>
 
           <JumpToPresentPill

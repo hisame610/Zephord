@@ -1,4 +1,4 @@
-import { DragEvent, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { DragEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Hash, Inbox, Loader2, Pin, Search, Tv, Upload, Users, Volume2 } from "lucide-react";
 import {
   hasPermission,
@@ -21,7 +21,11 @@ import type {
 import type { LightboxImage } from "./ImageLightbox";
 import { InboxPopover } from "./InboxPopover";
 import { formatDateDivider, isSameLocalDay } from "../lib/dateFormat";
-import { JumpToPresentPill, LoadOlderPill } from "./JumpToPresentPill";
+import {
+  JumpToPresentPill,
+  LoadOlderPill,
+  useMessageScrollAnchor,
+} from "./JumpToPresentPill";
 import { MembersSidebar } from "./MembersSidebar";
 import { MessageInput, type MessageInputHandle } from "./MessageInput";
 import { MessageItem } from "./MessageItem";
@@ -155,25 +159,50 @@ export function ChatArea() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [isScrolledUp, setIsScrolledUp] = useState(false);
-  const [scrolledNewCount, setScrolledNewCount] = useState(0);
   const [isJumpingToPresent, setIsJumpingToPresent] = useState(false);
 
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const isNearBottomRef = useRef(true);
-  const isScrolledUpRef = useRef(false);
-  const pendingScrollAdjustRef = useRef<{
-    prevScrollHeight: number;
-    prevScrollTop: number;
-  } | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const prevLastMessageIdRef = useRef<string | null>(null);
-  const prevHasNewerRef = useRef(false);
   const messageInputRef = useRef<MessageInputHandle | null>(null);
   const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const highlightTimerRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
+
+  const lastMessage = messages[messages.length - 1] ?? null;
+  const hasActiveJumpTarget = Boolean(
+    (scrollTarget && scrollTarget.channelId === activeChannelId) ||
+      (pendingJumpMessage && pendingJumpMessage.channelId === activeChannelId),
+  );
+  const handleLoadNewer = useCallback(() => {
+    if (activeChannelId) {
+      void loadNewerMessages(activeChannelId, token);
+    }
+  }, [activeChannelId, loadNewerMessages, token]);
+
+  const {
+    isScrolledUp,
+    scrolledNewCount,
+    scrollContainerRef,
+    scrollContentRef,
+    messagesEndRef,
+    scrollToBottom,
+    cancelProgrammaticScroll,
+    capturePrependAnchor,
+    handleScroll: handleMessageListScroll,
+    handleWheel: handleMessageListWheel,
+  } = useMessageScrollAnchor({
+    channelId: activeChannelId,
+    hasActiveChannel: Boolean(activeChannel),
+    messages,
+    isOwnLastMessage: Boolean(
+      currentUserId && lastMessage?.author_id === currentUserId,
+    ),
+    hasNewer,
+    isLoadingNewer,
+    hasActiveJumpTarget,
+    gamingMode,
+    layoutKey: rolePreview,
+    onLoadNewer: handleLoadNewer,
+  });
 
   useEffect(() => {
     return () => {
@@ -192,14 +221,7 @@ export function ChatArea() {
     setUploadError(null);
     clearJumpNotice();
     setLightboxIndex(null);
-    setIsScrolledUp(false);
-    setScrolledNewCount(0);
     setIsJumpingToPresent(false);
-    isNearBottomRef.current = true;
-    isScrolledUpRef.current = false;
-    pendingScrollAdjustRef.current = null;
-    prevLastMessageIdRef.current = null;
-    prevHasNewerRef.current = false;
   }, [activeChannelId, clearJumpNotice]);
 
   useEffect(() => {
@@ -207,117 +229,23 @@ export function ChatArea() {
     clearJumpNotice();
   }, [activeServerId, clearJumpNotice]);
 
-  useLayoutEffect(() => {
-    const pending = pendingScrollAdjustRef.current;
-    const el = scrollContainerRef.current;
-    if (!pending || !el) return;
-    const diff = el.scrollHeight - pending.prevScrollHeight;
-    if (diff > 0) {
-      el.scrollTop = pending.prevScrollTop + diff;
-    }
-    pendingScrollAdjustRef.current = null;
-  }, [messages]);
-
-  useEffect(() => {
-    const wasDetached = prevHasNewerRef.current;
-    prevHasNewerRef.current = hasNewer;
-    const hasActiveJumpTarget = Boolean(
-      (scrollTarget && scrollTarget.channelId === activeChannelId) ||
-        (pendingJumpMessage && pendingJumpMessage.channelId === activeChannelId),
-    );
-
-    const lastMsg = messages[messages.length - 1] ?? null;
-    const lastId = lastMsg?.id ?? null;
-    if (lastId && lastId !== prevLastMessageIdRef.current) {
-      if (!hasNewer && !wasDetached && !hasActiveJumpTarget) {
-        const isInitialLoad = prevLastMessageIdRef.current === null;
-        const isOwnMessage = Boolean(
-          currentUserId && lastMsg?.author_id === currentUserId,
-        );
-        if (isInitialLoad || isNearBottomRef.current || isOwnMessage) {
-          messagesEndRef.current?.scrollIntoView({
-            behavior: isInitialLoad || gamingMode ? "auto" : "smooth",
-          });
-          isScrolledUpRef.current = false;
-          setIsScrolledUp(false);
-          setScrolledNewCount(0);
-        } else if (isScrolledUpRef.current) {
-          const prevIdx = messages.findIndex(
-            (m) => m.id === prevLastMessageIdRef.current,
-          );
-          const addedCount = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
-          setScrolledNewCount((prev) => prev + Math.max(1, addedCount));
-        }
-      }
-    }
-    prevLastMessageIdRef.current = lastId;
-  }, [
-    messages,
-    gamingMode,
-    currentUserId,
-    hasNewer,
-    scrollTarget,
-    pendingJumpMessage,
-    activeChannelId,
-  ]);
-
-  const handleMessageListScroll = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (hasNewer) {
-      isNearBottomRef.current = false;
-      if (activeChannelId && !isLoadingNewer && distFromBottom < 160) {
-        void loadNewerMessages(activeChannelId, token);
-      }
-      return;
-    }
-    if (distFromBottom > 360 && !isScrolledUpRef.current) {
-      isScrolledUpRef.current = true;
-      setIsScrolledUp(true);
-    } else if (distFromBottom < 120 && isScrolledUpRef.current) {
-      isScrolledUpRef.current = false;
-      setIsScrolledUp(false);
-      setScrolledNewCount(0);
-    }
-    isNearBottomRef.current = distFromBottom < 120;
-  }, [hasNewer, activeChannelId, isLoadingNewer, loadNewerMessages, token]);
-
   const handleJumpToPresent = useCallback(async () => {
     if (hasNewer && activeChannelId) {
       if (isJumpingToPresent) return;
       setIsJumpingToPresent(true);
       try {
         await jumpToPresent(activeChannelId, token);
-        window.requestAnimationFrame(() => {
-          const el = scrollContainerRef.current;
-          if (el) {
-            el.scrollTo({
-              top: el.scrollHeight,
-              behavior: gamingMode ? "auto" : "smooth",
-            });
-          }
-        });
-        isNearBottomRef.current = true;
-        isScrolledUpRef.current = false;
-        setIsScrolledUp(false);
-        setScrolledNewCount(0);
+        if (!useChatStore.getState().hasNewerByChannel[activeChannelId]) {
+          window.requestAnimationFrame(() => {
+            scrollToBottom(!gamingMode);
+          });
+        }
       } finally {
         setIsJumpingToPresent(false);
       }
       return;
     }
-    const el = scrollContainerRef.current;
-    if (el) {
-      el.scrollTo({
-        top: el.scrollHeight,
-        behavior: gamingMode ? "auto" : "smooth",
-      });
-    }
-    isNearBottomRef.current = true;
-    isScrolledUpRef.current = false;
-    setIsScrolledUp(false);
-    setScrolledNewCount(0);
+    scrollToBottom(!gamingMode);
   }, [
     hasNewer,
     activeChannelId,
@@ -325,19 +253,14 @@ export function ChatArea() {
     jumpToPresent,
     token,
     gamingMode,
+    scrollToBottom,
   ]);
 
   const handleLoadOlderMessages = useCallback(async () => {
     if (!token || !activeChannelId) return;
-    const el = scrollContainerRef.current;
-    if (el) {
-      pendingScrollAdjustRef.current = {
-        prevScrollHeight: el.scrollHeight,
-        prevScrollTop: el.scrollTop,
-      };
-    }
+    capturePrependAnchor();
     await loadOlderMessages(token, activeChannelId);
-  }, [token, activeChannelId, loadOlderMessages]);
+  }, [token, activeChannelId, capturePrependAnchor, loadOlderMessages]);
 
   const channelImages = useMemo<Array<LightboxImage & { id: string }>>(() => {
     const result: Array<LightboxImage & { id: string }> = [];
@@ -384,11 +307,13 @@ export function ChatArea() {
     [],
   );
 
-  const scrollToMessage = useCallback((messageId: string) => {
-    if (scrollRafRef.current !== null) {
-      window.cancelAnimationFrame(scrollRafRef.current);
-      scrollRafRef.current = null;
-    }
+  const scrollToMessage = useCallback(
+    (messageId: string) => {
+      cancelProgrammaticScroll();
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
     let attempts = 0;
     const tryScroll = () => {
       scrollRafRef.current = null;
@@ -413,7 +338,7 @@ export function ChatArea() {
       }
     };
     scrollRafRef.current = window.requestAnimationFrame(tryScroll);
-  }, []);
+  }, [cancelProgrammaticScroll]);
 
   useEffect(() => {
     if (!scrollTarget || scrollTarget.channelId !== activeChannelId) return;
@@ -429,20 +354,15 @@ export function ChatArea() {
       return;
     }
     const frame = window.requestAnimationFrame(() => {
-      messagesEndRef.current?.scrollIntoView({
-        behavior: gamingMode ? "auto" : "smooth",
-      });
+      scrollToBottom(!gamingMode);
     });
-    isNearBottomRef.current = true;
-    isScrolledUpRef.current = false;
-    setIsScrolledUp(false);
-    setScrolledNewCount(0);
     clearPresentScrollTarget();
     return () => window.cancelAnimationFrame(frame);
   }, [
     presentScrollTarget,
     activeChannelId,
     gamingMode,
+    scrollToBottom,
     clearPresentScrollTarget,
   ]);
 
@@ -820,6 +740,7 @@ export function ChatArea() {
             <div
               ref={scrollContainerRef}
               onScroll={handleMessageListScroll}
+              onWheel={handleMessageListWheel}
               className="@container flex-1 overflow-y-auto px-4 py-4"
             >
               {hasMore && (
@@ -857,7 +778,7 @@ export function ChatArea() {
                   . Hãy gửi lời chào đầu tiên!
                 </div>
               ) : (
-                <div className="space-y-1">
+                <div ref={scrollContentRef} className="space-y-1">
                   {messages.map((msg, idx) => {
                     const prev = idx > 0 ? messages[idx - 1] : null;
                     const next =
@@ -940,7 +861,11 @@ export function ChatArea() {
                 </div>
               )}
 
-              <div ref={messagesEndRef} />
+              <div
+                ref={messagesEndRef}
+                className="h-px w-full shrink-0"
+                aria-hidden="true"
+              />
             </div>
 
             <JumpToPresentPill

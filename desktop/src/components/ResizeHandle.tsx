@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 
+const ZEPHORD_COL_RESIZE_SVG = encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M12 4v16M8 12H3m0 0 3-3m-3 3 3 3m10-3h5m0 0-3-3m3 3-3 3" fill="none" stroke="#120a1f" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 4v16" fill="none" stroke="#f0abfc" stroke-width="2" stroke-linecap="round"/><path d="M8 12H3m0 0 3-3m-3 3 3 3m10-3h5m0 0-3-3m3 3-3 3" fill="none" stroke="#c026d3" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 12H4m0 0 2-2m-2 2 2 2m10.5-2H20m0 0-2-2m2 2-2 2" fill="none" stroke="#f0abfc" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+);
+
+const ZEPHORD_COL_RESIZE_CURSOR = `url("data:image/svg+xml,${ZEPHORD_COL_RESIZE_SVG}") 12 12, col-resize`;
+
 interface ResizeHandleProps {
   /** Edge of the panel where the handle sits: "right" for left sidebars, "left" for right panels. */
   edge: "left" | "right";
@@ -47,9 +53,8 @@ export function ResizeHandle({
     let latestWidth = startWidth;
 
     const prevUserSelect = document.body.style.userSelect;
-    const prevCursor = document.body.style.cursor;
     document.body.style.userSelect = "none";
-    document.body.style.cursor = "col-resize";
+    document.body.style.cursor = ZEPHORD_COL_RESIZE_CURSOR;
     setIsDragging(true);
 
     const computeWidth = (clientX: number) => {
@@ -74,7 +79,7 @@ export function ResizeHandle({
         // Ignore
       }
       document.body.style.userSelect = prevUserSelect;
-      document.body.style.cursor = prevCursor;
+      document.body.style.cursor = "";
       setIsDragging(false);
       cleanupRef.current = null;
 
@@ -108,15 +113,24 @@ export function ResizeHandle({
         e.stopPropagation();
         onReset();
       }}
-      className={`group absolute top-0 bottom-0 z-30 w-1.5 cursor-col-resize touch-none ${
-        edge === "right" ? "-right-[3px]" : "-left-[3px]"
+      style={{ cursor: ZEPHORD_COL_RESIZE_CURSOR }}
+      className={`group absolute top-0 bottom-0 z-30 flex w-2 items-center justify-center touch-none ${
+        edge === "right" ? "-right-1" : "-left-1"
       }`}
     >
       <div
-        className={`mx-auto h-full w-[2px] transition-colors duration-150 ${
+        className={`h-full w-[2px] transition-colors duration-150 ${
           isDragging
             ? "bg-[#e879f9] shadow-[0_0_8px_rgba(232,121,249,0.75)]"
             : "bg-transparent group-hover:bg-[#d946ef]/80"
+        }`}
+      />
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute h-8 w-1 rounded-full transition-opacity duration-150 ${
+          isDragging
+            ? "bg-[#f0abfc] opacity-100 shadow-[0_0_8px_rgba(232,121,249,0.9)]"
+            : "bg-[#e879f9]/90 opacity-0 group-hover:opacity-100"
         }`}
       />
     </div>

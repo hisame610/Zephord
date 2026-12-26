@@ -36,6 +36,7 @@ import type {
 } from "../types/api";
 import { Avatar } from "./Avatar";
 import { ResizeHandle } from "./ResizeHandle";
+import { ZephordDatePicker } from "./ZephordDatePicker";
 import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
 
 const PAGE_SIZE = 25;
@@ -704,32 +705,29 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
 
           {isDateRange ? (
             <div className="grid grid-cols-2 gap-1.5">
-              <input
-                type="date"
-                aria-label="Từ ngày"
+              <ZephordDatePicker
+                ariaLabel="Từ ngày"
                 value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                className="w-full min-w-0 rounded-md border border-purple-500/25 bg-[#120d1d] px-2 py-1 text-[11px] text-[#ede9fe] outline-none transition focus:border-[#d946ef] [color-scheme:dark]"
+                onChange={setDateFrom}
+                rangeStart={dateFrom}
+                rangeEnd={dateTo}
               />
-              <input
-                type="date"
-                aria-label="Đến ngày"
+              <ZephordDatePicker
+                ariaLabel="Đến ngày"
                 value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                className="w-full min-w-0 rounded-md border border-purple-500/25 bg-[#120d1d] px-2 py-1 text-[11px] text-[#ede9fe] outline-none transition focus:border-[#d946ef] [color-scheme:dark]"
+                onChange={setDateTo}
+                rangeStart={dateFrom}
+                rangeEnd={dateTo}
               />
             </div>
           ) : (
-            <input
-              type="date"
-              aria-label="Chọn ngày"
+            <ZephordDatePicker
+              ariaLabel="Chọn ngày"
               value={dateFrom}
-              onChange={(e) => {
-                const val = e.target.value;
+              onChange={(val) => {
                 setDateFrom(val);
                 setDateTo(val);
               }}
-              className="w-full rounded-md border border-purple-500/25 bg-[#120d1d] px-2 py-1 text-[11px] text-[#ede9fe] outline-none transition focus:border-[#d946ef] [color-scheme:dark]"
             />
           )}
 

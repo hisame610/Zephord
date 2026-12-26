@@ -1,4 +1,349 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type WheelEvent,
+} from "react";
 import { ChevronDown, ChevronUp, History, Loader2 } from "lucide-react";
+
+export interface UseMessageScrollAnchorOptions {
+  channelId: string | null;
+  hasActiveChannel: boolean;
+  messages: ReadonlyArray<{ id: string }>;
+  isOwnLastMessage: boolean;
+  hasNewer: boolean;
+  isLoadingNewer: boolean;
+  hasActiveJumpTarget: boolean;
+  gamingMode: boolean;
+  layoutKey?: unknown;
+  onLoadNewer: () => void;
+}
+
+export function useMessageScrollAnchor({
+  channelId,
+  hasActiveChannel,
+  messages,
+  isOwnLastMessage,
+  hasNewer,
+  isLoadingNewer,
+  hasActiveJumpTarget,
+  gamingMode,
+  layoutKey,
+  onLoadNewer,
+}: UseMessageScrollAnchorOptions) {
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [scrolledNewCount, setScrolledNewCount] = useState(0);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrollContentRef = useRef<HTMLDivElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const isScrolledUpRef = useRef(false);
+  const programmaticScrollUntilRef = useRef(0);
+  const lastScrollMetricsRef = useRef({ top: 0, height: 0, clientHeight: 0 });
+  const pendingScrollAdjustRef = useRef<{
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
+  const prevChannelIdRef = useRef<string | null>(channelId);
+  const prevLastMessageIdRef = useRef<string | null>(null);
+  const prevHasNewerRef = useRef(false);
+
+  const markAtBottom = useCallback(() => {
+    programmaticScrollUntilRef.current = 0;
+    isNearBottomRef.current = true;
+    isScrolledUpRef.current = false;
+    setIsScrolledUp((prev) => (prev ? false : prev));
+    setScrolledNewCount((prev) => (prev !== 0 ? 0 : prev));
+  }, []);
+
+  const cancelProgrammaticScroll = useCallback(() => {
+    programmaticScrollUntilRef.current = 0;
+  }, []);
+
+  const scrollToBottom = useCallback((smooth: boolean) => {
+    isNearBottomRef.current = true;
+    isScrolledUpRef.current = false;
+    setIsScrolledUp((prev) => (prev ? false : prev));
+    setScrolledNewCount((prev) => (prev !== 0 ? 0 : prev));
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (smooth) {
+      programmaticScrollUntilRef.current = performance.now() + 1200;
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      programmaticScrollUntilRef.current = 0;
+      el.scrollTop = el.scrollHeight;
+    }
+    lastScrollMetricsRef.current = {
+      top: el.scrollTop,
+      height: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+  }, []);
+
+  const capturePrependAnchor = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (el) {
+      pendingScrollAdjustRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+    }
+  }, []);
+
+  useEffect(() => {
+    programmaticScrollUntilRef.current = 0;
+    isNearBottomRef.current = true;
+    isScrolledUpRef.current = false;
+    lastScrollMetricsRef.current = { top: 0, height: 0, clientHeight: 0 };
+    pendingScrollAdjustRef.current = null;
+    prevLastMessageIdRef.current = null;
+    prevHasNewerRef.current = false;
+    setIsScrolledUp(false);
+    setScrolledNewCount(0);
+  }, [channelId]);
+
+  useLayoutEffect(() => {
+    const pending = pendingScrollAdjustRef.current;
+    const el = scrollContainerRef.current;
+    if (!pending || !el) return;
+    const diff = el.scrollHeight - pending.prevScrollHeight;
+    if (diff > 0) {
+      el.scrollTop = pending.prevScrollTop + diff;
+    }
+    pendingScrollAdjustRef.current = null;
+  }, [messages]);
+
+  useEffect(() => {
+    const channelChanged = prevChannelIdRef.current !== channelId;
+    if (channelChanged) {
+      prevChannelIdRef.current = channelId;
+      prevLastMessageIdRef.current = null;
+      prevHasNewerRef.current = false;
+      pendingScrollAdjustRef.current = null;
+      markAtBottom();
+    }
+
+    const wasDetached = prevHasNewerRef.current;
+    prevHasNewerRef.current = hasNewer;
+
+    if (wasDetached && !hasNewer && !hasActiveJumpTarget) {
+      const el = scrollContainerRef.current;
+      if (el) {
+        const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (dist <= 80) {
+          markAtBottom();
+        } else if (dist > 360) {
+          isNearBottomRef.current = false;
+          isScrolledUpRef.current = true;
+          setIsScrolledUp((prev) => (prev ? prev : true));
+        }
+      }
+    }
+
+    const lastId = messages[messages.length - 1]?.id ?? null;
+    if (lastId && lastId !== prevLastMessageIdRef.current) {
+      if (!hasNewer && !wasDetached && !hasActiveJumpTarget) {
+        const isInitialLoad = prevLastMessageIdRef.current === null;
+        if (isInitialLoad || isNearBottomRef.current || isOwnLastMessage) {
+          scrollToBottom(!isInitialLoad && !channelChanged && !gamingMode);
+        } else if (isScrolledUpRef.current) {
+          const prevIdx = messages.findIndex(
+            (m) => m.id === prevLastMessageIdRef.current,
+          );
+          const addedCount = prevIdx >= 0 ? messages.length - 1 - prevIdx : 1;
+          setScrolledNewCount((prev) => prev + Math.max(1, addedCount));
+        }
+      }
+    }
+    prevLastMessageIdRef.current = lastId;
+  }, [
+    channelId,
+    messages,
+    isOwnLastMessage,
+    gamingMode,
+    hasNewer,
+    hasActiveJumpTarget,
+    markAtBottom,
+    scrollToBottom,
+  ]);
+
+  const pinToBottomIfAnchored = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !isNearBottomRef.current || hasNewer || hasActiveJumpTarget) {
+      return;
+    }
+    if (performance.now() < programmaticScrollUntilRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    lastScrollMetricsRef.current = {
+      top: el.scrollTop,
+      height: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+    isScrolledUpRef.current = false;
+    setIsScrolledUp((prev) => (prev ? false : prev));
+    setScrolledNewCount((prev) => (prev !== 0 ? 0 : prev));
+  }, [hasNewer, hasActiveJumpTarget]);
+
+  useLayoutEffect(() => {
+    programmaticScrollUntilRef.current = 0;
+    pinToBottomIfAnchored();
+    const raf = window.requestAnimationFrame(pinToBottomIfAnchored);
+    return () => window.cancelAnimationFrame(raf);
+  }, [gamingMode, channelId, hasActiveChannel, pinToBottomIfAnchored]);
+
+  const hasMessages = messages.length > 0;
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      pinToBottomIfAnchored();
+    });
+    observer.observe(container);
+    if (scrollContentRef.current) {
+      observer.observe(scrollContentRef.current);
+    }
+    return () => observer.disconnect();
+  }, [
+    hasActiveChannel,
+    channelId,
+    hasMessages,
+    layoutKey,
+    pinToBottomIfAnchored,
+  ]);
+
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    const sentinel = messagesEndRef.current;
+    if (
+      !container ||
+      !sentinel ||
+      hasNewer ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries[0]?.isIntersecting) return;
+        const dist =
+          container.scrollHeight -
+          container.scrollTop -
+          container.clientHeight;
+        if (dist <= 96) {
+          markAtBottom();
+        }
+      },
+      { root: container, rootMargin: "0px 0px 64px 0px", threshold: 0 },
+    );
+    io.observe(sentinel);
+    return () => io.disconnect();
+  }, [hasActiveChannel, channelId, hasNewer, messages.length, markAtBottom]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+
+    const prev = lastScrollMetricsRef.current;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+
+    if (
+      programmaticScrollUntilRef.current > 0 &&
+      el.scrollTop < prev.top - 2 &&
+      el.scrollHeight === prev.height &&
+      el.clientHeight === prev.clientHeight
+    ) {
+      programmaticScrollUntilRef.current = 0;
+    }
+
+    if (hasNewer) {
+      lastScrollMetricsRef.current = {
+        top: el.scrollTop,
+        height: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+      isNearBottomRef.current = false;
+      if (channelId && !isLoadingNewer && distFromBottom < 160) {
+        onLoadNewer();
+      }
+      return;
+    }
+
+    if (distFromBottom <= 80) {
+      lastScrollMetricsRef.current = {
+        top: el.scrollTop,
+        height: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+      markAtBottom();
+      return;
+    }
+
+    const sizeChanged =
+      el.scrollHeight !== prev.height || el.clientHeight !== prev.clientHeight;
+    if (
+      isNearBottomRef.current &&
+      sizeChanged &&
+      el.scrollTop >= prev.top - 2
+    ) {
+      if (performance.now() < programmaticScrollUntilRef.current) {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+      lastScrollMetricsRef.current = {
+        top: el.scrollTop,
+        height: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+      isScrolledUpRef.current = false;
+      setIsScrolledUp((prevState) => (prevState ? false : prevState));
+      setScrolledNewCount((prevCount) => (prevCount !== 0 ? 0 : prevCount));
+      return;
+    }
+
+    lastScrollMetricsRef.current = {
+      top: el.scrollTop,
+      height: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+
+    if (performance.now() < programmaticScrollUntilRef.current) {
+      return;
+    }
+
+    isNearBottomRef.current = false;
+    if (distFromBottom > 360) {
+      isScrolledUpRef.current = true;
+      setIsScrolledUp((prevState) => (prevState ? prevState : true));
+    }
+  }, [hasNewer, channelId, isLoadingNewer, onLoadNewer, markAtBottom]);
+
+  const handleWheel = useCallback((e: WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0) {
+      programmaticScrollUntilRef.current = 0;
+    }
+  }, []);
+
+  return {
+    isScrolledUp,
+    scrolledNewCount,
+    scrollContainerRef,
+    scrollContentRef,
+    messagesEndRef,
+    scrollToBottom,
+    cancelProgrammaticScroll,
+    capturePrependAnchor,
+    handleScroll,
+    handleWheel,
+  };
+}
 
 export interface LoadOlderPillProps {
   loading?: boolean;
@@ -51,7 +396,7 @@ export function JumpToPresentPill({
   isGamingMode,
   onClick,
 }: JumpToPresentPillProps) {
-  if (isGamingMode && !visible) {
+  if (!visible) {
     return null;
   }
 
@@ -67,16 +412,12 @@ export function JumpToPresentPill({
 
   const motionClass = isGamingMode
     ? ""
-    : visible
-      ? "transition-all duration-200 ease-out opacity-100 translate-y-0"
-      : "transition-all duration-200 ease-out opacity-0 translate-y-2 pointer-events-none";
+    : "transition-colors duration-150 ease-out";
 
   return (
     <button
       type="button"
-      disabled={loading || !visible}
-      aria-hidden={!visible}
-      tabIndex={visible ? 0 : -1}
+      disabled={loading}
       onClick={onClick}
       className={`absolute bottom-4 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-2 rounded-full border text-xs font-medium disabled:cursor-wait disabled:opacity-80 ${
         isDetached ? "py-1.5 pl-3 pr-1.5" : "px-3.5 py-1.5"
