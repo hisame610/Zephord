@@ -248,7 +248,11 @@ fn validate_attachment_security(
         }
         return Ok("audio/mpeg".to_string());
     }
-    if base_mime == "audio/ogg" || base_mime == "application/ogg" || ext == "ogg" {
+    if base_mime == "audio/ogg"
+        || base_mime == "application/ogg"
+        || ext == "ogg"
+        || ext == "opus"
+    {
         if detect_audio_magic(bytes).map(|(m, _)| m) != Some("audio/ogg") {
             return Err(AppError::BadRequest(
                 "Nội dung tệp không khớp với định dạng âm thanh OGG khai báo.".to_string(),
@@ -272,7 +276,7 @@ fn validate_attachment_security(
         }
         return Ok("audio/mp4".to_string());
     }
-    if base_mime == "audio/webm" || (ext == "webm" && !base_mime.starts_with("video/")) {
+    if base_mime == "audio/webm" || (ext == "webm" && base_mime != "video/webm") {
         if detect_audio_magic(bytes).map(|(m, _)| m) != Some("audio/webm") {
             return Err(AppError::BadRequest(
                 "Nội dung tệp không khớp với định dạng WebM khai báo.".to_string(),
@@ -287,6 +291,14 @@ fn validate_attachment_security(
             ));
         }
         return Ok("video/webm".to_string());
+    }
+    if base_mime == "video/mp4" || ext == "mp4" {
+        if detect_audio_magic(bytes).map(|(m, _)| m) != Some("audio/mp4") {
+            return Err(AppError::BadRequest(
+                "Nội dung tệp không khớp với định dạng MP4 khai báo.".to_string(),
+            ));
+        }
+        return Ok("video/mp4".to_string());
     }
     if base_mime.starts_with("audio/") {
         let (canonical, _) = detect_audio_magic(bytes).ok_or_else(|| {
@@ -622,5 +634,71 @@ mod tests {
         let valid_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
         let ok_res = validate_attachment_security("avatar.png", "image/png", valid_png);
         assert_eq!(ok_res.ok().as_deref(), Some("image/png"));
+    }
+
+    #[test]
+    fn validate_attachment_security_validates_voice_audio_and_blocks_spoofed_webm() {
+        let ebml_webm = b"\x1A\x45\xDF\xA3\x9F\x42\x86\x81\x01";
+        let webm_res =
+            validate_attachment_security("voice.webm", "audio/webm;codecs=opus", ebml_webm);
+        assert_eq!(webm_res.ok().as_deref(), Some("audio/webm"));
+
+        let ogg_opus = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00";
+        let ogg_res =
+            validate_attachment_security("voice.ogg", "audio/ogg;codecs=opus", ogg_opus);
+        assert_eq!(ogg_res.ok().as_deref(), Some("audio/ogg"));
+
+        let m4a_ftyp = b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00";
+        assert_eq!(
+            validate_attachment_security("voice.m4a", "audio/mp4", m4a_ftyp)
+                .ok()
+                .as_deref(),
+            Some("audio/mp4")
+        );
+
+        let mp3_id3 = b"ID3\x03\x00\x00\x00\x00\x00\x00";
+        assert_eq!(
+            validate_attachment_security("voice.mp3", "audio/mpeg", mp3_id3)
+                .ok()
+                .as_deref(),
+            Some("audio/mpeg")
+        );
+
+        let wav_riff = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+        assert_eq!(
+            validate_attachment_security("voice.wav", "audio/wav", wav_riff)
+                .ok()
+                .as_deref(),
+            Some("audio/wav")
+        );
+
+        let spoofed_webm = validate_attachment_security(
+            "voice.webm",
+            "audio/webm;codecs=opus",
+            b"<html><script>alert(1)</script></html>",
+        );
+        assert!(matches!(spoofed_webm, Err(AppError::BadRequest(_))));
+
+        let spoofed_webm_as_mp4 = validate_attachment_security(
+            "voice.webm",
+            "video/mp4",
+            b"<html><script>alert(1)</script></html>",
+        );
+        assert!(matches!(spoofed_webm_as_mp4, Err(AppError::BadRequest(_))));
+
+        let spoofed_mp4 = validate_attachment_security(
+            "clip.mp4",
+            "video/mp4",
+            b"<html><script>alert(1)</script></html>",
+        );
+        assert!(matches!(spoofed_mp4, Err(AppError::BadRequest(_))));
+
+        let valid_mp4 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00";
+        assert_eq!(
+            validate_attachment_security("clip.mp4", "video/mp4", valid_mp4)
+                .ok()
+                .as_deref(),
+            Some("video/mp4")
+        );
     }
 }

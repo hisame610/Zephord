@@ -21,6 +21,7 @@ import {
   Italic,
   Loader2,
   Lock,
+  Mic,
   Paperclip,
   Reply,
   Send,
@@ -58,6 +59,8 @@ import type { EmojiGifTab } from "../lib/quickEmojis";
 const EmojiGifPicker = lazy(() =>
   import("./EmojiPicker").then((m) => ({ default: m.EmojiGifPicker })),
 );
+const VoiceRecorderBar = lazy(() => import("./VoiceRecorderBar"));
+import { formatMessagePreviewText } from "../lib/voiceMessage";
 import { formatFileSize } from "./MessageAttachments";
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -197,6 +200,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     );
     const sendMessage = useChatStore((s) => s.sendMessage);
     const sendTyping = useChatStore((s) => s.sendTyping);
+    const editingMessageId = useChatStore((s) => s.editingMessageId);
 
     const [draft, setDraft] = useState("");
     const [cursorPos, setCursorPos] = useState(0);
@@ -213,6 +217,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     } | null>(null);
     const [pendingFiles, setPendingFiles] = useState<PendingUploadFile[]>([]);
     const [uploadingFiles, setUploadingFiles] = useState(false);
+    const [isRecordingVoice, setIsRecordingVoice] = useState(false);
     const [timeoutRemainingSec, setTimeoutRemainingSec] = useState(0);
 
     useEffect(() => {
@@ -245,7 +250,14 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     useEffect(() => {
       setComposerPicker(null);
       setSelectionRange(null);
+      setIsRecordingVoice(false);
     }, [channelId]);
+
+    useEffect(() => {
+      if (isTimedOutActive || !canSendMessages || !canAttachFiles) {
+        setIsRecordingVoice(false);
+      }
+    }, [isTimedOutActive, canSendMessages, canAttachFiles]);
 
     useEffect(() => {
       return () => {
@@ -588,6 +600,25 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       }
     };
 
+    const handleSendVoiceFile = async (file: File) => {
+      if (!token) {
+        throw new Error("Bạn chưa đăng nhập.");
+      }
+      if (!canSendMessages || !canAttachFiles || isTimedOutActive) {
+        throw new Error("Bạn không có quyền gửi tin nhắn thoại trong kênh này.");
+      }
+      onUploadError(null);
+      const uploaded = await api.uploadFile(token, file);
+      const sent = sendMessage(channelId, "", replyTo, [uploaded]);
+      if (!sent) {
+        throw new Error(
+          "Không thể gửi tin nhắn thoại. Vui lòng kiểm tra kết nối.",
+        );
+      }
+      onCancelReply();
+      setIsRecordingVoice(false);
+    };
+
     const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
       if (mentionOptions.length > 0 && activeMentionMatch) {
         if (e.key === "ArrowDown") {
@@ -854,7 +885,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
                 @{replyTo.author.display_name || replyTo.author.username}
               </strong>
               <span className="truncate text-[#949ba4]">
-                — {replyTo.content || "[Tệp đính kèm]"}
+                — {formatMessagePreviewText(replyTo.content, replyTo.attachments)}
               </span>
             </div>
             <button
@@ -868,6 +899,15 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
           </div>
         )}
 
+        {isRecordingVoice ? (
+          <Suspense fallback={null}>
+            <VoiceRecorderBar
+              channelKey={channelId}
+              onSendFile={handleSendVoiceFile}
+              onCancel={() => setIsRecordingVoice(false)}
+            />
+          </Suspense>
+        ) : (
         <form
           noValidate
           onSubmit={handleSubmit}
@@ -976,6 +1016,25 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
               </Suspense>
             )}
 
+            {canAttachFiles && (
+              <button
+                type="button"
+                disabled={
+                  uploadingFiles ||
+                  Boolean(editingMessageId) ||
+                  wsStatus !== "connected"
+                }
+                title="Ghi tin nhắn thoại"
+                onClick={() => {
+                  setComposerPicker(null);
+                  setIsRecordingVoice(true);
+                }}
+                className="rounded-md p-2 text-[#b5bac1] transition hover:bg-[#4e5058] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Mic className="h-4 w-4" />
+              </button>
+            )}
+
             <button
               type="submit"
               disabled={!canSend}
@@ -990,6 +1049,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
             </button>
           </div>
         </form>
+        )}
       </div>
     );
   },

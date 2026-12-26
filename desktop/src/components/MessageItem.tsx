@@ -22,6 +22,7 @@ const EmojiGifPicker = lazy(() =>
 );
 import { extractStandaloneGifUrl } from "../lib/gifFavorites";
 import { LinkPreviewList } from "./LinkPreviewList";
+import { formatMessagePreviewText } from "../lib/voiceMessage";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
 import { StandaloneGifMessage } from "./StandaloneGifMessage";
@@ -90,6 +91,18 @@ export const MessageItem = memo(function MessageItem({
   );
   const isExternalEditing = useChatStore((s) => s.editingMessageId === msg.id);
   const setEditingMessageId = useChatStore((s) => s.setEditingMessageId);
+  const replyPreviewText = useChatStore((s) => {
+    if (!msg.reply_to) return "";
+    if (msg.reply_to.content.trim()) return msg.reply_to.content;
+    const directAttachments = msg.replyToOriginal?.attachments;
+    if (directAttachments && directAttachments.length > 0) {
+      return formatMessagePreviewText(msg.reply_to.content, directAttachments);
+    }
+    const original = s.messagesByChannel[msg.channel_id]?.find(
+      (m) => m.id === msg.reply_to!.id,
+    );
+    return formatMessagePreviewText(msg.reply_to.content, original?.attachments);
+  });
 
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState("");
@@ -473,7 +486,7 @@ export const MessageItem = memo(function MessageItem({
                 @{msg.reply_to.author_display_name}
               </span>
               <span className="truncate opacity-80">
-                {msg.reply_to.content || "[Tệp đính kèm]"}
+                {replyPreviewText}
               </span>
             </button>
           )}

@@ -6,6 +6,7 @@ import {
   Film,
   ImagePlus,
   Loader2,
+  Mic,
   MonitorPlay,
   Music,
   PanelRight,
@@ -68,6 +69,7 @@ import type { LightboxImage } from "./ImageLightbox";
 import { JumpToPresentPill } from "./JumpToPresentPill";
 import { LinkPreviewList } from "./LinkPreviewList";
 import { StandaloneGifMessage } from "./StandaloneGifMessage";
+import { formatMessagePreviewText } from "../lib/voiceMessage";
 import { MessageAttachments, formatFileSize } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
 import type { DmSearchParticipant } from "./MessageSearchPanel";
@@ -81,6 +83,7 @@ const ImageLightbox = lazy(() =>
 const MessageSearchPanel = lazy(() =>
   import("./MessageSearchPanel").then((m) => ({ default: m.MessageSearchPanel })),
 );
+const VoiceRecorderBar = lazy(() => import("./VoiceRecorderBar"));
 import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
 import { UserProfileCard } from "./UserProfileCard";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
@@ -168,6 +171,14 @@ const DmMessageItem = memo(function DmMessageItem({
   const pinDmMessage = useSocialStore((s) => s.pinDmMessage);
   const unpinDmMessage = useSocialStore((s) => s.unpinDmMessage);
   const setDmJumpNotice = useSocialStore((s) => s.setDmJumpNotice);
+  const replyPreviewText = useSocialStore((s) => {
+    if (!msg.reply_to) return "";
+    if (msg.reply_to.content.trim()) return msg.reply_to.content;
+    const original = s.dmMessagesByChannel[dmChannelId]?.find(
+      (m) => m.id === msg.reply_to!.id,
+    );
+    return formatMessagePreviewText(msg.reply_to.content, original?.attachments);
+  });
 
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState("");
@@ -611,7 +622,7 @@ const DmMessageItem = memo(function DmMessageItem({
                 @{msg.reply_to.sender_display_name}
               </span>
               <span className="truncate opacity-80">
-                {msg.reply_to.content || "[Tệp đính kèm]"}
+                {replyPreviewText}
               </span>
             </button>
           )}
@@ -978,6 +989,7 @@ export function DmChatView() {
   const [cursorPos, setCursorPos] = useState(0);
   const [emojiIndex, setEmojiIndex] = useState(0);
   const [replyTo, setReplyTo] = useState<DmMessage | null>(null);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<PendingUploadItem[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -1073,6 +1085,7 @@ export function DmChatView() {
 
   useEffect(() => {
     setReplyTo(null);
+    setIsRecordingVoice(false);
     setComposerError(null);
     setSocialError(null);
     setEditingMessageId(null);
@@ -1520,6 +1533,26 @@ export function DmChatView() {
     }
   };
 
+  const handleSendVoiceFile = async (file: File) => {
+    if (!token || !activeChannel) {
+      throw new Error("Không thể gửi tin nhắn thoại.");
+    }
+    if (activeChannel.is_blocked_by_me || activeChannel.is_blocked_by_peer) {
+      throw new Error("Không thể gửi tin nhắn cho người dùng này.");
+    }
+    setComposerError(null);
+    setSocialError(null);
+    setEditingMessageId(null);
+    const uploaded = await api.uploadFile(token, file);
+    await sendDmMessage(token, activeChannel.id, {
+      content: "",
+      reply_to_id: replyTo?.id ?? null,
+      attachment_ids: [uploaded.id],
+    });
+    setReplyTo(null);
+    setIsRecordingVoice(false);
+  };
+
   const activeEmojiMatch = useMemo(
     () => findActiveEmojiColonMatch(draft, cursorPos),
     [draft, cursorPos],
@@ -1669,6 +1702,12 @@ export function DmChatView() {
     "Bạn";
   const isBlocked =
     activeChannel.is_blocked_by_me || activeChannel.is_blocked_by_peer;
+
+  useEffect(() => {
+    if (isBlocked) {
+      setIsRecordingVoice(false);
+    }
+  }, [isBlocked]);
   const isInThisDmCall =
     dmCallChannelId === activeChannel.id &&
     (dmCallStatus === "outgoing_ringing" || dmCallStatus === "active");
@@ -2137,7 +2176,10 @@ export function DmChatView() {
                         ? myName
                         : peerName}
                     </strong>
-                    : {replyTo.content || "[Tệp đính kèm]"}
+                    : {formatMessagePreviewText(
+                        replyTo.content,
+                        replyTo.attachments,
+                      )}
                   </span>
                   <button
                     type="button"
@@ -2209,6 +2251,15 @@ export function DmChatView() {
                   </div>
                 )}
 
+                {isRecordingVoice ? (
+                  <Suspense fallback={null}>
+                    <VoiceRecorderBar
+                      channelKey={activeChannel.id}
+                      onSendFile={handleSendVoiceFile}
+                      onCancel={() => setIsRecordingVoice(false)}
+                    />
+                  </Suspense>
+                ) : (
                 <form
                   noValidate
                   onSubmit={(e) => void handleSubmit(e)}
@@ -2306,6 +2357,19 @@ export function DmChatView() {
                   )}
 
                   <button
+                    type="button"
+                    disabled={uploadingFiles || Boolean(editingMessageId)}
+                    title="Ghi tin nhắn thoại"
+                    onClick={() => {
+                      setComposerPicker(null);
+                      setIsRecordingVoice(true);
+                    }}
+                    className="rounded-lg p-1.5 text-[#c4b5fd] transition hover:bg-[#2e2246] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Mic className="h-4 w-4" />
+                  </button>
+
+                  <button
                     type="submit"
                     disabled={
                       uploadingFiles ||
@@ -2322,6 +2386,7 @@ export function DmChatView() {
                   </button>
                 </div>
               </form>
+                )}
               </div>
             </div>
           )}

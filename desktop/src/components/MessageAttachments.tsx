@@ -1,11 +1,11 @@
 import { lazy, Suspense, useState } from "react";
 import {
   Download,
-  FileAudio,
   FileText,
   Film,
   Image as ImageIcon,
 } from "lucide-react";
+import { isAudioAttachment } from "../lib/voiceMessage";
 import { useGamingModeStore } from "../stores/gamingModeStore";
 import type { Attachment } from "../types/api";
 import type { LightboxImage } from "./ImageLightbox";
@@ -13,6 +13,7 @@ import type { LightboxImage } from "./ImageLightbox";
 const ImageLightbox = lazy(() =>
   import("./ImageLightbox").then((m) => ({ default: m.ImageLightbox })),
 );
+const VoiceMessagePlayer = lazy(() => import("./VoiceMessagePlayer"));
 
 interface MessageAttachmentsProps {
   attachments: Attachment[];
@@ -147,30 +148,16 @@ export function MessageAttachments({
             );
           }
 
-          if (mime.startsWith("audio/")) {
+          if (isAudioAttachment(att.filename, att.content_type)) {
             return (
-              <div
-                key={att.id}
-                className="flex w-full max-w-sm flex-col gap-1.5 rounded-lg border border-[#1e1f22] bg-[#2b2d31] p-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <FileAudio className="h-4 w-4 shrink-0 text-[#5865f2]" />
-                    <span className="truncate text-xs font-medium text-white">
-                      {att.filename}
-                    </span>
-                  </div>
-                  <span className="shrink-0 text-[11px] text-[#949ba4]">
-                    {formatFileSize(att.size_bytes)}
-                  </span>
-                </div>
-                <audio
-                  src={att.url}
-                  controls
-                  preload="metadata"
-                  className="h-8 w-full"
+              <Suspense key={att.id} fallback={null}>
+                <VoiceMessagePlayer
+                  id={att.id}
+                  url={att.url}
+                  filename={att.filename}
+                  mimeType={att.content_type}
                 />
-              </div>
+              </Suspense>
             );
           }
 

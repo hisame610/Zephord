@@ -186,14 +186,14 @@ async function uploadRawFile(session, filename, mimeType, content) {
 }
 
 /**
- * Suite 7 — Upload Security (.lnk & spoofed HTML image/png)
+ * Suite 7 — Upload Security (.lnk, spoofed HTML image/png & spoofed HTML audio/webm)
  */
 export async function runSuite7UploadSecurity({ userA, reporter }) {
   const SUITE = "Suite 7";
 
   await reporter.step(
     SUITE,
-    "Upload Security: chặn file .lnk và file <html><script> giả mạo image/png (HTTP 400)",
+    "Upload Security: chặn file .lnk, HTML giả mạo image/png và HTML giả mạo audio/webm (HTTP 400)",
     async () => {
       const lnkRes = await uploadRawFile(
         userA,
@@ -210,6 +210,18 @@ export async function runSuite7UploadSecurity({ userA, reporter }) {
         "<html><script>alert(1)</script></html>"
       );
       assertStatus(spoofRes, 400, "POST /api/v1/uploads (HTML spoofed image/png)");
+
+      const spoofAudioRes = await uploadRawFile(
+        userA,
+        "fake-voice.webm",
+        "audio/webm;codecs=opus",
+        "<html><script>alert(1)</script></html>"
+      );
+      assertStatus(
+        spoofAudioRes,
+        400,
+        "POST /api/v1/uploads (HTML spoofed audio/webm)"
+      );
     }
   );
 }
