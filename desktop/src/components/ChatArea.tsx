@@ -20,7 +20,8 @@ import type {
 } from "../types/api";
 import type { LightboxImage } from "./ImageLightbox";
 import { InboxPopover } from "./InboxPopover";
-import { JumpToPresentPill } from "./JumpToPresentPill";
+import { formatDateDivider, isSameLocalDay } from "../lib/dateFormat";
+import { JumpToPresentPill, LoadOlderPill } from "./JumpToPresentPill";
 import { MembersSidebar } from "./MembersSidebar";
 import { MessageInput, type MessageInputHandle } from "./MessageInput";
 import { MessageItem } from "./MessageItem";
@@ -819,21 +820,17 @@ export function ChatArea() {
             <div
               ref={scrollContainerRef}
               onScroll={handleMessageListScroll}
-              data-chat-scroll-container="true"
-              className="flex-1 overflow-y-auto px-4 py-4"
+              className="@container flex-1 overflow-y-auto px-4 py-4"
             >
               {hasMore && (
                 <div className="mb-4 flex justify-center">
-                  <button
-                    type="button"
-                    disabled={isLoadingMessages}
+                  <LoadOlderPill
+                    loading={isLoadingMessages}
+                    isGamingMode={gamingMode}
                     onClick={() => {
                       void handleLoadOlderMessages();
                     }}
-                    className="rounded-md bg-[#2b2d31] px-3 py-1.5 text-xs font-medium text-[#b5bac1] hover:bg-[#383a40] hover:text-white disabled:opacity-50"
-                  >
-                    {isLoadingMessages ? "Đang tải..." : "Tải tin nhắn cũ hơn"}
-                  </button>
+                  />
                 </div>
               )}
 
@@ -869,8 +866,19 @@ export function ChatArea() {
                     const prevTime = prev ? Date.parse(prev.created_at) : NaN;
                     const nextTime = next ? Date.parse(next.created_at) : NaN;
 
+                    const isSameDayPrev = prev
+                      ? isSameLocalDay(prev.created_at, msg.created_at)
+                      : false;
+                    const isSameDayNext = next
+                      ? isSameLocalDay(msg.created_at, next.created_at)
+                      : false;
+                    const dateDividerLabel = !isSameDayPrev
+                      ? formatDateDivider(msg.created_at)
+                      : "";
+
                     const isGroupedWithPrev = Boolean(
                       prev &&
+                        isSameDayPrev &&
                         prev.author_id === msg.author_id &&
                         !msg.reply_to &&
                         Number.isFinite(msgTime) &&
@@ -880,6 +888,7 @@ export function ChatArea() {
 
                     const isGroupedWithNext = Boolean(
                       next &&
+                        isSameDayNext &&
                         next.author_id === msg.author_id &&
                         !next.reply_to &&
                         Number.isFinite(msgTime) &&
@@ -888,10 +897,19 @@ export function ChatArea() {
                     );
 
                     return (
-                      <MessageItem
-                        key={msg.id}
-                        message={msg}
-                        channelId={activeChannel.id}
+                      <div key={msg.id}>
+                        {dateDividerLabel && (
+                          <div className="my-3 flex select-none items-center gap-3 px-2">
+                            <div className="h-px flex-1 bg-purple-500/20" />
+                            <span className="shrink-0 text-[11px] font-semibold text-[#9a8ec2]">
+                              {dateDividerLabel}
+                            </span>
+                            <div className="h-px flex-1 bg-purple-500/20" />
+                          </div>
+                        )}
+                        <MessageItem
+                          message={msg}
+                          channelId={activeChannel.id}
                         token={token}
                         currentUserId={currentUserId}
                         currentUsername={currentUsername}
@@ -906,9 +924,10 @@ export function ChatArea() {
                         isGroupedWithNext={isGroupedWithNext}
                         onReply={handleReply}
                         onJumpToMessage={handleJumpToChannelMessage}
-                        onOpenImage={handleOpenImage}
-                        registerRef={registerRef}
-                      />
+                          onOpenImage={handleOpenImage}
+                          registerRef={registerRef}
+                        />
+                      </div>
                     );
                   })}
                 </div>

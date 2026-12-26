@@ -8,7 +8,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use dashmap::DashMap;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
@@ -30,7 +30,8 @@ use crate::{
         permissions::{group_reactions_for_user, ReactionRow},
         search::{
             escape_ilike_pattern, normalize_search_query, parse_has_filter,
-            MessageSearchResponse, SearchAuthorSummary, SearchHasFilter,
+            parse_search_date_range, MessageSearchResponse, SearchAuthorSummary,
+            SearchHasFilter,
         },
         uploads::validate_project_storage_url,
     },
@@ -2071,6 +2072,8 @@ pub struct DmMessageSearchQuery {
     pub q: Option<String>,
     pub author_id: Option<Uuid>,
     pub has: Option<String>,
+    pub date_from: Option<String>,
+    pub date_to: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -2090,6 +2093,75 @@ struct DmAuthorRow {
     avatar_url: Option<String>,
 }
 
+fn push_dm_search_where<'a>(
+    qb: &mut QueryBuilder<'a, Postgres>,
+    dm_channel_id: Uuid,
+    q_pattern: Option<&'a str>,
+    author_id: Option<Uuid>,
+    has_filter: Option<SearchHasFilter>,
+    date_from: Option<DateTime<Utc>>,
+    date_to: Option<DateTime<Utc>>,
+) {
+    qb.push(" WHERE m.dm_channel_id = ")
+        .push_bind(dm_channel_id)
+        .push(" AND m.message_type = 'default'");
+
+    if let Some(pattern) = q_pattern {
+        qb.push(" AND m.content ILIKE ")
+            .push_bind(pattern)
+            .push(r#" ESCAPE '\'"#);
+    }
+
+    if let Some(author_id) = author_id {
+        qb.push(" AND m.sender_id = ").push_bind(author_id);
+    }
+
+    if let Some(has) = has_filter {
+        match has {
+            SearchHasFilter::Link => {
+                qb.push(" AND m.content ~* 'https?://'");
+            }
+            SearchHasFilter::File => {
+                qb.push(
+                    r#" AND (
+                        m.attachment_url IS NOT NULL
+                        OR EXISTS (
+                            SELECT 1 FROM attachments a
+                            WHERE a.dm_message_id = m.id
+                              AND a.url IS NOT NULL
+                        )
+                    )"#,
+                );
+            }
+            SearchHasFilter::Image => {
+                qb.push(
+                    r#" AND (
+                        m.attachment_type LIKE 'image/%'
+                        OR m.attachment_url ~* '\.(png|jpe?g|webp|gif)(\?.*)?$'
+                        OR EXISTS (
+                            SELECT 1 FROM attachments a
+                            WHERE a.dm_message_id = m.id
+                              AND (
+                                  a.content_type LIKE 'image/%'
+                                  OR a.url ~* '\.(png|jpe?g|webp|gif)(\?.*)?$'
+                                  OR a.filename ~* '\.(png|jpe?g|webp|gif)$'
+                              )
+                        )
+                    )"#,
+                );
+            }
+        }
+    }
+
+    if let Some(from) = date_from {
+        qb.push(" AND m.created_at >= ").push_bind(from);
+    }
+
+    if let Some(to) = date_to {
+        qb.push(" AND m.created_at <= ").push_bind(to);
+    }
+}
+
 pub async fn search_dm_messages(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -2098,8 +2170,15 @@ pub async fn search_dm_messages(
 ) -> AppResult<Json<MessageSearchResponse<DmMessageSearchItem>>> {
     let q_text = normalize_search_query(query.q.as_deref());
     let has_filter = parse_has_filter(query.has.as_deref())?;
+    let (date_from, date_to) =
+        parse_search_date_range(query.date_from.as_deref(), query.date_to.as_deref())?;
 
-    if q_text.is_none() && query.author_id.is_none() && has_filter.is_none() {
+    if q_text.is_none()
+        && query.author_id.is_none()
+        && has_filter.is_none()
+        && date_from.is_none()
+        && date_to.is_none()
+    {
         return Err(AppError::BadRequest(
             "Vui lòng nhập từ khóa hoặc chọn ít nhất một bộ lọc tìm kiếm.".to_string(),
         ));
@@ -2117,46 +2196,20 @@ pub async fn search_dm_messages(
     }
     let offset = raw_offset;
     let q_pattern = q_text.as_deref().map(escape_ilike_pattern);
-    let has_str = has_filter.map(SearchHasFilter::as_str);
 
-    const WHERE_SQL: &str = r#"
-        WHERE m.dm_channel_id = $1
-          AND m.message_type = 'default'
-          AND ($2::text IS NULL OR m.content ILIKE $2 ESCAPE '\')
-          AND ($3::uuid IS NULL OR m.sender_id = $3)
-          AND (
-              $4::text IS NULL
-              OR ($4 = 'link' AND m.content ~* 'https?://')
-              OR ($4 = 'file' AND (
-                  m.attachment_url IS NOT NULL
-                  OR EXISTS (
-                      SELECT 1 FROM attachments a
-                      WHERE a.dm_message_id = m.id
-                        AND a.url IS NOT NULL
-                  )
-              ))
-              OR ($4 = 'image' AND (
-                  m.attachment_type LIKE 'image/%'
-                  OR m.attachment_url ~* '\.(png|jpe?g|webp|gif)(\?.*)?$'
-                  OR EXISTS (
-                      SELECT 1 FROM attachments a
-                      WHERE a.dm_message_id = m.id
-                        AND (
-                            a.content_type LIKE 'image/%'
-                            OR a.url ~* '\.(png|jpe?g|webp|gif)(\?.*)?$'
-                            OR a.filename ~* '\.(png|jpe?g|webp|gif)$'
-                        )
-                  )
-              ))
-          )
-    "#;
+    let mut count_qb = QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM dm_messages m");
+    push_dm_search_where(
+        &mut count_qb,
+        dm_channel_id,
+        q_pattern.as_deref(),
+        query.author_id,
+        has_filter,
+        date_from,
+        date_to,
+    );
 
-    let count_sql = format!("SELECT COUNT(*) FROM dm_messages m {WHERE_SQL}");
-    let total = sqlx::query_scalar::<_, i64>(&count_sql)
-        .bind(dm_channel_id)
-        .bind(q_pattern.as_deref())
-        .bind(query.author_id)
-        .bind(has_str)
+    let total = count_qb
+        .build_query_scalar::<i64>()
         .fetch_one(&state.pool)
         .await?;
 
@@ -2167,23 +2220,24 @@ pub async fn search_dm_messages(
         }));
     }
 
-    let items_sql = format!(
-        r#"
-        {DM_MESSAGE_SELECT_SQL}
-        {WHERE_SQL}
-        ORDER BY m.created_at DESC
-        LIMIT $5
-        OFFSET $6
-        "#
+    let mut items_qb = QueryBuilder::<Postgres>::new(DM_MESSAGE_SELECT_SQL);
+    push_dm_search_where(
+        &mut items_qb,
+        dm_channel_id,
+        q_pattern.as_deref(),
+        query.author_id,
+        has_filter,
+        date_from,
+        date_to,
     );
+    items_qb
+        .push(" ORDER BY m.created_at DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
 
-    let rows = sqlx::query_as::<_, DmMessageRow>(&items_sql)
-        .bind(dm_channel_id)
-        .bind(q_pattern.as_deref())
-        .bind(query.author_id)
-        .bind(has_str)
-        .bind(limit)
-        .bind(offset)
+    let rows = items_qb
+        .build_query_as::<DmMessageRow>()
         .fetch_all(&state.pool)
         .await?;
 
@@ -2399,5 +2453,26 @@ mod tests {
             ..call
         };
         assert!(validate_dm_call_accept_actor(&active_call, caller_id).is_ok());
+    }
+
+    #[test]
+    fn dm_search_where_omits_ilike_and_preserves_call_card_exclusion() {
+        let now = Utc::now();
+        let mut qb = QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM dm_messages m");
+        push_dm_search_where(
+            &mut qb,
+            Uuid::nil(),
+            None,
+            None,
+            None,
+            Some(now - ChronoDuration::hours(24)),
+            Some(now),
+        );
+        let sql = qb.sql();
+
+        assert!(!sql.contains("ILIKE"));
+        assert!(sql.contains("m.message_type = 'default'"));
+        assert!(sql.contains("m.created_at >="));
+        assert!(sql.contains("m.created_at <="));
     }
 }

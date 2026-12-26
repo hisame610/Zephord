@@ -66,7 +66,13 @@ import {
 import { QUICK_EMOJIS, type EmojiGifTab } from "../lib/quickEmojis";
 import { extractStandaloneGifUrl } from "../lib/gifFavorites";
 import type { LightboxImage } from "./ImageLightbox";
-import { JumpToPresentPill } from "./JumpToPresentPill";
+import {
+  formatDateDivider,
+  formatFullDateTime,
+  formatMessageTimestamp,
+  isSameLocalDay,
+} from "../lib/dateFormat";
+import { JumpToPresentPill, LoadOlderPill } from "./JumpToPresentPill";
 import { LinkPreviewList } from "./LinkPreviewList";
 import { StandaloneGifMessage } from "./StandaloneGifMessage";
 import { formatMessagePreviewText } from "../lib/voiceMessage";
@@ -84,7 +90,9 @@ const MessageSearchPanel = lazy(() =>
   import("./MessageSearchPanel").then((m) => ({ default: m.MessageSearchPanel })),
 );
 const VoiceRecorderBar = lazy(() => import("./VoiceRecorderBar"));
+import { useResizablePanel } from "../hooks/useResizablePanels";
 import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
+import { ResizeHandle } from "./ResizeHandle";
 import { UserProfileCard } from "./UserProfileCard";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 
@@ -96,15 +104,6 @@ interface PendingUploadItem {
   localId: string;
   file: File;
   previewUrl: string | null;
-}
-
-function formatTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString("vi-VN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }
 
 function formatCallCardDuration(secs: number): string {
@@ -186,7 +185,6 @@ const DmMessageItem = memo(function DmMessageItem({
   const [editError, setEditError] = useState<string | null>(null);
   const [pinBusy, setPinBusy] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [pinToolbarInside, setPinToolbarInside] = useState(false);
   const [emojiPickerAnchor, setEmojiPickerAnchor] = useState<{
     rect: DOMRect;
     element: HTMLElement;
@@ -218,24 +216,6 @@ const DmMessageItem = memo(function DmMessageItem({
     [msg.id, registerRef],
   );
 
-  const handleRowMouseEnter = useCallback(() => {
-    const rowEl = rowRef.current;
-    if (!rowEl) return;
-    const scrollEl = rowEl.closest(
-      "[data-chat-scroll-container='true']",
-    ) as HTMLElement | null;
-    if (!scrollEl) {
-      setPinToolbarInside((prev) => (prev ? false : prev));
-      return;
-    }
-    const rowRect = rowEl.getBoundingClientRect();
-    const scrollRect = scrollEl.getBoundingClientRect();
-    const shouldPinInside = rowRect.top - scrollRect.top < 40;
-    setPinToolbarInside((prev) =>
-      prev === shouldPinInside ? prev : shouldPinInside,
-    );
-  }, []);
-
   const toggleEmojiPickerFromButton = useCallback(
     (buttonEl: HTMLButtonElement) => {
       const rect = buttonEl.getBoundingClientRect();
@@ -249,7 +229,8 @@ const DmMessageItem = memo(function DmMessageItem({
   );
 
   const isSelf = currentUserId === msg.sender_id;
-  const timeText = formatTime(msg.created_at);
+  const timeText = formatMessageTimestamp(msg.created_at);
+  const fullTimeTooltip = formatFullDateTime(msg.created_at);
 
   if (msg.message_type === "call") {
     const meta = msg.call_metadata ?? {
@@ -318,7 +299,10 @@ const DmMessageItem = memo(function DmMessageItem({
             {iconNode}
           </span>
           <div className="min-w-0 flex-1 leading-snug">{titleNode}</div>
-          <span className="shrink-0 text-[10px] text-[#9a8ec2]">
+          <span
+            title={fullTimeTooltip}
+            className="shrink-0 text-[10px] text-[#9a8ec2]"
+          >
             {timeText}
           </span>
         </div>
@@ -417,7 +401,6 @@ const DmMessageItem = memo(function DmMessageItem({
   return (
     <div
       ref={setRowRef}
-      onMouseEnter={handleRowMouseEnter}
       className={`zp-msg-row group relative flex flex-col overflow-visible px-2 transition-colors hover:z-20 focus-within:z-20 ${
         emojiPickerAnchor ? "z-30" : ""
       } ${isGroupedWithPrev ? "pt-0.5" : "pt-2.5"} ${
@@ -452,141 +435,10 @@ const DmMessageItem = memo(function DmMessageItem({
           ))}
 
         <div
-          className={`relative flex max-w-[74%] flex-col overflow-visible ${
+          className={`relative flex min-w-0 max-w-[min(50%,540px)] flex-col overflow-visible ${
             isSelf ? "items-end" : "items-start"
           }`}
         >
-          {/* Floating Hover Action Bar */}
-          {!isEditing && (
-            <div
-              className={`absolute z-30 w-max ${
-                emojiPickerAnchor
-                  ? "flex"
-                  : "hidden group-hover:flex group-focus-within:flex"
-              } ${
-                pinToolbarInside ? "top-1" : "-top-4 pb-1.5"
-              } ${isSelf ? "right-0" : "left-0"}`}
-            >
-              <div className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-xl border border-purple-500/30 bg-[#161122] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.68)]">
-                {!isBlocked &&
-                  QUICK_EMOJIS.slice(0, 3).map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      title={`Thả cảm xúc ${emoji}`}
-                      onClick={() => {
-                        if (token) {
-                          void toggleDmReaction(
-                            token,
-                            dmChannelId,
-                            msg.id,
-                            emoji,
-                          );
-                        }
-                      }}
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm transition hover:bg-[#251c38]"
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-
-                {!isBlocked && (
-                  <button
-                    type="button"
-                    title="Chọn biểu cảm khác"
-                    onClick={(e) => toggleEmojiPickerFromButton(e.currentTarget)}
-                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] ${
-                      emojiPickerAnchor
-                        ? "bg-[#2b1a44] text-[#e879f9]"
-                        : "text-[#c4b5fd] hover:text-white"
-                    }`}
-                  >
-                    <SmilePlus className="h-3.5 w-3.5" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  title="Trả lời tin nhắn"
-                  onClick={() => onReply(msg)}
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
-                >
-                  <Reply className="h-3.5 w-3.5" />
-                </button>
-
-                {!isBlocked && (
-                  <button
-                    type="button"
-                    disabled={pinBusy}
-                    title={isPinned ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn"}
-                    onClick={() => {
-                      if (!token || pinBusy) return;
-                      setPinBusy(true);
-                      const action = isPinned
-                        ? unpinDmMessage(token, dmChannelId, msg.id)
-                        : pinDmMessage(token, dmChannelId, msg.id);
-                      void action
-                        .catch((err) => {
-                          setDmJumpNotice(
-                            err instanceof Error && err.message
-                              ? err.message
-                              : isPinned
-                                ? "Không thể bỏ ghim tin nhắn."
-                                : "Không thể ghim tin nhắn.",
-                          );
-                        })
-                        .finally(() => setPinBusy(false));
-                    }}
-                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] disabled:opacity-50 ${
-                      isPinned
-                        ? "text-[#f0b232] hover:text-rose-400"
-                        : "text-[#c4b5fd] hover:text-white"
-                    }`}
-                  >
-                    {isPinned ? (
-                      <PinOff className="h-3.5 w-3.5" />
-                    ) : (
-                      <Pin className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
-
-                {isSelf && (
-                  <button
-                    type="button"
-                    title="Sửa tin nhắn"
-                    onClick={() => {
-                      setIsEditing(true);
-                      setEditingText(msg.content);
-                      onStartEdit?.(msg.id);
-                    }}
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                )}
-
-                {isSelf && (
-                  <button
-                    type="button"
-                    title="Xóa tin nhắn (Giữ Shift để xóa nhanh)"
-                    onClick={(e) => {
-                      if (e.shiftKey) {
-                        if (token) {
-                          void deleteDmMessage(token, dmChannelId, msg.id);
-                        }
-                      } else {
-                        setShowDeleteConfirm(true);
-                      }
-                    }}
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
 
           {!isGroupedWithPrev && (
             <div
@@ -676,40 +528,174 @@ const DmMessageItem = memo(function DmMessageItem({
               )}
             </div>
           ) : (
-            <div
-              className={`max-w-full ${
-                showTextBubble
-                  ? `${bubbleRadiusClass} px-3.5 py-2 ${
-                      isSelf
-                        ? "zp-self-bubble text-white"
-                        : "zp-other-bubble text-[#ede9fe]"
-                    }`
-                  : ""
-              }`}
-            >
-              {standaloneGifUrl ? (
-                <StandaloneGifMessage
-                  gifUrl={standaloneGifUrl}
-                  senderName={senderDisplayName}
-                  createdAt={msg.created_at}
-                />
-              ) : (
-                hasText && (
-                  <MessageContent
-                    content={msg.content}
-                    currentUsername={currentUsername}
-                    isSelf={isSelf}
-                  />
-                )
-              )}
-              {hasAttachments && (
-                <div className={showTextBubble ? "mt-2" : ""}>
-                  <MessageAttachments
-                    attachments={displayAttachments}
-                    onImageClick={onOpenImage}
-                  />
+            <div className="relative flex max-w-full items-center">
+              {/* Side Hover Action Bar */}
+              <div
+                className={`absolute top-1/2 z-20 w-max -translate-y-1/2 @max-[620px]:top-auto @max-[620px]:bottom-full @max-[620px]:translate-y-0 @max-[620px]:pb-1 @max-[620px]:pr-0 @max-[620px]:pl-0 ${
+                  emojiPickerAnchor
+                    ? "flex"
+                    : "hidden group-hover:flex group-focus-within:flex"
+                } ${
+                  isSelf
+                    ? "right-full pr-2 @max-[620px]:right-0 @max-[620px]:left-auto"
+                    : "left-full pl-2 @max-[620px]:left-0 @max-[620px]:right-auto"
+                }`}
+              >
+                <div className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-xl border border-purple-500/30 bg-[#161122] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.68)]">
+                  {!isBlocked &&
+                    QUICK_EMOJIS.slice(0, 3).map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        title={`Thả cảm xúc ${emoji}`}
+                        onClick={() => {
+                          if (token) {
+                            void toggleDmReaction(
+                              token,
+                              dmChannelId,
+                              msg.id,
+                              emoji,
+                            );
+                          }
+                        }}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm transition hover:bg-[#251c38]"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+
+                  {!isBlocked && (
+                    <button
+                      type="button"
+                      title="Chọn biểu cảm khác"
+                      onClick={(e) => toggleEmojiPickerFromButton(e.currentTarget)}
+                      className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] ${
+                        emojiPickerAnchor
+                          ? "bg-[#2b1a44] text-[#e879f9]"
+                          : "text-[#c4b5fd] hover:text-white"
+                      }`}
+                    >
+                      <SmilePlus className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    title="Trả lời tin nhắn"
+                    onClick={() => onReply(msg)}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
+                  >
+                    <Reply className="h-3.5 w-3.5" />
+                  </button>
+
+                  {!isBlocked && (
+                    <button
+                      type="button"
+                      disabled={pinBusy}
+                      title={isPinned ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn"}
+                      onClick={() => {
+                        if (!token || pinBusy) return;
+                        setPinBusy(true);
+                        const action = isPinned
+                          ? unpinDmMessage(token, dmChannelId, msg.id)
+                          : pinDmMessage(token, dmChannelId, msg.id);
+                        void action
+                          .catch((err) => {
+                            setDmJumpNotice(
+                              err instanceof Error && err.message
+                                ? err.message
+                                : isPinned
+                                  ? "Không thể bỏ ghim tin nhắn."
+                                  : "Không thể ghim tin nhắn.",
+                            );
+                          })
+                          .finally(() => setPinBusy(false));
+                      }}
+                      className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] disabled:opacity-50 ${
+                        isPinned
+                          ? "text-[#f0b232] hover:text-rose-400"
+                          : "text-[#c4b5fd] hover:text-white"
+                      }`}
+                    >
+                      {isPinned ? (
+                        <PinOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Pin className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+
+                  {isSelf && (
+                    <button
+                      type="button"
+                      title="Sửa tin nhắn"
+                      onClick={() => {
+                        setIsEditing(true);
+                        setEditingText(msg.content);
+                        onStartEdit?.(msg.id);
+                      }}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  {isSelf && (
+                    <button
+                      type="button"
+                      title="Xóa tin nhắn (Giữ Shift để xóa nhanh)"
+                      onClick={(e) => {
+                        if (e.shiftKey) {
+                          if (token) {
+                            void deleteDmMessage(token, dmChannelId, msg.id);
+                          }
+                        } else {
+                          setShowDeleteConfirm(true);
+                        }
+                      }}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
-              )}
+              </div>
+
+              <div
+                className={`min-w-0 max-w-full break-words [overflow-wrap:anywhere] ${
+                  showTextBubble
+                    ? `${bubbleRadiusClass} px-3.5 py-2 ${
+                        isSelf
+                          ? "zp-self-bubble text-white"
+                          : "zp-other-bubble text-[#ede9fe]"
+                      }`
+                    : ""
+                }`}
+              >
+                {standaloneGifUrl ? (
+                  <StandaloneGifMessage
+                    gifUrl={standaloneGifUrl}
+                    senderName={senderDisplayName}
+                    createdAt={msg.created_at}
+                  />
+                ) : (
+                  hasText && (
+                    <MessageContent
+                      content={msg.content}
+                      currentUsername={currentUsername}
+                      isSelf={isSelf}
+                    />
+                  )
+                )}
+                {hasAttachments && (
+                  <div className={showTextBubble ? "mt-2" : ""}>
+                    <MessageAttachments
+                      attachments={displayAttachments}
+                      onImageClick={onOpenImage}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -779,7 +765,7 @@ const DmMessageItem = memo(function DmMessageItem({
                 isSelf ? "justify-end" : "justify-start"
               }`}
             >
-              <span>{timeText}</span>
+              <span title={fullTimeTooltip}>{timeText}</span>
               {msg.edited_at && <span>(đã sửa)</span>}
               {isPinned && (
                 <span className="inline-flex items-center gap-0.5 rounded bg-[#f0b232]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#f0b232]">
@@ -1010,6 +996,25 @@ export function DmChatView() {
   const [socialError, setSocialError] = useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [isLgViewport, setIsLgViewport] = useState(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(min-width: 1024px)").matches
+      : true,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = () => setIsLgViewport(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  const profilePaneVisible =
+    showProfilePane && !showSearch && !suspendBackgroundUi && isLgViewport;
+  const {
+    width: profilePaneWidth,
+    setWidth: setProfilePaneWidth,
+    resetWidth: resetProfilePaneWidth,
+  } = useResizablePanel("dmProfilePane", profilePaneVisible);
 
   const dmImages = useMemo<Array<LightboxImage & { id: string }>>(() => {
     const result: Array<LightboxImage & { id: string }> = [];
@@ -1961,21 +1966,17 @@ export function DmChatView() {
           <div
             ref={scrollContainerRef}
             onScroll={handleDmListScroll}
-            data-chat-scroll-container="true"
-            className="flex-1 overflow-y-auto px-4 py-4"
+            className="@container flex-1 overflow-y-auto px-4 py-4"
           >
             {hasMore && (
               <div className="mb-4 flex justify-center">
-                <button
-                  type="button"
-                  disabled={isLoadingMessages}
+                <LoadOlderPill
+                  loading={isLoadingMessages}
+                  isGamingMode={gamingMode}
                   onClick={() => {
                     void handleLoadOlderDmMessages();
                   }}
-                  className="rounded-lg bg-[#251c38] px-3 py-1.5 text-xs font-medium text-[#c4b5fd] transition hover:bg-[#2e2246] hover:text-white disabled:opacity-50"
-                >
-                  {isLoadingMessages ? "Đang tải..." : "Tải tin nhắn cũ hơn"}
-                </button>
+                />
               </div>
             )}
 
@@ -2009,8 +2010,19 @@ export function DmChatView() {
                   const prevTime = prev ? Date.parse(prev.created_at) : NaN;
                   const nextTime = next ? Date.parse(next.created_at) : NaN;
 
+                  const isSameDayPrev = prev
+                    ? isSameLocalDay(prev.created_at, msg.created_at)
+                    : false;
+                  const isSameDayNext = next
+                    ? isSameLocalDay(msg.created_at, next.created_at)
+                    : false;
+                  const dateDividerLabel = !isSameDayPrev
+                    ? formatDateDivider(msg.created_at)
+                    : "";
+
                   const isGroupedWithPrev = Boolean(
                     prev &&
+                      isSameDayPrev &&
                       prev.message_type !== "call" &&
                       msg.message_type !== "call" &&
                       prev.sender_id === msg.sender_id &&
@@ -2022,6 +2034,7 @@ export function DmChatView() {
 
                   const isGroupedWithNext = Boolean(
                     next &&
+                      isSameDayNext &&
                       next.message_type !== "call" &&
                       msg.message_type !== "call" &&
                       next.sender_id === msg.sender_id &&
@@ -2034,10 +2047,19 @@ export function DmChatView() {
                   const isSelfMsg = msg.sender_id === currentUser?.id;
 
                   return (
-                    <DmMessageItem
-                      key={msg.id}
-                      message={msg}
-                      dmChannelId={activeChannel.id}
+                    <div key={msg.id}>
+                      {dateDividerLabel && (
+                        <div className="my-3 flex select-none items-center gap-3 px-2">
+                          <div className="h-px flex-1 bg-purple-500/20" />
+                          <span className="shrink-0 text-[11px] font-semibold text-[#9a8ec2]">
+                            {dateDividerLabel}
+                          </span>
+                          <div className="h-px flex-1 bg-purple-500/20" />
+                        </div>
+                      )}
+                      <DmMessageItem
+                        message={msg}
+                        dmChannelId={activeChannel.id}
                       token={token}
                       currentUserId={currentUser?.id ?? null}
                       currentUsername={currentUser?.username ?? null}
@@ -2062,9 +2084,10 @@ export function DmChatView() {
                       }}
                       onJumpToMessage={handleJumpToDmMessage}
                       onOpenProfile={openProfilePopout}
-                      onOpenImage={handleOpenImage}
-                      registerRef={registerRef}
-                    />
+                        onOpenImage={handleOpenImage}
+                        registerRef={registerRef}
+                      />
+                    </div>
                   );
                 })}
               </div>
@@ -2394,8 +2417,18 @@ export function DmChatView() {
         </div>
 
         {/* Right Friend Profile Sidebar */}
-        {showProfilePane && !showSearch && !suspendBackgroundUi && (
-          <aside className="hidden w-[344px] shrink-0 overflow-y-auto border-l border-[#1e1f22] bg-[#161122] p-3 lg:block">
+        {profilePaneVisible && (
+          <aside
+            style={{ width: profilePaneWidth }}
+            className="relative hidden shrink-0 border-l border-[#1e1f22] bg-[#161122] lg:flex lg:flex-col"
+          >
+            <ResizeHandle
+              edge="left"
+              width={profilePaneWidth}
+              onResize={setProfilePaneWidth}
+              onReset={resetProfilePaneWidth}
+            />
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
             <UserProfileCard
               profile={peer}
               className="w-full"
@@ -2557,6 +2590,7 @@ export function DmChatView() {
                 </div>
               }
             />
+            </div>
           </aside>
         )}
 

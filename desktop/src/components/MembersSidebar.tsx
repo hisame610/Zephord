@@ -1,10 +1,12 @@
 import { memo, useEffect, useMemo } from "react";
 import { Clock, Crown, Gamepad2, HeadphoneOff, MicOff } from "lucide-react";
+import { useResizablePanel } from "../hooks/useResizablePanels";
 import { isTimedOut } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import type { Role, ServerMember } from "../types/api";
 import { Avatar } from "./Avatar";
+import { ResizeHandle } from "./ResizeHandle";
 import { getEffectiveCustomStatus } from "./UserProfileCard";
 
 const EMPTY_MEMBERS: ServerMember[] = [];
@@ -151,6 +153,7 @@ export const MembersSidebar = memo(function MembersSidebar({
   serverId,
   ownerId,
 }: MembersSidebarProps) {
+  const { width, setWidth, resetWidth } = useResizablePanel("memberList");
   const token = useAuthStore((s) => s.token);
   const currentUser = useAuthStore((s) => s.user);
   const serverMembers = useChatStore(
@@ -247,7 +250,16 @@ export const MembersSidebar = memo(function MembersSidebar({
   }, [serverMembers, serverRoles]);
 
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col border-l border-purple-500/15 bg-[#161122] select-none">
+    <aside
+      style={{ width }}
+      className="relative flex h-full shrink-0 flex-col border-l border-purple-500/15 bg-[#161122] select-none"
+    >
+      <ResizeHandle
+        edge="left"
+        width={width}
+        onResize={setWidth}
+        onReset={resetWidth}
+      />
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-purple-500/15 px-4">
         <span className="text-xs font-semibold tracking-wide text-[#B4A7D6] uppercase">
           Thành viên — {serverMembers.length}

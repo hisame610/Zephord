@@ -21,8 +21,10 @@ import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSocialStore } from "../stores/useSocialStore";
 import type { DmChannel } from "../types/api";
+import { useResizablePanel } from "../hooks/useResizablePanels";
 import { Avatar } from "./Avatar";
 import { GamingModePill } from "./GamingModePill";
+import { ResizeHandle } from "./ResizeHandle";
 import { UserPanel } from "./UserPanel";
 import { getEffectiveCustomStatus } from "./UserProfileCard";
 
@@ -37,6 +39,7 @@ interface DmRowContextMenuState {
 }
 
 export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
+  const { width, setWidth, resetWidth } = useResizablePanel("leftSidebar");
   const token = useAuthStore((s) => s.token);
   const openProfilePopout = useChatStore((s) => s.openProfilePopout);
 
@@ -163,7 +166,16 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
   }, [dmContextMenu]);
 
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-purple-500/15 bg-[#1c152b]">
+    <aside
+      style={{ width }}
+      className="relative flex h-full shrink-0 flex-col border-r border-purple-500/15 bg-[#1c152b]"
+    >
+      <ResizeHandle
+        edge="right"
+        width={width}
+        onResize={setWidth}
+        onReset={resetWidth}
+      />
       {/* Quick Search Top Bar */}
       <div className="flex h-12 shrink-0 items-center border-b border-purple-500/15 px-3">
         <div className="flex w-full items-center gap-2 rounded-lg border border-purple-500/20 bg-[#120d1d] px-2.5 py-1.5 focus-within:border-[#d946ef]">

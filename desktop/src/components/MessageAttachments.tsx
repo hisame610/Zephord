@@ -99,7 +99,7 @@ export function MessageAttachments({
                     setFallbackLightboxIndex(idx >= 0 ? idx : 0);
                   }
                 }}
-                className="group/img relative overflow-hidden rounded-lg border border-[#1e1f22] bg-[#1e1f22] text-left focus:outline-none"
+                className="group/img relative max-w-full overflow-hidden rounded-lg border border-[#1e1f22] bg-[#1e1f22] text-left focus:outline-none"
                 title={`Phóng to ${att.filename}`}
               >
                 <img
@@ -107,7 +107,7 @@ export function MessageAttachments({
                   alt={att.filename}
                   loading="lazy"
                   decoding="async"
-                  className="max-h-72 max-w-xs object-contain transition group-hover/img:brightness-95 sm:max-w-sm"
+                  className="max-h-72 w-full max-w-[min(100%,24rem)] object-contain transition group-hover/img:brightness-95"
                 />
               </button>
             );
@@ -136,13 +136,13 @@ export function MessageAttachments({
             return (
               <div
                 key={att.id}
-                className="overflow-hidden rounded-lg border border-[#1e1f22] bg-[#1e1f22]"
+                className="max-w-full overflow-hidden rounded-lg border border-[#1e1f22] bg-[#1e1f22]"
               >
                 <video
                   src={att.url}
                   controls
                   preload="metadata"
-                  className="max-h-72 max-w-xs sm:max-w-md"
+                  className="max-h-72 w-full max-w-[min(100%,28rem)]"
                 />
               </div>
             );

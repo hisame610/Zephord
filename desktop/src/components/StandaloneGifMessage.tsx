@@ -55,18 +55,18 @@ export function StandaloneGifMessage({
 
   return (
     <>
-      <div className="group/gif relative inline-block max-w-[320px] max-h-[260px] overflow-hidden rounded-xl border border-purple-500/25 bg-[#120d1d] shadow-[0_6px_20px_rgba(0,0,0,0.4)]">
+      <div className="group/gif relative inline-block max-w-[min(100%,320px)] max-h-[260px] overflow-hidden rounded-xl border border-purple-500/25 bg-[#120d1d] shadow-[0_6px_20px_rgba(0,0,0,0.4)]">
         <button
           type="button"
           onClick={() => setLightboxOpen(true)}
-          className="block max-h-[260px] max-w-[320px] cursor-pointer focus:outline-none"
+          className="block max-h-[260px] max-w-full cursor-pointer focus:outline-none"
           title="Nhấn để xem phóng to GIF"
         >
           <img
             src={gifUrl}
             alt="GIF"
             loading="lazy"
-            className="block max-h-[260px] max-w-[320px] object-contain"
+            className="block max-h-[260px] max-w-full object-contain"
             draggable={false}
           />
         </button>

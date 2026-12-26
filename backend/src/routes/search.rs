@@ -2,7 +2,9 @@ use axum::{
     extract::{Path, Query, State},
     Json,
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, QueryBuilder};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -27,6 +29,8 @@ pub struct ServerMessageSearchQuery {
     pub channel_id: Option<Uuid>,
     pub author_id: Option<Uuid>,
     pub has: Option<String>,
+    pub date_from: Option<String>,
+    pub date_to: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -59,16 +63,6 @@ pub enum SearchHasFilter {
     Link,
 }
 
-impl SearchHasFilter {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Image => "image",
-            Self::File => "file",
-            Self::Link => "link",
-        }
-    }
-}
-
 pub fn normalize_search_query(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
@@ -90,6 +84,44 @@ pub fn parse_has_filter(raw: Option<&str>) -> AppResult<Option<SearchHasFilter>>
     }
 }
 
+fn parse_rfc3339_utc_param(
+    raw: Option<&str>,
+    param_name: &str,
+) -> AppResult<Option<DateTime<Utc>>> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+
+    DateTime::parse_from_rfc3339(trimmed)
+        .map(|dt| Some(dt.with_timezone(&Utc)))
+        .map_err(|_| {
+            AppError::BadRequest(format!(
+                "Tham số '{param_name}' phải đúng định dạng thời gian RFC3339 (ISO-8601)."
+            ))
+        })
+}
+
+pub type SearchDateRange = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+pub fn parse_search_date_range(
+    raw_from: Option<&str>,
+    raw_to: Option<&str>,
+) -> AppResult<SearchDateRange> {
+    let date_from = parse_rfc3339_utc_param(raw_from, "date_from")?;
+    let date_to = parse_rfc3339_utc_param(raw_to, "date_to")?;
+
+    if let (Some(from), Some(to)) = (date_from, date_to) {
+        if from > to {
+            return Err(AppError::BadRequest(
+                "Khoảng thời gian không hợp lệ: 'date_from' không được lớn hơn 'date_to'."
+                    .to_string(),
+            ));
+        }
+    }
+
+    Ok((date_from, date_to))
+}
+
 pub fn escape_ilike_pattern(raw: &str) -> String {
     let mut escaped = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -104,6 +136,68 @@ pub fn escape_ilike_pattern(raw: &str) -> String {
     format!("%{escaped}%")
 }
 
+fn push_server_search_where<'a>(
+    qb: &mut QueryBuilder<'a, Postgres>,
+    target_channel_ids: &'a [Uuid],
+    q_pattern: Option<&'a str>,
+    author_id: Option<Uuid>,
+    has_filter: Option<SearchHasFilter>,
+    date_from: Option<DateTime<Utc>>,
+    date_to: Option<DateTime<Utc>>,
+) {
+    qb.push(" WHERE m.channel_id = ANY(")
+        .push_bind(target_channel_ids)
+        .push(")");
+
+    if let Some(pattern) = q_pattern {
+        qb.push(" AND m.content ILIKE ")
+            .push_bind(pattern)
+            .push(r#" ESCAPE '\'"#);
+    }
+
+    if let Some(author_id) = author_id {
+        qb.push(" AND m.author_id = ").push_bind(author_id);
+    }
+
+    if let Some(has) = has_filter {
+        match has {
+            SearchHasFilter::Link => {
+                qb.push(" AND m.content ~* 'https?://'");
+            }
+            SearchHasFilter::File => {
+                qb.push(
+                    r#" AND EXISTS (
+                        SELECT 1 FROM attachments a
+                        WHERE a.message_id = m.id
+                          AND a.url IS NOT NULL
+                    )"#,
+                );
+            }
+            SearchHasFilter::Image => {
+                qb.push(
+                    r#" AND EXISTS (
+                        SELECT 1 FROM attachments a
+                        WHERE a.message_id = m.id
+                          AND (
+                              a.content_type LIKE 'image/%'
+                              OR a.url ~* '\.(png|jpe?g|webp|gif)(\?.*)?$'
+                              OR a.filename ~* '\.(png|jpe?g|webp|gif)$'
+                          )
+                    )"#,
+                );
+            }
+        }
+    }
+
+    if let Some(from) = date_from {
+        qb.push(" AND m.created_at >= ").push_bind(from);
+    }
+
+    if let Some(to) = date_to {
+        qb.push(" AND m.created_at <= ").push_bind(to);
+    }
+}
+
 pub async fn search_server_messages(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -112,11 +206,15 @@ pub async fn search_server_messages(
 ) -> AppResult<Json<MessageSearchResponse<ServerMessageSearchItem>>> {
     let q_text = normalize_search_query(query.q.as_deref());
     let has_filter = parse_has_filter(query.has.as_deref())?;
+    let (date_from, date_to) =
+        parse_search_date_range(query.date_from.as_deref(), query.date_to.as_deref())?;
 
     if q_text.is_none()
         && query.channel_id.is_none()
         && query.author_id.is_none()
         && has_filter.is_none()
+        && date_from.is_none()
+        && date_to.is_none()
     {
         return Err(AppError::BadRequest(
             "Vui lòng nhập từ khóa hoặc chọn ít nhất một bộ lọc tìm kiếm.".to_string(),
@@ -212,38 +310,20 @@ pub async fn search_server_messages(
     }
     let offset = raw_offset;
     let q_pattern = q_text.as_deref().map(escape_ilike_pattern);
-    let has_str = has_filter.map(SearchHasFilter::as_str);
 
-    const WHERE_SQL: &str = r#"
-        WHERE m.channel_id = ANY($1)
-          AND ($2::text IS NULL OR m.content ILIKE $2 ESCAPE '\')
-          AND ($3::uuid IS NULL OR m.author_id = $3)
-          AND (
-              $4::text IS NULL
-              OR ($4 = 'link' AND m.content ~* 'https?://')
-              OR ($4 = 'file' AND EXISTS (
-                  SELECT 1 FROM attachments a
-                  WHERE a.message_id = m.id
-                    AND a.url IS NOT NULL
-              ))
-              OR ($4 = 'image' AND EXISTS (
-                  SELECT 1 FROM attachments a
-                  WHERE a.message_id = m.id
-                    AND (
-                        a.content_type LIKE 'image/%'
-                        OR a.url ~* '\.(png|jpe?g|webp|gif)(\?.*)?$'
-                        OR a.filename ~* '\.(png|jpe?g|webp|gif)$'
-                    )
-              ))
-          )
-    "#;
+    let mut count_qb = QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM messages m");
+    push_server_search_where(
+        &mut count_qb,
+        &target_channel_ids,
+        q_pattern.as_deref(),
+        query.author_id,
+        has_filter,
+        date_from,
+        date_to,
+    );
 
-    let count_sql = format!("SELECT COUNT(*) FROM messages m {WHERE_SQL}");
-    let total = sqlx::query_scalar::<_, i64>(&count_sql)
-        .bind(&target_channel_ids)
-        .bind(q_pattern.as_deref())
-        .bind(query.author_id)
-        .bind(has_str)
+    let total = count_qb
+        .build_query_scalar::<i64>()
         .fetch_one(&state.pool)
         .await?;
 
@@ -254,23 +334,24 @@ pub async fn search_server_messages(
         }));
     }
 
-    let items_sql = format!(
-        r#"
-        {MESSAGE_SELECT_SQL}
-        {WHERE_SQL}
-        ORDER BY m.created_at DESC
-        LIMIT $5
-        OFFSET $6
-        "#
+    let mut items_qb = QueryBuilder::<Postgres>::new(MESSAGE_SELECT_SQL);
+    push_server_search_where(
+        &mut items_qb,
+        &target_channel_ids,
+        q_pattern.as_deref(),
+        query.author_id,
+        has_filter,
+        date_from,
+        date_to,
     );
+    items_qb
+        .push(" ORDER BY m.created_at DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
 
-    let rows = sqlx::query_as::<_, MessageRow>(&items_sql)
-        .bind(&target_channel_ids)
-        .bind(q_pattern.as_deref())
-        .bind(query.author_id)
-        .bind(has_str)
-        .bind(limit)
-        .bind(offset)
+    let rows = items_qb
+        .build_query_as::<MessageRow>()
         .fetch_all(&state.pool)
         .await?;
 
@@ -290,4 +371,96 @@ pub async fn search_server_messages(
         .collect();
 
     Ok(Json(MessageSearchResponse { total, items }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn parse_search_date_range_accepts_valid_rfc3339_and_converts_to_utc() {
+        let (from, to) = parse_search_date_range(
+            Some("2026-10-04T17:00:00.000Z"),
+            Some("2026-10-05T16:59:59.999Z"),
+        )
+        .expect("valid UTC RFC3339 range");
+
+        assert_eq!(
+            from,
+            Some(Utc.with_ymd_and_hms(2026, 10, 4, 17, 0, 0).unwrap())
+        );
+        assert_eq!(to.unwrap().timestamp_millis(), 1_791_219_599_999);
+
+        let (offset_from, only_to) =
+            parse_search_date_range(Some(" 2026-10-05T00:00:00+07:00 "), Some("   "))
+                .expect("offset RFC3339 + blank date_to");
+        assert_eq!(
+            offset_from,
+            Some(Utc.with_ymd_and_hms(2026, 10, 4, 17, 0, 0).unwrap())
+        );
+        assert_eq!(only_to, None);
+
+        let (empty_from, empty_to) = parse_search_date_range(None, Some("")).expect("empty range");
+        assert_eq!(empty_from, None);
+        assert_eq!(empty_to, None);
+
+        let (eq_from, eq_to) = parse_search_date_range(
+            Some("2026-10-05T12:00:00Z"),
+            Some("2026-10-05T12:00:00Z"),
+        )
+        .expect("equal timestamps are valid");
+        assert_eq!(eq_from, eq_to);
+    }
+
+    #[test]
+    fn parse_search_date_range_rejects_malformed_rfc3339() {
+        for bad in ["2026-10-05", "not-a-date", "2026/10/05T00:00:00Z", "2026-13-40T00:00:00Z"] {
+            assert!(
+                matches!(
+                    parse_search_date_range(Some(bad), None),
+                    Err(AppError::BadRequest(_))
+                ),
+                "expected 400 BadRequest for date_from={bad}"
+            );
+            assert!(
+                matches!(
+                    parse_search_date_range(None, Some(bad)),
+                    Err(AppError::BadRequest(_))
+                ),
+                "expected 400 BadRequest for date_to={bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_search_date_range_rejects_inverted_bounds() {
+        let err = parse_search_date_range(
+            Some("2026-10-05T17:00:00.000Z"),
+            Some("2026-10-05T16:59:59.999Z"),
+        );
+        assert!(matches!(err, Err(AppError::BadRequest(_))));
+
+        // Cross-timezone comparison: 2026-10-05T01:00:00+07:00 == 18:00Z > 17:00Z
+        let tz_err = parse_search_date_range(
+            Some("2026-10-05T01:00:00+07:00"),
+            Some("2026-10-04T17:00:00Z"),
+        );
+        assert!(matches!(tz_err, Err(AppError::BadRequest(_))));
+    }
+
+    #[test]
+    fn server_search_where_omits_ilike_when_query_is_empty() {
+        let channels = [Uuid::nil()];
+        let from = Utc.with_ymd_and_hms(2026, 10, 4, 17, 0, 0).unwrap();
+        let to = Utc.with_ymd_and_hms(2026, 10, 5, 16, 59, 59).unwrap();
+
+        let mut qb = QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM messages m");
+        push_server_search_where(&mut qb, &channels, None, None, None, Some(from), Some(to));
+        let sql = qb.sql();
+
+        assert!(!sql.contains("ILIKE"));
+        assert!(sql.contains("m.created_at >="));
+        assert!(sql.contains("m.created_at <="));
+    }
 }

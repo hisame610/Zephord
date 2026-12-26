@@ -166,7 +166,7 @@ function CodeBlock({
   };
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-lg border border-[#1e1f22] bg-[#0f0b16]">
+    <div className="my-1.5 max-w-full overflow-hidden rounded-lg border border-[#1e1f22] bg-[#0f0b16]">
       <div className="flex items-center justify-between border-b border-[#2b2d31] bg-[#161122] px-3 py-1 text-[11px] text-[#c4b5fd]">
         <span className="font-mono uppercase">{language || "mã"}</span>
         <button
@@ -389,7 +389,7 @@ export const MessageContent = memo(function MessageContent({
     () => ({
       p: ({ children }: ComponentPropsWithoutRef<"p">) => (
         <p
-          className={`whitespace-pre-wrap break-words [&:not(:last-child)]:mb-1.5 ${
+          className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] [&:not(:last-child)]:mb-1.5 ${
             isJumbo ? "text-[38px] leading-[48px]" : ""
           }`}
         >
@@ -445,7 +445,7 @@ export const MessageContent = memo(function MessageContent({
 
   return (
     <div
-      className={`markdown-body break-words text-sm leading-relaxed ${
+      className={`markdown-body min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-sm leading-relaxed ${
         isSelf ? "text-white" : "text-[#ede9fe]"
       }`}
     >

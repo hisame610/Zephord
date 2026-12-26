@@ -1,4 +1,38 @@
-import { ChevronsDown, History, Loader2 } from "lucide-react";
+import { ChevronDown, ChevronUp, History, Loader2 } from "lucide-react";
+
+export interface LoadOlderPillProps {
+  loading?: boolean;
+  isGamingMode: boolean;
+  onClick: () => void;
+}
+
+export function LoadOlderPill({
+  loading = false,
+  isGamingMode,
+  onClick,
+}: LoadOlderPillProps) {
+  const surfaceClass = isGamingMode
+    ? "border-purple-400/40 bg-[#160f26] text-[#ede9fe] hover:border-fuchsia-400/65 hover:bg-[#1f1636]"
+    : "border-purple-400/35 bg-[#160f26]/95 text-[#ede9fe] shadow-[0_8px_20px_rgba(15,10,28,0.55)] hover:border-fuchsia-400/65 hover:bg-[#211738]/95 hover:text-white transition-all duration-200 ease-out";
+
+  return (
+    <button
+      type="button"
+      disabled={loading}
+      onClick={onClick}
+      className={`mx-auto inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium disabled:cursor-wait disabled:opacity-80 ${surfaceClass}`}
+    >
+      {loading ? (
+        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-purple-300" />
+      ) : (
+        <ChevronUp className="h-3.5 w-3.5 shrink-0 text-purple-300" />
+      )}
+      <span className="font-semibold">
+        {loading ? "Đang tải..." : "Tải tin nhắn cũ hơn"}
+      </span>
+    </button>
+  );
+}
 
 export interface JumpToPresentPillProps {
   visible: boolean;
@@ -44,7 +78,7 @@ export function JumpToPresentPill({
       aria-hidden={!visible}
       tabIndex={visible ? 0 : -1}
       onClick={onClick}
-      className={`absolute bottom-4 right-5 z-20 inline-flex items-center gap-2 rounded-full border text-xs font-medium disabled:cursor-wait disabled:opacity-80 ${
+      className={`absolute bottom-4 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-2 rounded-full border text-xs font-medium disabled:cursor-wait disabled:opacity-80 ${
         isDetached ? "py-1.5 pl-3 pr-1.5" : "px-3.5 py-1.5"
       } ${surfaceClass} ${motionClass}`}
     >
@@ -66,13 +100,13 @@ export function JumpToPresentPill({
             {loading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-fuchsia-200" />
             ) : (
-              <ChevronsDown className="h-3.5 w-3.5 text-fuchsia-200" />
+              <ChevronDown className="h-3.5 w-3.5 text-fuchsia-200" />
             )}
           </span>
         </>
       ) : (
         <>
-          <ChevronsDown className="h-3.5 w-3.5 shrink-0 text-purple-300" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-purple-300" />
           <span className="font-semibold">Mới nhất</span>
           {newCount > 0 && (
             <span

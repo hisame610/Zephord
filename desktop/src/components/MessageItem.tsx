@@ -10,6 +10,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import {
+  formatFullDateTime,
+  formatMessageTimestamp,
+} from "../lib/dateFormat";
 import { hasMentionForUser } from "../lib/mentions";
 import { useChatStore } from "../stores/chatStore";
 import type { Attachment, Message } from "../types/api";
@@ -47,15 +51,6 @@ interface MessageItemProps {
   onJumpToMessage: (messageId: string) => void;
   onOpenImage?: (attachment: Attachment) => void;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
-}
-
-function formatTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString("vi-VN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }
 
 export const MessageItem = memo(function MessageItem({
@@ -107,7 +102,6 @@ export const MessageItem = memo(function MessageItem({
   const [isEditing, setIsEditing] = useState(false);
   const [editingText, setEditingText] = useState("");
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [pinToolbarInside, setPinToolbarInside] = useState(false);
   const [emojiPickerAnchor, setEmojiPickerAnchor] = useState<{
     rect: DOMRect;
     element: HTMLElement;
@@ -157,24 +151,6 @@ export const MessageItem = memo(function MessageItem({
     },
     [msg.id, registerRef],
   );
-
-  const handleRowMouseEnter = useCallback(() => {
-    const rowEl = rowRef.current;
-    if (!rowEl) return;
-    const scrollEl = rowEl.closest(
-      "[data-chat-scroll-container='true']",
-    ) as HTMLElement | null;
-    if (!scrollEl) {
-      setPinToolbarInside((prev) => (prev ? false : prev));
-      return;
-    }
-    const rowRect = rowEl.getBoundingClientRect();
-    const scrollRect = scrollEl.getBoundingClientRect();
-    const shouldPinInside = rowRect.top - scrollRect.top < 40;
-    setPinToolbarInside((prev) =>
-      prev === shouldPinInside ? prev : shouldPinInside,
-    );
-  }, []);
 
   const toggleEmojiPickerFromButton = useCallback(
     (buttonEl: HTMLButtonElement) => {
@@ -263,7 +239,11 @@ export const MessageItem = memo(function MessageItem({
     ? "Gửi thất bại"
     : msg.optimistic
       ? "Đang gửi..."
-      : formatTimestamp(msg.created_at);
+      : formatMessageTimestamp(msg.created_at);
+  const fullTimeTooltip =
+    msg.sendFailed || msg.optimistic
+      ? undefined
+      : formatFullDateTime(msg.created_at);
 
   const bubbleRadiusClass = isSelf
     ? `rounded-2xl ${isGroupedWithPrev ? "rounded-tr-md" : ""} ${
@@ -276,7 +256,6 @@ export const MessageItem = memo(function MessageItem({
   return (
     <div
       ref={setRowRef}
-      onMouseEnter={handleRowMouseEnter}
       className={`zp-msg-row group relative flex flex-col overflow-visible px-2 transition-colors hover:z-20 focus-within:z-20 ${
         emojiPickerAnchor ? "z-30" : ""
       } ${
@@ -317,112 +296,10 @@ export const MessageItem = memo(function MessageItem({
 
         {/* Message Stack */}
         <div
-          className={`relative flex max-w-[74%] flex-col overflow-visible ${
+          className={`relative flex min-w-0 max-w-[min(50%,540px)] flex-col overflow-visible ${
             isSelf ? "items-end" : "items-start"
           }`}
         >
-          {/* Floating Hover Action Bar */}
-          {!isEditing && !msg.optimistic && !msg.sendFailed && (
-            <div
-              className={`absolute z-30 w-max ${
-                emojiPickerAnchor
-                  ? "flex"
-                  : "hidden group-hover:flex group-focus-within:flex"
-              } ${
-                pinToolbarInside ? "top-1" : "-top-4 pb-1.5"
-              } ${isSelf ? "right-0" : "left-0"}`}
-            >
-              <div className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-xl border border-purple-500/30 bg-[#161122] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.68)]">
-                {effectiveCanReact &&
-                  QUICK_EMOJIS.slice(0, 3).map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      title={`Thả cảm xúc ${emoji}`}
-                      onClick={() => toggleReaction(channelId, msg.id, emoji)}
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm transition hover:bg-[#251c38]"
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-
-                {effectiveCanReact && (
-                  <button
-                    type="button"
-                    title="Chọn biểu cảm khác"
-                    onClick={(e) => toggleEmojiPickerFromButton(e.currentTarget)}
-                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] ${
-                      emojiPickerAnchor
-                        ? "bg-[#2b1a44] text-[#e879f9]"
-                        : "text-[#c4b5fd] hover:text-white"
-                    }`}
-                  >
-                    <SmilePlus className="h-3.5 w-3.5" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  title="Trả lời tin nhắn"
-                  onClick={() => onReply(msg)}
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
-                >
-                  <Reply className="h-3.5 w-3.5" />
-                </button>
-
-                {canEdit && (
-                  <button
-                    type="button"
-                    title="Sửa tin nhắn"
-                    onClick={startEdit}
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                )}
-
-                {canPin && (
-                  <button
-                    type="button"
-                    title={msg.is_pinned ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn"}
-                    onClick={() => {
-                      if (token) {
-                        void togglePinMessage(token, channelId, msg);
-                      }
-                    }}
-                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] ${
-                      msg.is_pinned
-                        ? "text-[#f0b232]"
-                        : "text-[#c4b5fd] hover:text-white"
-                    }`}
-                  >
-                    {msg.is_pinned ? (
-                      <PinOff className="h-3.5 w-3.5" />
-                    ) : (
-                      <Pin className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
-
-                {canDelete && (
-                  <button
-                    type="button"
-                    title="Xóa tin nhắn (Giữ Shift để xóa nhanh)"
-                    onClick={(e) => {
-                      if (e.shiftKey) {
-                        deleteMessage(msg.id);
-                      } else {
-                        setShowDeleteConfirm(true);
-                      }
-                    }}
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
 
           {/* Author name header on first bubble of group */}
           {!isGroupedWithPrev ? (
@@ -529,45 +406,152 @@ export const MessageItem = memo(function MessageItem({
               </button>
             </div>
           ) : (
-            <div
-              className={`max-w-full ${
-                showTextBubble
-                  ? `${bubbleRadiusClass} px-3.5 py-2 ${
-                      msg.sendFailed
-                        ? "bg-rose-500/15 text-rose-100 ring-1 ring-rose-500/70"
-                        : isSelf
-                          ? "zp-self-bubble text-white"
-                          : isMentioned
-                            ? "zp-other-bubble border-amber-400/60 text-[#ede9fe]"
-                            : "zp-other-bubble text-[#ede9fe]"
-                    }`
-                  : ""
-              }`}
-            >
-              {standaloneGifUrl ? (
-                <StandaloneGifMessage
-                  gifUrl={standaloneGifUrl}
-                  senderName={authorName}
-                  createdAt={msg.created_at}
-                />
-              ) : (
-                hasText && (
-                  <MessageContent
-                    content={msg.content}
-                    currentUsername={currentUsername}
-                    isSelf={isSelf}
-                    serverId={activeServerId}
-                  />
-                )
-              )}
-              {hasAttachments && (
-                <div className={showTextBubble ? "mt-2" : ""}>
-                  <MessageAttachments
-                    attachments={msg.attachments ?? []}
-                    onImageClick={onOpenImage}
-                  />
+            <div className="relative flex max-w-full items-center">
+              {/* Side Hover Action Bar */}
+              {!msg.optimistic && !msg.sendFailed && (
+                <div
+                  className={`absolute top-1/2 z-20 w-max -translate-y-1/2 @max-[620px]:top-auto @max-[620px]:bottom-full @max-[620px]:translate-y-0 @max-[620px]:pb-1 @max-[620px]:pr-0 @max-[620px]:pl-0 ${
+                    emojiPickerAnchor
+                      ? "flex"
+                      : "hidden group-hover:flex group-focus-within:flex"
+                  } ${
+                    isSelf
+                      ? "right-full pr-2 @max-[620px]:right-0 @max-[620px]:left-auto"
+                      : "left-full pl-2 @max-[620px]:left-0 @max-[620px]:right-auto"
+                  }`}
+                >
+                  <div className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-xl border border-purple-500/30 bg-[#161122] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.68)]">
+                    {effectiveCanReact &&
+                      QUICK_EMOJIS.slice(0, 3).map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          title={`Thả cảm xúc ${emoji}`}
+                          onClick={() => toggleReaction(channelId, msg.id, emoji)}
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm transition hover:bg-[#251c38]"
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+
+                    {effectiveCanReact && (
+                      <button
+                        type="button"
+                        title="Chọn biểu cảm khác"
+                        onClick={(e) => toggleEmojiPickerFromButton(e.currentTarget)}
+                        className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] ${
+                          emojiPickerAnchor
+                            ? "bg-[#2b1a44] text-[#e879f9]"
+                            : "text-[#c4b5fd] hover:text-white"
+                        }`}
+                      >
+                        <SmilePlus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      title="Trả lời tin nhắn"
+                      onClick={() => onReply(msg)}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
+                    >
+                      <Reply className="h-3.5 w-3.5" />
+                    </button>
+
+                    {canEdit && (
+                      <button
+                        type="button"
+                        title="Sửa tin nhắn"
+                        onClick={startEdit}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-white"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    {canPin && (
+                      <button
+                        type="button"
+                        title={msg.is_pinned ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn"}
+                        onClick={() => {
+                          if (token) {
+                            void togglePinMessage(token, channelId, msg);
+                          }
+                        }}
+                        className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-[#251c38] ${
+                          msg.is_pinned
+                            ? "text-[#f0b232]"
+                            : "text-[#c4b5fd] hover:text-white"
+                        }`}
+                      >
+                        {msg.is_pinned ? (
+                          <PinOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Pin className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+
+                    {canDelete && (
+                      <button
+                        type="button"
+                        title="Xóa tin nhắn (Giữ Shift để xóa nhanh)"
+                        onClick={(e) => {
+                          if (e.shiftKey) {
+                            deleteMessage(msg.id);
+                          } else {
+                            setShowDeleteConfirm(true);
+                          }
+                        }}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
+
+              <div
+                className={`min-w-0 max-w-full break-words [overflow-wrap:anywhere] ${
+                  showTextBubble
+                    ? `${bubbleRadiusClass} px-3.5 py-2 ${
+                        msg.sendFailed
+                          ? "bg-rose-500/15 text-rose-100 ring-1 ring-rose-500/70"
+                          : isSelf
+                            ? "zp-self-bubble text-white"
+                            : isMentioned
+                              ? "zp-other-bubble border-amber-400/60 text-[#ede9fe]"
+                              : "zp-other-bubble text-[#ede9fe]"
+                      }`
+                    : ""
+                }`}
+              >
+                {standaloneGifUrl ? (
+                  <StandaloneGifMessage
+                    gifUrl={standaloneGifUrl}
+                    senderName={authorName}
+                    createdAt={msg.created_at}
+                  />
+                ) : (
+                  hasText && (
+                    <MessageContent
+                      content={msg.content}
+                      currentUsername={currentUsername}
+                      isSelf={isSelf}
+                      serverId={activeServerId}
+                    />
+                  )
+                )}
+                {hasAttachments && (
+                  <div className={showTextBubble ? "mt-2" : ""}>
+                    <MessageAttachments
+                      attachments={msg.attachments ?? []}
+                      onImageClick={onOpenImage}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -656,7 +640,7 @@ export const MessageItem = memo(function MessageItem({
                   isSelf ? "justify-end" : "justify-start"
                 }`}
               >
-                <span>{timeText}</span>
+                <span title={fullTimeTooltip}>{timeText}</span>
                 {msg.edited_at && <span>(đã sửa)</span>}
               </div>
             )

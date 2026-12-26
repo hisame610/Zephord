@@ -192,7 +192,7 @@ export function VoiceMessagePlayer({
   }
 
   return (
-    <div className="flex w-full max-w-[320px] items-center gap-2.5 rounded-xl border border-purple-500/25 bg-[#1e162e] px-3 py-2 shadow-sm">
+    <div className="flex w-full max-w-[320px] items-center gap-2.5 rounded-xl border border-purple-500/25 bg-[#1e162e] px-3 py-2 shadow-sm [overflow-wrap:normal]">
       <audio
         ref={audioRef}
         src={url}
@@ -272,7 +272,7 @@ export function VoiceMessagePlayer({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onKeyDown={handleWaveformKeyDown}
-          className="flex h-7 cursor-pointer touch-none items-center gap-[3px] focus:outline-none"
+          className="flex h-7 cursor-pointer touch-none items-center gap-[2px] focus:outline-none"
         >
           {bars.map((height, idx) => {
             const barRatio = (idx + 0.5) / bars.length;
@@ -292,7 +292,7 @@ export function VoiceMessagePlayer({
         </div>
 
         <div className="flex items-center justify-between gap-2 text-[11px] leading-none text-[#b8add8]">
-          <span className="tabular-nums">
+          <span className="whitespace-nowrap shrink-0 tabular-nums">
             {formatVoiceDuration(currentTime)} /{" "}
             {formatVoiceDuration(totalDuration)}
           </span>

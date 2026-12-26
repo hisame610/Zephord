@@ -1,4 +1,5 @@
 import {
+  Calendar,
   FileText,
   Hash,
   Image as ImageIcon,
@@ -16,7 +17,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useResizablePanel } from "../hooks/useResizablePanels";
 import { api } from "../lib/api";
+import {
+  formatFullDateTime,
+  formatMessageTimestamp,
+} from "../lib/dateFormat";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
@@ -29,6 +35,7 @@ import type {
   ServerMessageSearchItem,
 } from "../types/api";
 import { Avatar } from "./Avatar";
+import { ResizeHandle } from "./ResizeHandle";
 import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
 
 const PAGE_SIZE = 25;
@@ -78,26 +85,27 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function formatSearchTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
+function toLocalYyyyMmDd(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
-  const time = date.toLocaleTimeString("vi-VN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  if (sameDay) return `Hôm nay ${time}`;
-  const day = date.toLocaleDateString("vi-VN", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-  return `${day} ${time}`;
+function localDateBoundaryIso(
+  yyyyMmDd: string,
+  boundary: "start" | "end",
+): string | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(yyyyMmDd);
+  if (!match) return undefined;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const dt =
+    boundary === "start"
+      ? new Date(y, m - 1, d, 0, 0, 0, 0)
+      : new Date(y, m - 1, d, 23, 59, 59, 999);
+  return Number.isNaN(dt.getTime()) ? undefined : dt.toISOString();
 }
 
 function buildSnippet(content: string, query: string): string {
@@ -150,11 +158,15 @@ function renderHighlightedText(content: string, query: string): ReactNode {
 export function MessageSearchPanel(props: MessageSearchPanelProps) {
   const { mode, focusSignal, onClose } = props;
   const token = useAuthStore((s) => s.token);
+  const { width, setWidth, resetWidth } = useResizablePanel("searchPanel");
 
   const [query, setQuery] = useState("");
   const [hasFilter, setHasFilter] = useState<SearchHasFilter | null>(null);
   const [authorId, setAuthorId] = useState("");
   const [channelScopeId, setChannelScopeId] = useState("");
+  const [isDateRange, setIsDateRange] = useState(false);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
 
   const [serverItems, setServerItems] = useState<ServerMessageSearchItem[]>([]);
   const [dmItems, setDmItems] = useState<DmMessageSearchItem[]>([]);
@@ -172,7 +184,9 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const requestIdRef = useRef(0);
-  const skipNextDebounceRef = useRef(false);
+  const debounceTimerRef = useRef<number | null>(null);
+  const didMountQueryRef = useRef(false);
+  const didMountFiltersRef = useRef(false);
 
   const serverId = mode === "server" ? props.serverId : null;
   const dmChannelId = mode === "dm" ? props.dmChannelId : null;
@@ -197,7 +211,14 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
   }, [onClose]);
 
   useEffect(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     requestIdRef.current += 1;
+    setQuery("");
+    setHasFilter(null);
+    setActiveQueryForHighlight("");
     setServerItems([]);
     setDmItems([]);
     setTotal(0);
@@ -205,18 +226,50 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
     setError(null);
     setChannelScopeId("");
     setAuthorId("");
+    setDateFrom("");
+    setDateTo("");
+    setIsDateRange(false);
   }, [serverId, dmChannelId]);
 
-  const hasActiveCriteria = Boolean(
-    query.trim() || hasFilter || authorId || (mode === "server" && channelScopeId),
+  const resolvedDateRange = useMemo(() => {
+    const rawFrom = dateFrom.trim();
+    const rawTo = isDateRange ? dateTo.trim() : rawFrom;
+    if (!rawFrom && !rawTo) {
+      return { date_from: undefined, date_to: undefined };
+    }
+    let fromKey = rawFrom;
+    let toKey = rawTo;
+    if (fromKey && toKey && fromKey > toKey) {
+      [fromKey, toKey] = [toKey, fromKey];
+    }
+    return {
+      date_from: fromKey ? localDateBoundaryIso(fromKey, "start") : undefined,
+      date_to: toKey ? localDateBoundaryIso(toKey, "end") : undefined,
+    };
+  }, [dateFrom, dateTo, isDateRange]);
+
+  const hasDateFilter = Boolean(
+    resolvedDateRange.date_from || resolvedDateRange.date_to,
   );
+  const hasAnyFilter = Boolean(
+    hasFilter ||
+      authorId ||
+      (mode === "server" && channelScopeId) ||
+      hasDateFilter,
+  );
+  const hasActiveCriteria = Boolean(query.trim() || hasAnyFilter);
 
   const runSearch = useCallback(
     async (opts?: { append?: boolean; offset?: number }) => {
       if (!token) return;
       const trimmed = query.trim();
       const hasCriteria = Boolean(
-        trimmed || hasFilter || authorId || (mode === "server" && channelScopeId),
+        trimmed ||
+          hasFilter ||
+          authorId ||
+          (mode === "server" && channelScopeId) ||
+          resolvedDateRange.date_from ||
+          resolvedDateRange.date_to,
       );
 
       if (!hasCriteria) {
@@ -250,6 +303,8 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
             channel_id: channelScopeId || undefined,
             author_id: authorId || undefined,
             has: hasFilter ?? undefined,
+            date_from: resolvedDateRange.date_from,
+            date_to: resolvedDateRange.date_to,
             limit: PAGE_SIZE,
             offset,
           });
@@ -267,6 +322,8 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
             q: trimmed || undefined,
             author_id: authorId || undefined,
             has: hasFilter ?? undefined,
+            date_from: resolvedDateRange.date_from,
+            date_to: resolvedDateRange.date_to,
             limit: PAGE_SIZE,
             offset,
           });
@@ -290,48 +347,84 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
         }
       }
     },
-    [token, query, hasFilter, authorId, mode, channelScopeId, props],
+    [
+      token,
+      query,
+      hasFilter,
+      authorId,
+      mode,
+      channelScopeId,
+      resolvedDateRange,
+      props,
+    ],
   );
 
-  // Debounce keyword typing (~350ms), immediate when filters change
-  useEffect(() => {
-    if (skipNextDebounceRef.current) {
-      skipNextDebounceRef.current = false;
-      return;
-    }
-    if (!hasActiveCriteria) {
-      requestIdRef.current += 1;
-      setServerItems([]);
-      setDmItems([]);
-      setTotal(0);
-      setHasSearched(false);
-      setError(null);
-      setIsSearching(false);
-      setActiveQueryForHighlight("");
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      void runSearch({ append: false, offset: 0 });
-    }, DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [query, hasActiveCriteria, runSearch]);
+  const runSearchRef = useRef(runSearch);
+  runSearchRef.current = runSearch;
+  const hasActiveCriteriaRef = useRef(hasActiveCriteria);
+  hasActiveCriteriaRef.current = hasActiveCriteria;
 
-  const prevFiltersRef = useRef({ hasFilter, authorId, channelScopeId });
+  // Debounce keyword typing (~350ms), skipping initial mount
   useEffect(() => {
-    const prev = prevFiltersRef.current;
-    if (
-      prev.hasFilter === hasFilter &&
-      prev.authorId === authorId &&
-      prev.channelScopeId === channelScopeId
-    ) {
+    if (!didMountQueryRef.current) {
+      didMountQueryRef.current = true;
       return;
     }
-    prevFiltersRef.current = { hasFilter, authorId, channelScopeId };
-    if (hasActiveCriteria) {
-      skipNextDebounceRef.current = true;
-      void runSearch({ append: false, offset: 0 });
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
     }
-  }, [hasFilter, authorId, channelScopeId, hasActiveCriteria, runSearch]);
+    if (!hasActiveCriteriaRef.current) {
+      void runSearchRef.current({ append: false, offset: 0 });
+      return;
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      void runSearchRef.current({ append: false, offset: 0 });
+    }, DEBOUNCE_MS);
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [query]);
+
+  // Immediate search when filters change, without triggering a duplicate debounce
+  useEffect(() => {
+    if (!didMountFiltersRef.current) {
+      didMountFiltersRef.current = true;
+      return;
+    }
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    void runSearchRef.current({ append: false, offset: 0 });
+  }, [hasFilter, authorId, channelScopeId, dateFrom, dateTo, isDateRange]);
+
+  const applyQuickDate = (daysAgo: number) => {
+    const target = new Date();
+    target.setDate(target.getDate() - daysAgo);
+    const key = toLocalYyyyMmDd(target);
+    setIsDateRange(false);
+    setDateFrom(key);
+    setDateTo(key);
+  };
+
+  const clearDateFilter = () => {
+    setDateFrom("");
+    setDateTo("");
+  };
+
+  const clearAllFilters = () => {
+    setHasFilter(null);
+    setAuthorId("");
+    setChannelScopeId("");
+    setDateFrom("");
+    setDateTo("");
+    setIsDateRange(false);
+  };
 
   const authorOptions: ZephordSelectOption[] = useMemo(() => {
     const base: ZephordSelectOption[] = [
@@ -429,7 +522,16 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
   };
 
   return (
-    <aside className="flex h-full min-h-0 w-[360px] shrink-0 flex-col border-l border-purple-500/20 bg-[#140d24]">
+    <aside
+      style={{ width }}
+      className="relative flex h-full min-h-0 shrink-0 flex-col border-l border-purple-500/20 bg-[#140d24]"
+    >
+      <ResizeHandle
+        edge="left"
+        width={width}
+        onResize={setWidth}
+        onReset={resetWidth}
+      />
       {/* Header + Search Input */}
       <div className="shrink-0 space-y-2.5 border-b border-purple-500/20 p-3">
         <div className="flex items-center justify-between">
@@ -452,7 +554,10 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            skipNextDebounceRef.current = true;
+            if (debounceTimerRef.current !== null) {
+              window.clearTimeout(debounceTimerRef.current);
+              debounceTimerRef.current = null;
+            }
             void runSearch({ append: false, offset: 0 });
           }}
           className="relative flex items-center"
@@ -535,6 +640,111 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
             />
           )}
         </div>
+
+        {/* Date filter */}
+        <div className="space-y-1.5 rounded-lg border border-purple-500/15 bg-[#18102b] p-2">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#c4b5fd]">
+              <Calendar className="h-3 w-3 text-[#e879f9]" />
+              <span>{isDateRange ? "Khoảng ngày" : "Theo ngày"}</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => applyQuickDate(0)}
+                className="rounded border border-purple-500/20 bg-[#22173a] px-1.5 py-0.5 text-[10px] font-medium text-[#d8b4fe] transition hover:border-[#d946ef]/50 hover:text-white"
+              >
+                Hôm nay
+              </button>
+              <button
+                type="button"
+                onClick={() => applyQuickDate(1)}
+                className="rounded border border-purple-500/20 bg-[#22173a] px-1.5 py-0.5 text-[10px] font-medium text-[#d8b4fe] transition hover:border-[#d946ef]/50 hover:text-white"
+              >
+                Hôm qua
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsDateRange((prev) => {
+                    const next = !prev;
+                    if (!next && dateFrom) {
+                      setDateTo(dateFrom);
+                    } else if (next && dateFrom && !dateTo) {
+                      setDateTo(dateFrom);
+                    }
+                    return next;
+                  });
+                }}
+                title={
+                  isDateRange
+                    ? "Chuyển về chọn 1 ngày"
+                    : "Mở rộng chọn khoảng Từ ngày – Đến ngày"
+                }
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                  isDateRange
+                    ? "border-[#e879f9]/60 bg-[#b545f0]/25 text-[#fdf4ff]"
+                    : "border-purple-500/20 bg-[#22173a] text-[#a79bc8] hover:text-white"
+                }`}
+              >
+                Từ–Đến
+              </button>
+              {hasDateFilter && (
+                <button
+                  type="button"
+                  title="Xóa ngày đã chọn"
+                  onClick={clearDateFilter}
+                  className="rounded p-0.5 text-[#a79bc8] transition hover:bg-[#2e2246] hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {isDateRange ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                type="date"
+                aria-label="Từ ngày"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="w-full min-w-0 rounded-md border border-purple-500/25 bg-[#120d1d] px-2 py-1 text-[11px] text-[#ede9fe] outline-none transition focus:border-[#d946ef] [color-scheme:dark]"
+              />
+              <input
+                type="date"
+                aria-label="Đến ngày"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="w-full min-w-0 rounded-md border border-purple-500/25 bg-[#120d1d] px-2 py-1 text-[11px] text-[#ede9fe] outline-none transition focus:border-[#d946ef] [color-scheme:dark]"
+              />
+            </div>
+          ) : (
+            <input
+              type="date"
+              aria-label="Chọn ngày"
+              value={dateFrom}
+              onChange={(e) => {
+                const val = e.target.value;
+                setDateFrom(val);
+                setDateTo(val);
+              }}
+              className="w-full rounded-md border border-purple-500/25 bg-[#120d1d] px-2 py-1 text-[11px] text-[#ede9fe] outline-none transition focus:border-[#d946ef] [color-scheme:dark]"
+            />
+          )}
+
+          {hasAnyFilter && (
+            <div className="flex justify-end pt-0.5">
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="text-[10px] font-medium text-[#e879f9] transition hover:text-white hover:underline"
+              >
+                Xóa bộ lọc
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Results Body */}
@@ -548,7 +758,7 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
               Tìm nhanh trong lịch sử trò chuyện
             </p>
             <p className="text-[11px] leading-relaxed text-[#8e82b5]">
-              Nhập từ khóa hoặc chọn bộ lọc Ảnh, Tệp, Liên kết, Người gửi ở trên.
+              Nhập từ khóa hoặc chọn bộ lọc Ảnh, Tệp, Liên kết, Người gửi, Ngày ở trên.
             </p>
           </div>
         ) : isSearching ? (
@@ -624,8 +834,11 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
                       </span>
                     </div>
 
-                    <div className="mt-1 text-[10px] text-[#8e82b5]">
-                      {formatSearchTime(item.created_at)}
+                    <div
+                      title={formatFullDateTime(item.created_at)}
+                      className="mt-1 text-[10px] text-[#8e82b5]"
+                    >
+                      {formatMessageTimestamp(item.created_at)}
                     </div>
 
                     {item.content.trim() && (
@@ -736,8 +949,11 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
                       </span>
                     </div>
 
-                    <div className="mt-1 text-[10px] text-[#8e82b5]">
-                      {formatSearchTime(item.created_at)}
+                    <div
+                      title={formatFullDateTime(item.created_at)}
+                      className="mt-1 text-[10px] text-[#8e82b5]"
+                    >
+                      {formatMessageTimestamp(item.created_at)}
                     </div>
 
                     {item.content.trim() && (

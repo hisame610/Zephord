@@ -23,6 +23,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { useResizablePanel } from "../hooks/useResizablePanels";
 import {
   hasPermission,
   isTimedOut,
@@ -50,6 +51,7 @@ import { Avatar } from "./Avatar";
 import { CategoryModal } from "./CategoryModal";
 import { EditChannelModal } from "./EditChannelModal";
 import { GamingModePill } from "./GamingModePill";
+import { ResizeHandle } from "./ResizeHandle";
 import { UserPanel } from "./UserPanel";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 
@@ -660,6 +662,7 @@ export function ChannelSidebar({
   onOpenChannelPermissions,
   onOpenGamingSettings,
 }: ChannelSidebarProps) {
+  const { width, setWidth, resetWidth } = useResizablePanel("leftSidebar");
   const token = useAuthStore((s) => s.token);
   const currentUserId = useAuthStore((s) => s.user?.id ?? null);
   const currentUserAvatarUrl = useAuthStore((s) => s.user?.avatar_url ?? null);
@@ -1651,7 +1654,16 @@ export function ChannelSidebar({
   };
 
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col bg-[#2b2d31]">
+    <aside
+      style={{ width }}
+      className="relative flex h-full shrink-0 flex-col bg-[#2b2d31]"
+    >
+      <ResizeHandle
+        edge="right"
+        width={width}
+        onResize={setWidth}
+        onReset={resetWidth}
+      />
       <div className="relative flex h-12 shrink-0 items-center justify-between border-b border-[#1e1f22] px-3">
         <button
           type="button"

@@ -1459,6 +1459,8 @@ export const api = {
       channel_id?: string;
       author_id?: string;
       has?: SearchHasFilter;
+      date_from?: string;
+      date_to?: string;
       limit?: number;
       offset?: number;
     },
@@ -1468,6 +1470,8 @@ export const api = {
     if (params.channel_id) query.set("channel_id", params.channel_id);
     if (params.author_id) query.set("author_id", params.author_id);
     if (params.has) query.set("has", params.has);
+    if (params.date_from) query.set("date_from", params.date_from);
+    if (params.date_to) query.set("date_to", params.date_to);
     if (params.limit !== undefined) query.set("limit", String(params.limit));
     if (params.offset !== undefined) query.set("offset", String(params.offset));
     return request<MessageSearchResponse<ServerMessageSearchItem>>(
@@ -1484,6 +1488,8 @@ export const api = {
       q?: string;
       author_id?: string;
       has?: SearchHasFilter;
+      date_from?: string;
+      date_to?: string;
       limit?: number;
       offset?: number;
     },
@@ -1492,6 +1498,8 @@ export const api = {
     if (params.q?.trim()) query.set("q", params.q.trim());
     if (params.author_id) query.set("author_id", params.author_id);
     if (params.has) query.set("has", params.has);
+    if (params.date_from) query.set("date_from", params.date_from);
+    if (params.date_to) query.set("date_to", params.date_to);
     if (params.limit !== undefined) query.set("limit", String(params.limit));
     if (params.offset !== undefined) query.set("offset", String(params.offset));
     return request<MessageSearchResponse<DmMessageSearchItem>>(
