@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Cpu,
+  Eye,
   EyeOff,
   Gamepad2,
   Loader2,
@@ -16,6 +17,7 @@ import {
   isTauriRuntime,
   listRunningUserApps,
   type NativeRunningUserApp,
+  type OverlayCorner,
 } from "../../lib/tauriBridge";
 import { useGamingModeStore } from "../../stores/gamingModeStore";
 
@@ -82,6 +84,10 @@ export function GamingModeTab() {
   const autoDndWhileGaming = useGamingModeStore((s) => s.autoDndWhileGaming);
   const customGames = useGamingModeStore((s) => s.customGames);
   const ignoredExes = useGamingModeStore((s) => s.ignoredExes);
+  const voiceOverlay = useGamingModeStore((s) => s.voiceOverlay);
+  const voiceOverlayPreviewActive = useGamingModeStore(
+    (s) => s.voiceOverlayPreviewActive,
+  );
   const detectedGameName = useGamingModeStore((s) => s.detectedGameName);
   const detectedExe = useGamingModeStore((s) => s.detectedExe);
   const ramMb = useGamingModeStore((s) => s.ramMb);
@@ -103,6 +109,15 @@ export function GamingModeTab() {
   const removeCustomGame = useGamingModeStore((s) => s.removeCustomGame);
   const addIgnoredExe = useGamingModeStore((s) => s.addIgnoredExe);
   const removeIgnoredExe = useGamingModeStore((s) => s.removeIgnoredExe);
+  const updateVoiceOverlayConfig = useGamingModeStore(
+    (s) => s.updateVoiceOverlayConfig,
+  );
+  const startVoiceOverlayPreview = useGamingModeStore(
+    (s) => s.startVoiceOverlayPreview,
+  );
+  const stopVoiceOverlayPreview = useGamingModeStore(
+    (s) => s.stopVoiceOverlayPreview,
+  );
   const freeRamNow = useGamingModeStore((s) => s.freeRamNow);
   const refreshNativeStatus = useGamingModeStore((s) => s.refreshNativeStatus);
 
@@ -413,6 +428,150 @@ export function GamingModeTab() {
           checked={autoDndWhileGaming}
           onChange={setAutoDndWhileGaming}
         />
+      </section>
+
+      {/* Voice Overlay Settings */}
+      <section className="space-y-3 rounded-2xl border border-[#1e1f22] bg-[#2b2d31] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
+              Hiển thị người nói trong game (Voice Overlay)
+            </h3>
+            <p className="mt-0.5 text-[11px] text-[#9a8ec2]">
+              Cửa sổ xuyên chuột, tự động hủy khi rời phòng thoại để không tốn RAM. Hoạt động tốt nhất khi game chạy chế độ Cửa sổ không viền (Borderless).
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (voiceOverlayPreviewActive) {
+                stopVoiceOverlayPreview();
+              } else {
+                startVoiceOverlayPreview(5000);
+              }
+            }}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+              voiceOverlayPreviewActive
+                ? "border border-[#2dd4bf]/45 bg-[#122229] text-[#5eead4] hover:bg-[#183039]"
+                : "btn-accent-gradient text-white"
+            }`}
+          >
+            {voiceOverlayPreviewActive ? (
+              <EyeOff className="h-3.5 w-3.5" />
+            ) : (
+              <Eye className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {voiceOverlayPreviewActive
+                ? "Đang xem thử — Bấm để tắt"
+                : "Xem thử 5 giây"}
+            </span>
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          <ZephordToggleRow
+            title="Bật Voice Overlay trong game"
+            description="Hiển thị danh sách người đang nói ở góc màn hình khi bạn tham gia phòng thoại hoặc cuộc gọi 1-1."
+            checked={voiceOverlay.enabled}
+            onChange={(enabled) => updateVoiceOverlayConfig({ enabled })}
+          />
+
+          <ZephordToggleRow
+            title="Chỉ hiện khi đang chơi game"
+            description="Chỉ hiện khi bạn đang mở cửa sổ game; tự động ẩn khi chuyển sang trình duyệt hoặc quay lại Zephord."
+            checked={voiceOverlay.onlyWhenGaming}
+            onChange={(onlyWhenGaming) =>
+              updateVoiceOverlayConfig({ onlyWhenGaming })
+            }
+          />
+
+          <ZephordToggleRow
+            title="Chỉ hiện người đang nói"
+            description="Ẩn các thành viên đang im lặng để giữ khung overlay thật gọn trên màn hình."
+            checked={voiceOverlay.onlySpeaking}
+            onChange={(onlySpeaking) =>
+              updateVoiceOverlayConfig({ onlySpeaking })
+            }
+          />
+
+          <ZephordToggleRow
+            title="Chế độ thu gọn"
+            description="Giảm chiều rộng và khoảng cách dòng để ít chiếm diện tích hiển thị."
+            checked={voiceOverlay.compact}
+            onChange={(compact) => updateVoiceOverlayConfig({ compact })}
+          />
+        </div>
+
+        <div className="grid gap-3 pt-1 sm:grid-cols-2">
+          <div className="space-y-2 rounded-xl border border-purple-500/20 bg-[#140e24] p-3.5">
+            <div className="text-xs font-bold text-white">Vị trí hiển thị</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { value: "top-left", label: "Trên trái" },
+                  { value: "top-right", label: "Trên phải" },
+                  { value: "bottom-left", label: "Dưới trái" },
+                  { value: "bottom-right", label: "Dưới phải" },
+                ] as const satisfies ReadonlyArray<{
+                  value: OverlayCorner;
+                  label: string;
+                }>
+              ).map((opt) => {
+                const selected = voiceOverlay.corner === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() =>
+                      updateVoiceOverlayConfig({ corner: opt.value })
+                    }
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                      selected
+                        ? "btn-accent-gradient text-white"
+                        : "border border-purple-500/20 bg-[#1d1432] text-[#c4b5fd] hover:border-[#d946ef]/50 hover:text-white"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between gap-2 rounded-xl border border-purple-500/20 bg-[#140e24] p-3.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-white">
+                Số người hiển thị tối đa
+              </span>
+              <span className="font-mono font-bold text-[#e879f9]">
+                {voiceOverlay.maxVisible}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+              {[1, 2, 3, 4, 5, 6, 7, 8].map((count) => {
+                const selected = voiceOverlay.maxVisible === count;
+                return (
+                  <button
+                    key={count}
+                    type="button"
+                    onClick={() =>
+                      updateVoiceOverlayConfig({ maxVisible: count })
+                    }
+                    className={`rounded-md py-1.5 font-mono text-xs font-bold transition ${
+                      selected
+                        ? "btn-accent-gradient text-white"
+                        : "border border-purple-500/20 bg-[#1d1432] text-[#c4b5fd] hover:border-[#d946ef]/50 hover:text-white"
+                    }`}
+                  >
+                    {count}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Manage Game Lists (Desktop Only) */}

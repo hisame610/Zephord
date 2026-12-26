@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -20,6 +21,10 @@ export default defineConfig({
   build: {
     chunkSizeWarningLimit: 900,
     rollupOptions: {
+      input: {
+        main: resolve(rootDir, "index.html"),
+        overlay: resolve(rootDir, "overlay.html"),
+      },
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) {
@@ -63,8 +68,10 @@ export default defineConfig({
           ) {
             return "react-vendor";
           }
+          if (normalized.includes("/@tauri-apps/")) {
+            return "tauri-api";
+          }
           if (
-            normalized.includes("/@tauri-apps/") ||
             normalized.includes("/@sapphi-red/") ||
             normalized.includes("/zustand/") ||
             normalized.includes("/qrcode.react/")

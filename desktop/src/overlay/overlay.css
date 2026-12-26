@@ -1,0 +1,165 @@
+:root {
+  color-scheme: dark;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background: transparent;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  user-select: none;
+  pointer-events: none;
+  color: #f3effa;
+  line-height: 1.2;
+}
+
+#overlay-root {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  width: 100%;
+  padding: 5px 6px;
+  background: transparent;
+}
+
+#overlay-root.is-compact {
+  gap: 3px;
+}
+
+#overlay-root.is-right {
+  align-items: flex-end;
+}
+
+.hud-preview,
+.hud-overflow {
+  width: fit-content;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #e9e2f5;
+  background: rgba(12, 10, 18, 0.72);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.hud-preview {
+  color: #fbcfe8;
+}
+
+.hud-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 4px;
+  overflow: visible;
+  opacity: 0.72;
+}
+
+.hud-row.is-speaking {
+  opacity: 1;
+}
+
+#overlay-root.is-compact .hud-row {
+  gap: 6px;
+}
+
+#overlay-root.is-right .hud-row {
+  flex-direction: row-reverse;
+}
+
+.hud-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(135deg, #8b5cf6, #ec4899);
+  border: 1.5px solid rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+
+#overlay-root.is-compact .hud-avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
+}
+
+.hud-avatar.is-speaking {
+  border: 2.5px solid #23a55a;
+  box-shadow: 0 0 0 2px rgba(35, 165, 90, 0.35);
+  transform: scale(1.05);
+  animation: hud-speak 1.05s ease-in-out infinite;
+}
+
+@keyframes hud-speak {
+  0%,
+  100% {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.9;
+  }
+}
+
+.hud-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 184px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(12, 10, 18, 0.72);
+}
+
+.hud-name {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f3effa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+#overlay-root.is-compact .hud-name {
+  font-size: 11px;
+}
+
+.hud-row.is-speaking .hud-name {
+  color: #ffffff;
+}
+
+.hud-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: #f87171;
+  display: block;
+}

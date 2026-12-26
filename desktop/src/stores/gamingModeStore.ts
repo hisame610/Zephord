@@ -10,6 +10,7 @@ import {
   updateGamingModeConfig,
   type NativeGamingModeStatus,
   type NativeRamStatsEvent,
+  type OverlayCorner,
 } from "../lib/tauriBridge";
 import { wsClient } from "../lib/ws";
 import type { UserStatus } from "../types/api";
@@ -23,6 +24,15 @@ import { useVoiceStore } from "./voiceStore";
 const GAMING_MODE_STORAGE_KEY = "zephord_gaming_mode_v1";
 const PRE_GAMING_STATUS_KEY = "zephord_pre_gaming_status_v1";
 
+export interface VoiceOverlayConfig {
+  enabled: boolean;
+  onlyWhenGaming: boolean;
+  onlySpeaking: boolean;
+  corner: OverlayCorner;
+  compact: boolean;
+  maxVisible: number;
+}
+
 export interface GamingModePersistedConfig {
   autoEnabled: boolean;
   shareGameActivity: boolean;
@@ -32,7 +42,17 @@ export interface GamingModePersistedConfig {
   autoDndWhileGaming: boolean;
   customGames: string[];
   ignoredExes: string[];
+  voiceOverlay: VoiceOverlayConfig;
 }
+
+const DEFAULT_VOICE_OVERLAY_CONFIG: VoiceOverlayConfig = {
+  enabled: true,
+  onlyWhenGaming: true,
+  onlySpeaking: false,
+  corner: "top-left",
+  compact: false,
+  maxVisible: 5,
+};
 
 const DEFAULT_GAMING_CONFIG: GamingModePersistedConfig = {
   autoEnabled: true,
@@ -43,7 +63,51 @@ const DEFAULT_GAMING_CONFIG: GamingModePersistedConfig = {
   autoDndWhileGaming: false,
   customGames: [],
   ignoredExes: [],
+  voiceOverlay: { ...DEFAULT_VOICE_OVERLAY_CONFIG },
 };
+
+function isValidOverlayCorner(val: unknown): val is OverlayCorner {
+  return (
+    val === "top-left" ||
+    val === "top-right" ||
+    val === "bottom-left" ||
+    val === "bottom-right"
+  );
+}
+
+function normalizeVoiceOverlayConfig(raw: unknown): VoiceOverlayConfig {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_VOICE_OVERLAY_CONFIG };
+  }
+  const p = raw as Partial<VoiceOverlayConfig>;
+  const rawMaxVisible =
+    typeof p.maxVisible === "number" && Number.isFinite(p.maxVisible)
+      ? Math.round(p.maxVisible)
+      : DEFAULT_VOICE_OVERLAY_CONFIG.maxVisible;
+
+  return {
+    enabled:
+      typeof p.enabled === "boolean"
+        ? p.enabled
+        : DEFAULT_VOICE_OVERLAY_CONFIG.enabled,
+    onlyWhenGaming:
+      typeof p.onlyWhenGaming === "boolean"
+        ? p.onlyWhenGaming
+        : DEFAULT_VOICE_OVERLAY_CONFIG.onlyWhenGaming,
+    onlySpeaking:
+      typeof p.onlySpeaking === "boolean"
+        ? p.onlySpeaking
+        : DEFAULT_VOICE_OVERLAY_CONFIG.onlySpeaking,
+    corner: isValidOverlayCorner(p.corner)
+      ? p.corner
+      : DEFAULT_VOICE_OVERLAY_CONFIG.corner,
+    compact:
+      typeof p.compact === "boolean"
+        ? p.compact
+        : DEFAULT_VOICE_OVERLAY_CONFIG.compact,
+    maxVisible: Math.min(8, Math.max(1, rawMaxVisible)),
+  };
+}
 
 function normalizeActivityName(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -136,6 +200,7 @@ function loadPersistedGamingConfig(): GamingModePersistedConfig {
           : DEFAULT_GAMING_CONFIG.autoDndWhileGaming,
       customGames: normalizeExeList(parsed.customGames),
       ignoredExes: normalizeExeList(parsed.ignoredExes),
+      voiceOverlay: normalizeVoiceOverlayConfig(parsed.voiceOverlay),
     };
   } catch {
     return { ...DEFAULT_GAMING_CONFIG };
@@ -154,6 +219,7 @@ function savePersistedGamingConfig(cfg: GamingModePersistedConfig): void {
       autoDndWhileGaming: cfg.autoDndWhileGaming,
       customGames: cfg.customGames,
       ignoredExes: cfg.ignoredExes,
+      voiceOverlay: cfg.voiceOverlay,
     };
     localStorage.setItem(GAMING_MODE_STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -279,6 +345,7 @@ interface GamingModeStoreState extends GamingModePersistedConfig {
   ramSavedMb: number | null;
   isWindowBackgrounded: boolean;
   settingsOpen: boolean;
+  voiceOverlayPreviewActive: boolean;
 
   setAutoEnabled: (enabled: boolean) => void;
   setShareGameActivity: (enabled: boolean) => void;
@@ -291,6 +358,9 @@ interface GamingModeStoreState extends GamingModePersistedConfig {
   removeCustomGame: (exe: string) => void;
   addIgnoredExe: (exe: string) => void;
   removeIgnoredExe: (exe: string) => void;
+  updateVoiceOverlayConfig: (patch: Partial<VoiceOverlayConfig>) => void;
+  startVoiceOverlayPreview: (durationMs?: number) => void;
+  stopVoiceOverlayPreview: () => void;
   setSettingsOpen: (open: boolean) => void;
   syncActivityToServer: (force?: boolean) => void;
   flushInactiveChannelCaches: () => number;
@@ -308,6 +378,14 @@ if (typeof document !== "undefined") {
 
 export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
   let lastSyncedActivityName: string | null = null;
+  let voiceOverlayPreviewTimer: number | null = null;
+
+  const clearPreviewTimer = () => {
+    if (voiceOverlayPreviewTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(voiceOverlayPreviewTimer);
+      voiceOverlayPreviewTimer = null;
+    }
+  };
 
   const syncActivityToServer = (force = false) => {
     const s = get();
@@ -372,7 +450,10 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
 
   const applyNativeStatus = (payload: NativeGamingModeStatus) => {
     const prev = get();
-    const shouldTrackGame = prev.autoEnabled || prev.shareGameActivity;
+    const shouldTrackGame =
+      prev.autoEnabled ||
+      prev.shareGameActivity ||
+      (prev.voiceOverlay.enabled && prev.voiceOverlay.onlyWhenGaming);
     const detectedExe = shouldTrackGame ? payload.detected_exe : null;
     const detectedGameName = shouldTrackGame
       ? payload.detected_game_name
@@ -440,7 +521,9 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
 
     const status = await updateGamingModeConfig({
       auto_enabled: s.autoEnabled,
-      share_activity: s.shareGameActivity,
+      share_activity:
+        s.shareGameActivity ||
+        (s.voiceOverlay.enabled && s.voiceOverlay.onlyWhenGaming),
       manual_override: s.manualEnabled,
       custom_games: s.customGames,
       ignored_exes: s.ignoredExes,
@@ -467,9 +550,13 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
       autoDndWhileGaming: partial.autoDndWhileGaming ?? prev.autoDndWhileGaming,
       customGames: partial.customGames ?? prev.customGames,
       ignoredExes: partial.ignoredExes ?? prev.ignoredExes,
+      voiceOverlay: partial.voiceOverlay ?? prev.voiceOverlay,
     };
 
-    const shouldTrackGame = nextCfg.autoEnabled || nextCfg.shareGameActivity;
+    const shouldTrackGame =
+      nextCfg.autoEnabled ||
+      nextCfg.shareGameActivity ||
+      (nextCfg.voiceOverlay.enabled && nextCfg.voiceOverlay.onlyWhenGaming);
     const nextDetectedExe = shouldTrackGame ? prev.detectedExe : null;
     const nextDetectedName = shouldTrackGame ? prev.detectedGameName : null;
     const nextActive =
@@ -513,6 +600,7 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
     isWindowBackgrounded:
       typeof document !== "undefined" ? document.hidden : false,
     settingsOpen: false,
+    voiceOverlayPreviewActive: false,
 
     setAutoEnabled: (enabled) => {
       updatePersistedFields({ autoEnabled: enabled });
@@ -613,6 +701,34 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
       updatePersistedFields({
         ignoredExes: prev.ignoredExes.filter((g) => g.toLowerCase() !== lower),
       });
+    },
+
+    updateVoiceOverlayConfig: (patch) => {
+      const prev = get();
+      const nextVoiceOverlay = normalizeVoiceOverlayConfig({
+        ...prev.voiceOverlay,
+        ...patch,
+      });
+      updatePersistedFields({ voiceOverlay: nextVoiceOverlay });
+    },
+
+    startVoiceOverlayPreview: (durationMs = 5000) => {
+      clearPreviewTimer();
+      set({ voiceOverlayPreviewActive: true });
+      if (typeof window !== "undefined") {
+        const safeMs = Math.max(1000, durationMs);
+        voiceOverlayPreviewTimer = window.setTimeout(() => {
+          voiceOverlayPreviewTimer = null;
+          set({ voiceOverlayPreviewActive: false });
+        }, safeMs);
+      }
+    },
+
+    stopVoiceOverlayPreview: () => {
+      clearPreviewTimer();
+      if (get().voiceOverlayPreviewActive) {
+        set({ voiceOverlayPreviewActive: false });
+      }
     },
 
     setSettingsOpen: (open) => {

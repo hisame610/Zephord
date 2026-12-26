@@ -32,6 +32,7 @@ import { UserProfilePopout } from "./components/UserProfilePopout";
 import { VoiceUserContextMenu } from "./components/VoiceUserContextMenu";
 import { usePushToTalk } from "./hooks/usePushToTalk";
 import { useTraySync } from "./hooks/useTraySync";
+import { useVoiceOverlaySync } from "./hooks/useVoiceOverlaySync";
 import {
   initAppPowerMonitor,
   isAppBackgroundPaused,
@@ -269,6 +270,7 @@ export function App() {
 
   usePushToTalk();
   useTraySync(Boolean(token && user));
+  useVoiceOverlaySync(Boolean(token && user));
 
   useEffect(() => {
     void initAuth();

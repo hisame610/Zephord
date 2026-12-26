@@ -227,6 +227,7 @@ pub fn init_tray(app: &tauri::App) -> tauri::Result<()> {
                     let _ = app.emit("tray-set-status", status);
                 }
                 ID_QUIT => {
+                    crate::voice_overlay::destroy_overlay_window(app);
                     if let Some(loopback_state) =
                         app.try_state::<native_capture::audio::ProcessLoopbackState>()
                     {

@@ -322,7 +322,9 @@ export async function createMicDspChain(
     const needsLoop =
       !destroyed &&
       !suspended &&
-      (config.noiseGateEnabled || Boolean(config.onLevelDb));
+      (config.noiseGateEnabled ||
+        Boolean(config.onLevelDb) ||
+        Boolean(config.onSpeakingChange));
     if (needsLoop) {
       if (timerId === null) {
         timerId = window.setInterval(tickNoiseGate, GATE_POLL_MS);

@@ -11,6 +11,13 @@ const SCAN_INTERVAL_SECS: u64 = 4;
 const RAM_STATS_INTERVAL_SECS: u64 = 5;
 const TRIM_COOLDOWN_SECS: u64 = 60;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundState {
+    Zephord,
+    Game,
+    Other,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GamingModeStatus {
     pub active: bool,
@@ -827,6 +834,95 @@ mod win32 {
         None
     }
 
+    pub fn get_foreground_state(
+        custom_games: &HashSet<String>,
+        ignored_exes: &HashSet<String>,
+        detected_exe: Option<&str>,
+    ) -> ForegroundState {
+        let fg_hwnd = unsafe { GetForegroundWindow() };
+        if fg_hwnd.is_null() {
+            return ForegroundState::Other;
+        }
+
+        let mut fg_pid: u32 = 0;
+        unsafe {
+            let _ = GetWindowThreadProcessId(fg_hwnd, &mut fg_pid);
+        }
+        if fg_pid == 0 {
+            return ForegroundState::Other;
+        }
+
+        let current_pid = unsafe { GetCurrentProcessId() };
+        if fg_pid == current_pid {
+            return ForegroundState::Zephord;
+        }
+
+        let Some(raw_path) = query_process_full_path(fg_pid) else {
+            return ForegroundState::Other;
+        };
+        let path_lower = raw_path.to_ascii_lowercase();
+        let exe_lower = path_lower
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if exe_lower.is_empty() {
+            return ForegroundState::Other;
+        }
+
+        if exe_lower == "zephord.exe"
+            || exe_lower == "desktop.exe"
+            || exe_lower.contains("zephord")
+        {
+            return ForegroundState::Zephord;
+        }
+
+        if exe_lower == "msedgewebview2.exe" {
+            let zephord_pids = get_zephord_tree_pids();
+            return if zephord_pids.contains(&fg_pid) {
+                ForegroundState::Zephord
+            } else {
+                ForegroundState::Other
+            };
+        }
+
+        if ignored_exes.contains(&exe_lower) {
+            return ForegroundState::Other;
+        }
+
+        if custom_games.contains(&exe_lower)
+            || detected_exe.is_some_and(|d| d.eq_ignore_ascii_case(&exe_lower))
+        {
+            return ForegroundState::Game;
+        }
+
+        if is_excluded_exe(&exe_lower)
+            || is_os_core_exe(&exe_lower)
+            || BROWSER_MEDIA_SHELL_EXES.contains(&exe_lower.as_str())
+        {
+            return ForegroundState::Other;
+        }
+
+        if KNOWN_GAMES.iter().any(|&(known, _)| known == exe_lower)
+            || exe_lower.ends_with("-win64-shipping.exe")
+            || exe_lower.ends_with("-win64-test.exe")
+            || GAME_DIR_MARKERS
+                .iter()
+                .any(|marker| path_lower.contains(marker))
+        {
+            return ForegroundState::Game;
+        }
+
+        let mut notif_state: QUERY_USER_NOTIFICATION_STATE = 0;
+        let hr = unsafe { SHQueryUserNotificationState(&mut notif_state) };
+        if hr == 0 && notif_state == QUNS_RUNNING_D3D_FULL_SCREEN {
+            return ForegroundState::Game;
+        }
+
+        ForegroundState::Other
+    }
+
     struct EnumAppsContext {
         current_pid: u32,
         proc_by_pid: HashMap<u32, ProcessEntry>,
@@ -963,6 +1059,29 @@ mod win32 {
     pub fn list_running_user_apps() -> Vec<RunningUserApp> {
         Vec::new()
     }
+
+    pub fn get_foreground_state(
+        _custom_games: &HashSet<String>,
+        _ignored_exes: &HashSet<String>,
+        _detected_exe: Option<&str>,
+    ) -> ForegroundState {
+        ForegroundState::Other
+    }
+}
+
+pub fn get_foreground_state(app: &AppHandle) -> ForegroundState {
+    let (custom_games, ignored_exes, detected_exe) =
+        if let Some(state) = app.try_state::<GamingModeState>() {
+            let inner = read_inner(&state.0);
+            (
+                inner.custom_games.clone(),
+                inner.ignored_exes.clone(),
+                inner.detected_exe.clone(),
+            )
+        } else {
+            (HashSet::new(), HashSet::new(), None)
+        };
+    win32::get_foreground_state(&custom_games, &ignored_exes, detected_exe.as_deref())
 }
 
 fn is_main_window_visible(app: &AppHandle) -> bool {

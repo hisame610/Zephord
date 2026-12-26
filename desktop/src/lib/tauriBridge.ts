@@ -368,3 +368,57 @@ export async function stopProcessLoopbackCapture(): Promise<void> {
     // Ignore cleanup failures
   }
 }
+
+export type OverlayCorner =
+  | "top-left"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-right";
+
+export interface VoiceOverlayConfigPayload {
+  enabled: boolean;
+  only_when_gaming: boolean;
+  only_speaking: boolean;
+  corner: OverlayCorner;
+  compact: boolean;
+  max_visible: number;
+}
+
+export interface OverlayParticipantPayload {
+  id: string;
+  display_name: string;
+  avatar_url: string | null;
+  is_speaking: boolean;
+  is_muted: boolean;
+  is_deafened: boolean;
+  is_self: boolean;
+}
+
+export interface VoiceOverlaySnapshotPayload {
+  in_call: boolean;
+  is_preview: boolean;
+  gaming_active: boolean;
+  channel_name: string | null;
+  participants: OverlayParticipantPayload[];
+}
+
+export async function syncVoiceOverlay(
+  config: VoiceOverlayConfigPayload,
+  snapshot: VoiceOverlaySnapshotPayload,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("sync_voice_overlay", { config, snapshot });
+  } catch (err) {
+    console.warn("[voice_overlay]", err);
+  }
+}
+
+export async function closeVoiceOverlay(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("close_voice_overlay");
+  } catch {
+    // Ignore overlay close failures
+  }
+}

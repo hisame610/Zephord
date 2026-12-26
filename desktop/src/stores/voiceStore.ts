@@ -138,6 +138,7 @@ let prewarmRoom: Room | null = null;
 let prewarmedUrl: string | null = null;
 let activeJoinSeq = 0;
 let activeMicProcessor: ZephordMicProcessor | null = null;
+let localSpeakingListener: ((speaking: boolean) => void) | null = null;
 let pttReleaseTimer: number | null = null;
 let pingPollTimer: number | null = null;
 let pingWarmTimer: number | null = null;
@@ -812,6 +813,7 @@ function buildParticipantList(
   room: Room,
   volumes: Record<string, number>,
   localMutedOverride?: boolean,
+  localSpeakingOverride?: boolean,
 ): VoiceParticipantState[] {
   const list: VoiceParticipantState[] = [];
   const screenPublisherOwners = new Set<string>();
@@ -839,12 +841,15 @@ function buildParticipantList(
   if (local && local.identity) {
     const resolved = resolvePublisherOwner(room, local);
     if (!resolved.isScreenPublisher) {
+      const effectiveMuted = localMutedOverride ?? isParticipantMuted(local);
       list.push({
         identity: local.identity,
         name: local.name || local.identity,
         isLocal: true,
-        isSpeaking: local.isSpeaking,
-        isMuted: localMutedOverride ?? isParticipantMuted(local),
+        isSpeaking:
+          !effectiveMuted &&
+          (Boolean(localSpeakingOverride) || local.isSpeaking),
+        isMuted: effectiveMuted,
         isScreenSharing:
           isParticipantScreenSharing(local, false) ||
           screenPublisherOwners.has(local.identity),
@@ -992,6 +997,7 @@ function ensureMicProcessorConfig(): ZephordMicProcessor {
     micGainPercent: settings.micGain,
     limiterEnabled: settings.micLimiterEnabled,
     onSpeakingChange: (speaking: boolean) => {
+      localSpeakingListener?.(speaking);
       const duckEnabled = useSettingsStore.getState().voiceAttenuationEnabled;
       remoteAudioController.setAttenuated(speaking && duckEnabled);
     },
@@ -1060,6 +1066,7 @@ interface VoiceState {
   canUseSoundboard: boolean;
   wasMutedBeforeDeafen: boolean;
   isPttActive: boolean;
+  localIsSpeaking: boolean;
   voicePingMs: number | null;
   voiceRegion: string | null;
   voiceTransportType: string | null;
@@ -1184,6 +1191,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     if (!activeRoom) {
       set({
         participants: [],
+        localIsSpeaking: false,
         videoTracks: [],
         watchedStreamIds: [],
         watchingStreamId: null,
@@ -1201,6 +1209,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       activeRoom,
       volumes,
       state.isMuted,
+      state.localIsSpeaking,
     );
     const nextVideoTracks = buildVideoTrackList(activeRoom);
     const localInList = nextParticipants.find((p) => p.isLocal);
@@ -1267,6 +1276,21 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     }
   };
 
+  localSpeakingListener = (speaking: boolean) => {
+    const state = get();
+    const effectiveSpeaking =
+      Boolean(activeRoom) &&
+      speaking &&
+      !state.isMuted &&
+      !state.isDeafened &&
+      !state.serverMuted &&
+      !state.serverDeafened;
+    if (state.localIsSpeaking !== effectiveSpeaking) {
+      set({ localIsSpeaking: effectiveSpeaking });
+      syncParticipants();
+    }
+  };
+
   const clearScreenGraceTimer = (ownerId: string) => {
     const timer = pendingScreenGraceTimers.get(ownerId);
     if (timer !== undefined) {
@@ -1292,6 +1316,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   };
 
   const detachCurrentRoom = async () => {
+    set({ localIsSpeaking: false });
     clearPttReleaseTimer();
     stopPingPolling();
     stopHideShareBarLoop();
@@ -1924,6 +1949,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     canUseSoundboard: true,
     wasMutedBeforeDeafen: false,
     isPttActive: false,
+    localIsSpeaking: false,
     voicePingMs: null,
     voiceRegion: null,
     voiceTransportType: null,

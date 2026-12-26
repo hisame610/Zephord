@@ -6,6 +6,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 mod gaming_mode;
 mod native_capture;
 mod tray;
+mod voice_overlay;
 mod windows_prefs;
 
 fn normalize_shortcut(raw: &str) -> Option<String> {
@@ -245,6 +246,7 @@ pub fn run() {
         .manage(windows_prefs::WindowsPrefsState::default())
         .manage(tray::TrayState::default())
         .manage(gaming_mode::GamingModeState::default())
+        .manage(voice_overlay::VoiceOverlayState::default())
         .manage(native_capture::publisher::NativeCaptureState::default())
         .manage(native_capture::audio::ProcessLoopbackState::default())
         .plugin(tauri_plugin_autostart::init(
@@ -314,10 +316,13 @@ pub fn run() {
                     let _ = window.hide();
                     let _ = window.app_handle().emit("window-hidden-to-tray", ());
                     gaming_mode::apply_tray_hidden_memory_mode(window.app_handle().clone());
-                } else if let Some(loopback_state) =
-                    window.try_state::<native_capture::audio::ProcessLoopbackState>()
-                {
-                    native_capture::audio::stop_process_loopback_sync(&loopback_state);
+                } else {
+                    voice_overlay::destroy_overlay_window(window.app_handle());
+                    if let Some(loopback_state) =
+                        window.try_state::<native_capture::audio::ProcessLoopbackState>()
+                    {
+                        native_capture::audio::stop_process_loopback_sync(&loopback_state);
+                    }
                 }
             }
             WindowEvent::Focused(true) if window.label() == "main" => {
@@ -328,6 +333,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             update_global_shortcuts,
             hide_screen_share_bar,
+            voice_overlay::sync_voice_overlay,
+            voice_overlay::get_voice_overlay_payload,
+            voice_overlay::close_voice_overlay,
             tray::update_tray_state,
             windows_prefs::get_windows_prefs,
             windows_prefs::update_windows_prefs,
@@ -348,6 +356,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                voice_overlay::destroy_overlay_window(app_handle);
                 if let Some(loopback_state) =
                     app_handle.try_state::<native_capture::audio::ProcessLoopbackState>()
                 {
