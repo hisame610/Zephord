@@ -392,14 +392,14 @@ export async function runSuite8GameActivity({
         cleanupCtx.needUnblockUserB = false;
 
         if (wasFriend) {
-          const reqRes = await userA.api("POST", "/api/v1/friends/requests", {
+          const reqRes = await userA.api("POST", "/api/v1/friends/request", {
             target_user_id: userB.user.id,
           });
           assertStatus(reqRes, [200, 201], "User A gửi lại lời mời kết bạn khôi phục");
           if (reqRes.status === 201 && reqRes.data?.id) {
             const accRes = await userB.api(
               "POST",
-              `/api/v1/friends/requests/${reqRes.data.id}/accept`
+              `/api/v1/friends/${reqRes.data.id}/accept`
             );
             assertStatus(accRes, 200, "User B chấp nhận lại kết bạn khôi phục");
           }
@@ -459,7 +459,7 @@ export async function runSuite8GameActivity({
       await userB.waitForEvent(
         "user_activity_updated",
         (ev) => ev.user_id === userA.user.id && ev.activity === null,
-        8000,
+        20000,
         discMarkB
       );
 

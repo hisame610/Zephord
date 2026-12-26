@@ -89,13 +89,13 @@ async function cleanupResources({ userA, userB, cleanupCtx }) {
     userB?.user?.id
   ) {
     try {
-      const reqRes = await userA.api("POST", "/api/v1/friends/requests", {
+      const reqRes = await userA.api("POST", "/api/v1/friends/request", {
         target_user_id: userB.user.id,
       });
       if (reqRes.status === 201 && reqRes.data?.id) {
         const accRes = await userB.api(
           "POST",
-          `/api/v1/friends/requests/${reqRes.data.id}/accept`
+          `/api/v1/friends/${reqRes.data.id}/accept`
         );
         if (accRes.ok) {
           cleanupCtx.needRestoreFriendshipWithB = false;
