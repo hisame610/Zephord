@@ -29,7 +29,9 @@ import {
   X,
 } from "lucide-react";
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -60,18 +62,25 @@ import {
   useEmojiAutocompleteOptions,
   type EmojiAutocompleteOption,
 } from "./EmojiAutocompletePopup";
-import { EmojiGifPicker, QUICK_EMOJIS, type EmojiGifTab } from "./EmojiPicker";
+import { QUICK_EMOJIS, type EmojiGifTab } from "../lib/quickEmojis";
 import { extractStandaloneGifUrl } from "../lib/gifFavorites";
-import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
+import type { LightboxImage } from "./ImageLightbox";
 import { JumpToPresentPill } from "./JumpToPresentPill";
 import { LinkPreviewList } from "./LinkPreviewList";
 import { StandaloneGifMessage } from "./StandaloneGifMessage";
 import { MessageAttachments, formatFileSize } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
-import {
-  MessageSearchPanel,
-  type DmSearchParticipant,
-} from "./MessageSearchPanel";
+import type { DmSearchParticipant } from "./MessageSearchPanel";
+
+const EmojiGifPicker = lazy(() =>
+  import("./EmojiPicker").then((m) => ({ default: m.EmojiGifPicker })),
+);
+const ImageLightbox = lazy(() =>
+  import("./ImageLightbox").then((m) => ({ default: m.ImageLightbox })),
+);
+const MessageSearchPanel = lazy(() =>
+  import("./MessageSearchPanel").then((m) => ({ default: m.MessageSearchPanel })),
+);
 import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
 import { UserProfileCard } from "./UserProfileCard";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
@@ -771,21 +780,23 @@ const DmMessageItem = memo(function DmMessageItem({
           )}
 
           {emojiPickerAnchor && (
-            <EmojiGifPicker
-              showGifTab={false}
-              mode="reaction"
-              serverId={null}
-              anchorRect={emojiPickerAnchor.rect}
-              anchorElement={emojiPickerAnchor.element}
-              align={isSelf ? "right" : "left"}
-              position="bottom"
-              onSelect={(emoji) => {
-                if (token) {
-                  void toggleDmReaction(token, dmChannelId, msg.id, emoji);
-                }
-              }}
-              onClose={() => setEmojiPickerAnchor(null)}
-            />
+            <Suspense fallback={null}>
+              <EmojiGifPicker
+                showGifTab={false}
+                mode="reaction"
+                serverId={null}
+                anchorRect={emojiPickerAnchor.rect}
+                anchorElement={emojiPickerAnchor.element}
+                align={isSelf ? "right" : "left"}
+                position="bottom"
+                onSelect={(emoji) => {
+                  if (token) {
+                    void toggleDmReaction(token, dmChannelId, msg.id, emoji);
+                  }
+                }}
+                onClose={() => setEmojiPickerAnchor(null)}
+              />
+            </Suspense>
           )}
         </div>
 
@@ -2277,19 +2288,21 @@ export function DmChatView() {
                   </button>
 
                   {composerPicker && (
-                    <EmojiGifPicker
-                      initialTab={composerPicker.tab}
-                      showGifTab
-                      mode="composer"
-                      serverId={null}
-                      anchorRect={composerPicker.rect}
-                      anchorElement={composerPicker.element}
-                      align="right"
-                      position="top"
-                      onSelect={insertEmojiIntoDraft}
-                      onSelectGif={(url) => void handleSendGif(url)}
-                      onClose={() => setComposerPicker(null)}
-                    />
+                    <Suspense fallback={null}>
+                      <EmojiGifPicker
+                        initialTab={composerPicker.tab}
+                        showGifTab
+                        mode="composer"
+                        serverId={null}
+                        anchorRect={composerPicker.rect}
+                        anchorElement={composerPicker.element}
+                        align="right"
+                        position="top"
+                        onSelect={insertEmojiIntoDraft}
+                        onSelectGif={(url) => void handleSendGif(url)}
+                        onClose={() => setComposerPicker(null)}
+                      />
+                    </Suspense>
                   )}
 
                   <button
@@ -2483,13 +2496,15 @@ export function DmChatView() {
         )}
 
         {showSearch && !suspendBackgroundUi && (
-          <MessageSearchPanel
-            mode="dm"
-            dmChannelId={activeChannel.id}
-            participants={dmParticipants}
-            focusSignal={searchFocusSignal}
-            onClose={() => setShowSearch(false)}
-          />
+          <Suspense fallback={null}>
+            <MessageSearchPanel
+              mode="dm"
+              dmChannelId={activeChannel.id}
+              participants={dmParticipants}
+              focusSignal={searchFocusSignal}
+              onClose={() => setShowSearch(false)}
+            />
+          </Suspense>
         )}
       </div>
 
@@ -2539,11 +2554,13 @@ export function DmChatView() {
       />
 
       {lightboxIndex !== null && dmImages.length > 0 && (
-        <ImageLightbox
-          images={dmImages}
-          initialIndex={lightboxIndex}
-          onClose={() => setLightboxIndex(null)}
-        />
+        <Suspense fallback={null}>
+          <ImageLightbox
+            images={dmImages}
+            initialIndex={lightboxIndex}
+            onClose={() => setLightboxIndex(null)}
+          />
+        </Suspense>
       )}
     </main>
   );

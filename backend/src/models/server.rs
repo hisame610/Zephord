@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::models::channel::ChannelWithMeta;
+use crate::models::{channel::ChannelWithMeta, user::UserActivity};
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Server {
@@ -38,6 +38,7 @@ pub struct ServerMemberResponse {
     pub custom_status_emoji: String,
     pub custom_status_expires_at: Option<DateTime<Utc>>,
     pub profile_accent_color: String,
+    pub activity: Option<UserActivity>,
     pub created_at: DateTime<Utc>,
     pub role_ids: Vec<Uuid>,
     pub role_color: Option<String>,

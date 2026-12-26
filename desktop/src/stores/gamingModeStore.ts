@@ -11,6 +11,7 @@ import {
   type NativeGamingModeStatus,
   type NativeRamStatsEvent,
 } from "../lib/tauriBridge";
+import { wsClient } from "../lib/ws";
 import type { UserStatus } from "../types/api";
 import { useAuthStore } from "./authStore";
 import { useChatStore } from "./chatStore";
@@ -24,6 +25,7 @@ const PRE_GAMING_STATUS_KEY = "zephord_pre_gaming_status_v1";
 
 export interface GamingModePersistedConfig {
   autoEnabled: boolean;
+  shareGameActivity: boolean;
   manualEnabled: boolean;
   freezeAnimations: boolean;
   flushInactiveCache: boolean;
@@ -34,6 +36,7 @@ export interface GamingModePersistedConfig {
 
 const DEFAULT_GAMING_CONFIG: GamingModePersistedConfig = {
   autoEnabled: true,
+  shareGameActivity: true,
   manualEnabled: false,
   freezeAnimations: true,
   flushInactiveCache: true,
@@ -41,6 +44,13 @@ const DEFAULT_GAMING_CONFIG: GamingModePersistedConfig = {
   customGames: [],
   ignoredExes: [],
 };
+
+function normalizeActivityName(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F-\u009F]/g, "").trim();
+  if (!cleaned) return null;
+  return Array.from(cleaned).slice(0, 64).join("");
+}
 
 // Track temporary preview blob URLs that can be safely revoked when no longer mounted
 const unusedTempBlobUrls = new Set<string>();
@@ -104,6 +114,10 @@ function loadPersistedGamingConfig(): GamingModePersistedConfig {
         typeof parsed.autoEnabled === "boolean"
           ? parsed.autoEnabled
           : DEFAULT_GAMING_CONFIG.autoEnabled,
+      shareGameActivity:
+        typeof parsed.shareGameActivity === "boolean"
+          ? parsed.shareGameActivity
+          : DEFAULT_GAMING_CONFIG.shareGameActivity,
       manualEnabled:
         typeof parsed.manualEnabled === "boolean"
           ? parsed.manualEnabled
@@ -133,6 +147,7 @@ function savePersistedGamingConfig(cfg: GamingModePersistedConfig): void {
   try {
     const payload: GamingModePersistedConfig = {
       autoEnabled: cfg.autoEnabled,
+      shareGameActivity: cfg.shareGameActivity,
       manualEnabled: cfg.manualEnabled,
       freezeAnimations: cfg.freezeAnimations,
       flushInactiveCache: cfg.flushInactiveCache,
@@ -266,6 +281,7 @@ interface GamingModeStoreState extends GamingModePersistedConfig {
   settingsOpen: boolean;
 
   setAutoEnabled: (enabled: boolean) => void;
+  setShareGameActivity: (enabled: boolean) => void;
   setManualEnabled: (enabled: boolean) => void;
   toggleManualGamingMode: () => void;
   setFreezeAnimations: (enabled: boolean) => void;
@@ -276,6 +292,7 @@ interface GamingModeStoreState extends GamingModePersistedConfig {
   addIgnoredExe: (exe: string) => void;
   removeIgnoredExe: (exe: string) => void;
   setSettingsOpen: (open: boolean) => void;
+  syncActivityToServer: (force?: boolean) => void;
   flushInactiveChannelCaches: () => number;
   freeRamNow: () => Promise<FreeRamSummary>;
   refreshNativeStatus: () => Promise<void>;
@@ -290,6 +307,21 @@ if (typeof document !== "undefined") {
 }
 
 export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
+  let lastSyncedActivityName: string | null = null;
+
+  const syncActivityToServer = (force = false) => {
+    const s = get();
+    const name = s.shareGameActivity
+      ? normalizeActivityName(s.detectedGameName)
+      : null;
+    if (!force && name === lastSyncedActivityName) {
+      return;
+    }
+    if (wsClient.send({ type: "update_activity", name })) {
+      lastSyncedActivityName = name;
+    }
+  };
+
   const syncLegacySettingsFlag = (active: boolean) => {
     const settings = useSettingsStore.getState();
     if (settings.gamingMode !== active) {
@@ -340,8 +372,9 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
 
   const applyNativeStatus = (payload: NativeGamingModeStatus) => {
     const prev = get();
-    const detectedExe = prev.autoEnabled ? payload.detected_exe : null;
-    const detectedGameName = prev.autoEnabled
+    const shouldTrackGame = prev.autoEnabled || prev.shareGameActivity;
+    const detectedExe = shouldTrackGame ? payload.detected_exe : null;
+    const detectedGameName = shouldTrackGame
       ? payload.detected_game_name
       : null;
     const nextActive =
@@ -366,6 +399,10 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
     } else {
       syncGamingModeDomClass(nextActive, prev.freezeAnimations);
       syncLegacySettingsFlag(nextActive);
+    }
+
+    if (prev.detectedGameName !== detectedGameName) {
+      syncActivityToServer();
     }
   };
 
@@ -403,6 +440,7 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
 
     const status = await updateGamingModeConfig({
       auto_enabled: s.autoEnabled,
+      share_activity: s.shareGameActivity,
       manual_override: s.manualEnabled,
       custom_games: s.customGames,
       ignored_exes: s.ignoredExes,
@@ -422,6 +460,7 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
     const prev = get();
     const nextCfg: GamingModePersistedConfig = {
       autoEnabled: partial.autoEnabled ?? prev.autoEnabled,
+      shareGameActivity: partial.shareGameActivity ?? prev.shareGameActivity,
       manualEnabled: partial.manualEnabled ?? prev.manualEnabled,
       freezeAnimations: partial.freezeAnimations ?? prev.freezeAnimations,
       flushInactiveCache: partial.flushInactiveCache ?? prev.flushInactiveCache,
@@ -430,8 +469,9 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
       ignoredExes: partial.ignoredExes ?? prev.ignoredExes,
     };
 
-    const nextDetectedExe = nextCfg.autoEnabled ? prev.detectedExe : null;
-    const nextDetectedName = nextCfg.autoEnabled ? prev.detectedGameName : null;
+    const shouldTrackGame = nextCfg.autoEnabled || nextCfg.shareGameActivity;
+    const nextDetectedExe = shouldTrackGame ? prev.detectedExe : null;
+    const nextDetectedName = shouldTrackGame ? prev.detectedGameName : null;
     const nextActive =
       nextCfg.manualEnabled ||
       (nextCfg.autoEnabled && Boolean(nextDetectedExe));
@@ -452,6 +492,13 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
       syncLegacySettingsFlag(nextActive);
     }
 
+    if (
+      prev.detectedGameName !== nextDetectedName ||
+      prev.shareGameActivity !== nextCfg.shareGameActivity
+    ) {
+      syncActivityToServer();
+    }
+
     void pushConfigToRust();
   };
 
@@ -469,6 +516,10 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
 
     setAutoEnabled: (enabled) => {
       updatePersistedFields({ autoEnabled: enabled });
+    },
+
+    setShareGameActivity: (enabled) => {
+      updatePersistedFields({ shareGameActivity: enabled });
     },
 
     setManualEnabled: (enabled) => {
@@ -551,6 +602,9 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
         ignoredExes: nextIgnored,
         customGames: nextCustom,
       });
+      if (shouldClearCurrent) {
+        syncActivityToServer();
+      }
     },
 
     removeIgnoredExe: (exe) => {
@@ -569,6 +623,8 @@ export const useGamingModeStore = create<GamingModeStoreState>((set, get) => {
         void get().refreshNativeStatus();
       }
     },
+
+    syncActivityToServer,
 
     flushInactiveChannelCaches: () => {
       const flushedServerChannels = useChatStore

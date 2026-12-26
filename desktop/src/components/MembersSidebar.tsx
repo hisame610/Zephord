@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo } from "react";
-import { Clock, Crown, HeadphoneOff, MicOff } from "lucide-react";
+import { Clock, Crown, Gamepad2, HeadphoneOff, MicOff } from "lucide-react";
 import { isTimedOut } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
@@ -44,6 +44,8 @@ const MemberRow = memo(function MemberRow({
   const displayName = getMemberDisplayName(member);
   const timedOut = isTimedOut(member.timeout_until);
   const isOffline = member.status === "offline";
+  const activeGameName =
+    !isOffline && member.activity?.name ? member.activity.name : null;
   const customStatus = getEffectiveCustomStatus(
     member.custom_status_text,
     member.custom_status_emoji,
@@ -95,7 +97,15 @@ const MemberRow = memo(function MemberRow({
           )}
         </div>
 
-        {customStatus ? (
+        {activeGameName ? (
+          <div
+            title={`Đang chơi ${activeGameName}`}
+            className="flex items-center gap-1 truncate text-[10px] font-medium text-[#e879f9]"
+          >
+            <Gamepad2 className="h-3 w-3 shrink-0 text-[#2dd4bf]" />
+            <span className="truncate">Đang chơi {activeGameName}</span>
+          </div>
+        ) : customStatus ? (
           <div
             title={[customStatus.emoji, customStatus.text]
               .filter(Boolean)

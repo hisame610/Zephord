@@ -1,5 +1,6 @@
 import {
   CheckCheck,
+  Gamepad2,
   MessageSquarePlus,
   Phone,
   Plus,
@@ -244,6 +245,10 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
                   activeHomeMode === "dm" && activeDmChannelId === ch.id;
                 const peerName =
                   (ch.peer.display_name || "").trim() || ch.peer.username;
+                const activeGameName =
+                  ch.peer.status !== "offline" && ch.peer.activity?.name
+                    ? ch.peer.activity.name
+                    : null;
                 const customStatus = getEffectiveCustomStatus(
                   ch.peer.custom_status_text,
                   ch.peer.custom_status_emoji,
@@ -302,9 +307,21 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
                           <span className="h-2 w-2 shrink-0 rounded-full bg-[#23a55a]" />
                         )}
                       </div>
-                      <div className="truncate text-[11px] text-[#9a8ec2]">
-                        {subText}
-                      </div>
+                      {activeGameName ? (
+                        <div
+                          title={`Đang chơi ${activeGameName}`}
+                          className="flex items-center gap-1 truncate text-[11px] font-medium text-[#e879f9]"
+                        >
+                          <Gamepad2 className="h-3 w-3 shrink-0 text-[#2dd4bf]" />
+                          <span className="truncate">
+                            Đang chơi {activeGameName}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="truncate text-[11px] text-[#9a8ec2]">
+                          {subText}
+                        </div>
+                      )}
                     </div>
                     {ch.unread_count > 0 && (
                       <span className="flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-[#8b3dff] to-[#d946ef] px-1.5 text-[10px] font-bold leading-none text-white">
@@ -323,6 +340,10 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
                   {matchingNewFriends.map((f) => {
                     const name =
                       (f.peer.display_name || "").trim() || f.peer.username;
+                    const activeGameName =
+                      f.peer.status !== "offline" && f.peer.activity?.name
+                        ? f.peer.activity.name
+                        : null;
                     return (
                       <button
                         key={f.id}
@@ -342,9 +363,21 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
                           <div className="truncate text-xs font-semibold text-white">
                             {name}
                           </div>
-                          <div className="truncate text-[10px] text-[#9a8ec2]">
-                            @{f.peer.username}
-                          </div>
+                          {activeGameName ? (
+                            <div
+                              title={`Đang chơi ${activeGameName}`}
+                              className="flex items-center gap-1 truncate text-[10px] font-medium text-[#e879f9]"
+                            >
+                              <Gamepad2 className="h-3 w-3 shrink-0 text-[#2dd4bf]" />
+                              <span className="truncate">
+                                Đang chơi {activeGameName}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="truncate text-[10px] text-[#9a8ec2]">
+                              @{f.peer.username}
+                            </div>
+                          )}
                         </div>
                       </button>
                     );

@@ -1,5 +1,6 @@
-import { memo, type ReactNode } from "react";
-import { Calendar, Sparkles } from "lucide-react";
+import { memo, useEffect, useState, type ReactNode } from "react";
+import { Calendar, Gamepad2, Sparkles } from "lucide-react";
+import type { UserActivity } from "../types/api";
 import { Avatar } from "./Avatar";
 
 export interface ProfileRoleBadge {
@@ -22,6 +23,7 @@ export interface UserProfileCardData {
   custom_status_emoji?: string;
   custom_status_expires_at?: string | null;
   profile_accent_color?: string;
+  activity?: UserActivity | null;
   created_at?: string;
 }
 
@@ -52,6 +54,21 @@ export function formatJoinDateVi(iso?: string | null): string {
   return `${dd}/${mm}/${yyyy}`;
 }
 
+export function formatActivityElapsedVi(
+  startedAt?: string | null,
+  nowMs = Date.now(),
+): string {
+  if (!startedAt) return "vừa mới chơi";
+  const startMs = Date.parse(startedAt);
+  if (!Number.isFinite(startMs)) return "vừa mới chơi";
+  const totalMinutes = Math.floor(Math.max(0, nowMs - startMs) / 60_000);
+  if (totalMinutes < 1) return "vừa mới chơi";
+  if (totalMinutes < 60) return `${totalMinutes} phút`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `${hours} giờ ${mins} phút` : `${hours} giờ`;
+}
+
 interface UserProfileCardProps {
   profile: UserProfileCardData;
   roles?: ProfileRoleBadge[];
@@ -79,6 +96,42 @@ export const UserProfileCard = memo(function UserProfileCard({
   );
   const bioText = (profile.bio ?? "").trim();
   const pronounsText = (profile.pronouns ?? "").trim();
+  const activeActivity =
+    profile.status !== "offline" && profile.activity?.name
+      ? profile.activity
+      : null;
+  const activityStartedAt = activeActivity?.started_at ?? null;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!activityStartedAt || typeof document === "undefined") return;
+    let intervalId: number | null = null;
+    const stop = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+    const sync = () => {
+      stop();
+      if (!document.hidden) {
+        setNowMs(Date.now());
+        intervalId = window.setInterval(() => {
+          if (!document.hidden) setNowMs(Date.now());
+        }, 30_000);
+      }
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [activityStartedAt]);
+
+  const activityElapsed = activeActivity
+    ? formatActivityElapsedVi(activeActivity.started_at, nowMs)
+    : null;
 
   return (
     <div
@@ -188,6 +241,33 @@ export const UserProfileCard = memo(function UserProfileCard({
             background: `linear-gradient(90deg, ${accentColor}88 0%, rgba(168,85,247,0.16) 100%)`,
           }}
         />
+
+        {/* Game Activity Block */}
+        {activeActivity && (
+          <div className="mb-3 rounded-xl border border-[#d946ef]/30 bg-gradient-to-br from-[#23143d] to-[#170e29] p-3">
+            <div className="mb-1.5 text-[10px] font-bold tracking-wider text-[#f0abfc] uppercase">
+              Đang chơi
+            </div>
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#d946ef]/35 bg-[#140d23] text-[#2dd4bf]">
+                <Gamepad2 className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div
+                  title={activeActivity.name}
+                  className="truncate text-xs font-extrabold text-white"
+                >
+                  {activeActivity.name}
+                </div>
+                <div className="mt-0.5 truncate text-[11px] font-medium text-[#c4b5fd]">
+                  {activityElapsed === "vừa mới chơi"
+                    ? "Vừa mới chơi"
+                    : `Đã chơi ${activityElapsed}`}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Body Sections */}
         <div className="space-y-3 rounded-xl border border-purple-500/15 bg-[#1b1230] p-3">

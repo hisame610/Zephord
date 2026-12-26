@@ -75,6 +75,7 @@ export function GamingModeTab() {
 
   const isActive = useGamingModeStore((s) => s.isActive);
   const autoEnabled = useGamingModeStore((s) => s.autoEnabled);
+  const shareGameActivity = useGamingModeStore((s) => s.shareGameActivity);
   const manualEnabled = useGamingModeStore((s) => s.manualEnabled);
   const freezeAnimations = useGamingModeStore((s) => s.freezeAnimations);
   const flushInactiveCache = useGamingModeStore((s) => s.flushInactiveCache);
@@ -87,6 +88,9 @@ export function GamingModeTab() {
   const ramSavedMb = useGamingModeStore((s) => s.ramSavedMb);
 
   const setAutoEnabled = useGamingModeStore((s) => s.setAutoEnabled);
+  const setShareGameActivity = useGamingModeStore(
+    (s) => s.setShareGameActivity,
+  );
   const setManualEnabled = useGamingModeStore((s) => s.setManualEnabled);
   const setFreezeAnimations = useGamingModeStore((s) => s.setFreezeAnimations);
   const setFlushInactiveCache = useGamingModeStore(
@@ -220,7 +224,9 @@ export function GamingModeTab() {
       : "Đang hoạt động — Bật thủ công"
     : autoEnabled
       ? "Đang chờ phát hiện game"
-      : "Đang tắt";
+      : shareGameActivity && detectedGameName
+        ? `Đang chơi — ${detectedGameName}`
+        : "Đang tắt";
 
   const statusSubtext = isActive
     ? detectedExe
@@ -230,7 +236,9 @@ export function GamingModeTab() {
       ? isDesktop
         ? "Zephord tự động bật Chế độ Chơi game ngay khi bạn mở game toàn màn hình hoặc cửa sổ không viền."
         : "Tính năng tự động nhận diện game hoạt động trên ứng dụng Zephord Desktop. Bạn vẫn có thể bật thủ công bên dưới."
-      : "Bật công tắc tự động hoặc bật thủ công bên dưới để tiết kiệm RAM & GPU.";
+      : shareGameActivity && detectedGameName
+        ? `Đang hiển thị trạng thái chơi ${detectedGameName}${detectedExe ? ` (${detectedExe})` : ""} cho bạn bè mà không bật tối ưu hiệu năng.`
+        : "Bật công tắc tự động hoặc bật thủ công bên dưới để tiết kiệm RAM & GPU.";
 
   const handleManualExeSubmit = () => {
     const raw = manualExeInput.trim();
@@ -363,6 +371,13 @@ export function GamingModeTab() {
         <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
           Cấu hình Chế độ Chơi game
         </h3>
+
+        <ZephordToggleRow
+          title="Hiển thị trò chơi đang chơi làm trạng thái"
+          description="Hiển thị tên game bạn đang mở cho bạn bè và thành viên máy chủ. Tự động ẩn khi bạn chọn trạng thái Ẩn."
+          checked={shareGameActivity}
+          onChange={setShareGameActivity}
+        />
 
         <ZephordToggleRow
           title="Tự động bật khi mở game"

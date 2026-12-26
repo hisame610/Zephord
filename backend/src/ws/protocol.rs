@@ -8,7 +8,7 @@ use crate::models::{
     message::{MessageReactionSummary, MessageResponse},
     notification::NotificationActor,
     server::{Server, ServerMemberResponse},
-    user::PublicUserProfile,
+    user::{PublicUserProfile, UserActivity},
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +80,10 @@ pub enum ClientWsEvent {
         server_id: Uuid,
         channel_id: Uuid,
         sound_id: Uuid,
+    },
+    UpdateActivity {
+        #[serde(default)]
+        name: Option<String>,
     },
 }
 
@@ -256,6 +260,10 @@ pub enum ServerWsEvent {
     UserPresenceUpdated {
         user_id: Uuid,
         status: String,
+    },
+    UserActivityUpdated {
+        user_id: Uuid,
+        activity: Option<UserActivity>,
     },
     FriendRequestReceived {
         friendship: FriendshipItemResponse,

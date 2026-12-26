@@ -636,7 +636,7 @@ export function SettingsModal({
           <div className="space-y-4 overflow-y-auto pr-0.5">
             <div className="flex items-center gap-2.5 px-2 pb-1">
               <img
-                src="/zephord-logo.png"
+                src="/zephord-logo.webp"
                 alt="Zephord"
                 className="h-7 w-7 rounded-lg object-cover"
               />

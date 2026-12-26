@@ -110,7 +110,8 @@ pub fn to_public_profile(ws_hub: &WsHub, user: User) -> PublicUserProfile {
     } else {
         "offline".to_string()
     };
-    PublicUserProfile::from_user(user, effective_status)
+    let activity = ws_hub.get_visible_activity(user.id, &effective_status);
+    PublicUserProfile::from_user(user, effective_status, activity)
 }
 
 pub async fn check_block_relationship(
@@ -269,7 +270,7 @@ pub async fn list_friends(
                 updated_at: row.updated_at,
             };
             BlockedUserResponse {
-                user: PublicUserProfile::from_user(user, "offline".to_string()),
+                user: PublicUserProfile::from_user(user, "offline".to_string(), None),
                 created_at: row.block_created_at,
             }
         })
@@ -649,6 +650,21 @@ pub async fn block_user(
     };
     state.ws_hub.send_to_user(me, &block_event);
     state.ws_hub.send_to_user(target_user_id, &block_event);
+
+    state.ws_hub.send_to_user(
+        target_user_id,
+        &ServerWsEvent::UserActivityUpdated {
+            user_id: me,
+            activity: None,
+        },
+    );
+    state.ws_hub.send_to_user(
+        me,
+        &ServerWsEvent::UserActivityUpdated {
+            user_id: target_user_id,
+            activity: None,
+        },
+    );
 
     if removed_friendship.is_some() {
         let removed_event = ServerWsEvent::FriendRemoved {

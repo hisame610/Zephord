@@ -30,10 +30,12 @@ import type {
   ServerSummary,
   ServerWithChannels,
   ServerWsEvent,
+  UserActivity,
   VoicePresenceState,
 } from "../types/api";
 import { useDmCallStore } from "./useDmCallStore";
 import { useEmojiStore } from "./emojiStore";
+import { useGamingModeStore } from "./gamingModeStore";
 import { useNotificationStore } from "./notificationStore";
 import { useSettingsStore } from "./settingsStore";
 import { useSocialStore } from "./useSocialStore";
@@ -73,6 +75,7 @@ export interface ChatSessionUser {
 interface ChatState {
   currentToken: string | null;
   currentUser: ChatSessionUser | null;
+  selfActivity: UserActivity | null | undefined;
   servers: ServerWithChannels[];
   categoriesByServer: Record<string, ChannelCategory[]>;
   membersByServer: Record<string, ServerMember[]>;
@@ -711,6 +714,7 @@ function clearChannelUnreadInServers(
 export const useChatStore = create<ChatState>((set, get) => ({
   currentToken: null,
   currentUser: null,
+  selfActivity: undefined,
   servers: [],
   categoriesByServer: {},
   membersByServer: {},
@@ -802,6 +806,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({
       currentToken: null,
       currentUser: null,
+      selfActivity: undefined,
       servers: [],
       categoriesByServer: {},
       membersByServer: {},
@@ -3371,6 +3376,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     switch (event.type) {
       case "ready":
         set({ wsError: null });
+        useGamingModeStore.getState().syncActivityToServer(true);
         break;
 
       case "voice_states_sync": {
@@ -4408,6 +4414,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                   ? { pronouns: event.pronouns }
                   : {}),
                 status: event.status,
+                ...(event.status === "offline" ? { activity: null } : {}),
                 ...(event.custom_status_text !== undefined
                   ? { custom_status_text: event.custom_status_text }
                   : {}),
@@ -4686,14 +4693,48 @@ export const useChatStore = create<ChatState>((set, get) => ({
             const mapped = list.map((m) => {
               if (m.user_id !== event.user_id) return m;
               listChanged = true;
-              return { ...m, status: event.status };
+              return {
+                ...m,
+                status: event.status,
+                ...(event.status === "offline" ? { activity: null } : {}),
+              };
             });
             if (listChanged) membersChanged = true;
             nextMembersByServer[sid] = listChanged ? mapped : list;
           }
-          return membersChanged
-            ? { membersByServer: nextMembersByServer }
-            : state;
+          const clearSelfActivity =
+            event.status === "offline" &&
+            state.currentUser?.id === event.user_id &&
+            state.selfActivity !== null;
+          if (!membersChanged && !clearSelfActivity) return state;
+          return {
+            ...(membersChanged ? { membersByServer: nextMembersByServer } : {}),
+            ...(clearSelfActivity ? { selfActivity: null } : {}),
+          };
+        });
+        break;
+      }
+
+      case "user_activity_updated": {
+        set((state) => {
+          let membersChanged = false;
+          const nextMembersByServer: Record<string, ServerMember[]> = {};
+          for (const [sid, list] of Object.entries(state.membersByServer)) {
+            let listChanged = false;
+            const mapped = list.map((m) => {
+              if (m.user_id !== event.user_id) return m;
+              listChanged = true;
+              return { ...m, activity: event.activity };
+            });
+            if (listChanged) membersChanged = true;
+            nextMembersByServer[sid] = listChanged ? mapped : list;
+          }
+          const isSelf = state.currentUser?.id === event.user_id;
+          if (!membersChanged && !isSelf) return state;
+          return {
+            ...(membersChanged ? { membersByServer: nextMembersByServer } : {}),
+            ...(isSelf ? { selfActivity: event.activity } : {}),
+          };
         });
         break;
       }

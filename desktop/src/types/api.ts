@@ -1,5 +1,10 @@
 export type UserStatus = "online" | "idle" | "dnd" | "offline";
 
+export interface UserActivity {
+  name: string;
+  started_at: string;
+}
+
 export interface User {
   id: string;
   username: string;
@@ -34,6 +39,7 @@ export interface PublicUserProfile {
   custom_status_emoji: string;
   custom_status_expires_at: string | null;
   profile_accent_color: string;
+  activity?: UserActivity | null;
   created_at: string;
 }
 
@@ -190,6 +196,7 @@ export interface ServerMember {
   custom_status_emoji?: string;
   custom_status_expires_at?: string | null;
   profile_accent_color?: string;
+  activity?: UserActivity | null;
   created_at?: string;
   role_ids: string[];
   role_color: string | null;
@@ -398,6 +405,10 @@ export type ClientWsEvent =
       server_id: string;
       channel_id: string;
       sound_id: string;
+    }
+  | {
+      type: "update_activity";
+      name: string | null;
     };
 
 export type ServerWsEvent =
@@ -601,6 +612,11 @@ export type ServerWsEvent =
       type: "user_presence_updated";
       user_id: string;
       status: string;
+    }
+  | {
+      type: "user_activity_updated";
+      user_id: string;
+      activity: UserActivity | null;
     }
   | {
       type: "friend_request_received";

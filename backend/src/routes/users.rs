@@ -16,13 +16,14 @@ use crate::{
     routes::{
         auth::validate_username_format,
         dms::end_dm_calls_for_user,
+        friends::check_block_relationship,
         uploads::{
             spawn_delete_supabase_object_if_owned, upload_object_to_supabase,
             validate_project_storage_url, validate_strict_image_bytes,
         },
     },
     state::AppState,
-    ws::{hub::WsHub, protocol::ServerWsEvent},
+    ws::{handler::broadcast_activity_to_peers, hub::WsHub, protocol::ServerWsEvent},
 };
 
 const MAX_BANNER_BYTES: usize = 5 * 1024 * 1024;
@@ -197,22 +198,14 @@ pub async fn get_user_profile(
     auth_user: AuthUser,
     Path(target_user_id): Path<Uuid>,
 ) -> AppResult<Json<PublicUserProfile>> {
-    let (user, blocked_by_target) = if target_user_id == auth_user.user_id {
-        (load_user_by_id(&state.pool, target_user_id).await?, false)
+    let (user, blocked_by_me, blocked_by_target) = if target_user_id == auth_user.user_id {
+        (load_user_by_id(&state.pool, target_user_id).await?, false, false)
     } else {
-        tokio::try_join!(
+        let (user, (blocked_by_me, blocked_by_target)) = tokio::try_join!(
             load_user_by_id(&state.pool, target_user_id),
-            async {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2)",
-                )
-                .bind(target_user_id)
-                .bind(auth_user.user_id)
-                .fetch_one(&state.pool)
-                .await
-                .map_err(AppError::from)
-            }
-        )?
+            check_block_relationship(&state.pool, auth_user.user_id, target_user_id),
+        )?;
+        (user, blocked_by_me, blocked_by_target)
     };
 
     let effective_status = if blocked_by_target {
@@ -225,7 +218,17 @@ pub async fn get_user_profile(
         "offline".to_string()
     };
 
-    Ok(Json(PublicUserProfile::from_user(user, effective_status)))
+    let activity = if blocked_by_target || blocked_by_me {
+        None
+    } else {
+        state.ws_hub.get_visible_activity(user.id, &effective_status)
+    };
+
+    Ok(Json(PublicUserProfile::from_user(
+        user,
+        effective_status,
+        activity,
+    )))
 }
 
 pub async fn update_me(
@@ -303,6 +306,7 @@ pub async fn update_me(
         }
     };
 
+    let old_status = existing.status.clone();
     let next_status = match payload.status {
         None => existing.status,
         Some(raw) => {
@@ -419,6 +423,25 @@ pub async fn update_me(
         updated.avatar_url.clone(),
     );
     spawn_profile_updated_broadcast(state.pool.clone(), state.ws_hub.clone(), &updated);
+
+    let was_invisible = old_status == "offline";
+    let is_invisible = updated.status == "offline";
+    if was_invisible != is_invisible && state.ws_hub.is_user_online(updated.id) {
+        if let Some(current_activity) = state.ws_hub.get_activity(updated.id) {
+            let broadcast_activity = if is_invisible {
+                None
+            } else {
+                Some(current_activity)
+            };
+            broadcast_activity_to_peers(
+                &state.pool,
+                &state.ws_hub,
+                updated.id,
+                broadcast_activity,
+            )
+            .await;
+        }
+    }
 
     Ok(Json(updated.into()))
 }

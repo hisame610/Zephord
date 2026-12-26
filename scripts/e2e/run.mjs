@@ -12,6 +12,7 @@ import {
   runSuite6DmCallActiveLifecycle,
   runSuite7UploadSecurity,
 } from "./suites/v041.mjs";
+import { runSuite8GameActivity } from "./suites/game_activity.mjs";
 
 async function cleanupResources({ userA, userB, cleanupCtx }) {
   console.log("\n[DỌN DẸP] Đang dọn tài nguyên test trong khối finally...");
@@ -67,6 +68,52 @@ async function cleanupResources({ userA, userB, cleanupCtx }) {
       }
     }
     console.log(`  - Đã xóa sạch ${deletedCount} tin nhắn/thẻ cuộc gọi test trong DM.`);
+  }
+
+  if (cleanupCtx.needUnblockUserB && userA?.token && userB?.user?.id) {
+    try {
+      const res = await userA.api("DELETE", `/api/v1/users/${userB.user.id}/block`);
+      if (res.status === 204 || res.ok) {
+        cleanupCtx.needUnblockUserB = false;
+        console.log("  - Đã gỡ chặn User B trong bước dọn dẹp dự phòng.");
+      }
+    } catch (err) {
+      console.warn(`  - Lỗi gỡ chặn User B: ${err?.message}`);
+    }
+  }
+
+  if (
+    cleanupCtx.needRestoreFriendshipWithB &&
+    userA?.token &&
+    userB?.token &&
+    userB?.user?.id
+  ) {
+    try {
+      const reqRes = await userA.api("POST", "/api/v1/friends/requests", {
+        target_user_id: userB.user.id,
+      });
+      if (reqRes.status === 201 && reqRes.data?.id) {
+        const accRes = await userB.api(
+          "POST",
+          `/api/v1/friends/requests/${reqRes.data.id}/accept`
+        );
+        if (accRes.ok) {
+          cleanupCtx.needRestoreFriendshipWithB = false;
+          console.log("  - Đã khôi phục quan hệ bạn bè giữa User A và User B.");
+        }
+      } else if (reqRes.status === 200 || reqRes.status === 409) {
+        cleanupCtx.needRestoreFriendshipWithB = false;
+      }
+    } catch (err) {
+      console.warn(`  - Lỗi khôi phục kết bạn giữa User A & User B: ${err?.message}`);
+    }
+  }
+
+  if (cleanupCtx.needClearUserAActivity && userA?.ws?.readyState === WebSocket.OPEN) {
+    try {
+      userA.sendWs({ type: "update_activity", name: null });
+      cleanupCtx.needClearUserAActivity = false;
+    } catch {}
   }
 
   if (cleanupCtx.needRestoreUserAStatus && cleanupCtx.originalUserAStatus && userA?.token) {
@@ -131,6 +178,9 @@ async function main() {
     userADmMessageIds: new Set(),
     originalUserAStatus: null,
     needRestoreUserAStatus: false,
+    needClearUserAActivity: false,
+    needUnblockUserB: false,
+    needRestoreFriendshipWithB: false,
   };
 
   console.log("====================================================================");
@@ -209,12 +259,21 @@ async function main() {
       reporter,
     });
 
-    // Chạy Suite 5 trước khi finally xóa tempServer để User A & User B chắc chắn có server chung nhận WS user_profile_updated
+    // Chạy Suite 5 & Suite 8 trước khi finally xóa tempServer để User A & User B chắc chắn có server chung nhận WS
     await runSuite5QuickStatus({
       userA,
       userB,
       reporter,
       cleanupCtx,
+    });
+
+    await runSuite8GameActivity({
+      userA,
+      userB,
+      reporter,
+      cleanupCtx,
+      serverCtx,
+      dmChannelId,
     });
   } finally {
     await cleanupResources({ userA, userB, cleanupCtx });

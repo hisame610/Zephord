@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   CornerUpLeft,
@@ -15,7 +15,11 @@ import { useChatStore } from "../stores/chatStore";
 import type { Attachment, Message } from "../types/api";
 import { Avatar } from "./Avatar";
 import { ReactionEmoji } from "./CustomEmoji";
-import { EmojiGifPicker, QUICK_EMOJIS } from "./EmojiPicker";
+import { QUICK_EMOJIS } from "../lib/quickEmojis";
+
+const EmojiGifPicker = lazy(() =>
+  import("./EmojiPicker").then((m) => ({ default: m.EmojiGifPicker })),
+);
 import { extractStandaloneGifUrl } from "../lib/gifFavorites";
 import { LinkPreviewList } from "./LinkPreviewList";
 import { MessageAttachments } from "./MessageAttachments";
@@ -646,17 +650,19 @@ export const MessageItem = memo(function MessageItem({
           )}
 
           {emojiPickerAnchor && (
-            <EmojiGifPicker
-              showGifTab={false}
-              mode="reaction"
-              serverId={activeServerId}
-              anchorRect={emojiPickerAnchor.rect}
-              anchorElement={emojiPickerAnchor.element}
-              align={isSelf ? "right" : "left"}
-              position="bottom"
-              onSelect={(emoji) => toggleReaction(channelId, msg.id, emoji)}
-              onClose={() => setEmojiPickerAnchor(null)}
-            />
+            <Suspense fallback={null}>
+              <EmojiGifPicker
+                showGifTab={false}
+                mode="reaction"
+                serverId={activeServerId}
+                anchorRect={emojiPickerAnchor.rect}
+                anchorElement={emojiPickerAnchor.element}
+                align={isSelf ? "right" : "left"}
+                position="bottom"
+                onSelect={(emoji) => toggleReaction(channelId, msg.id, emoji)}
+                onClose={() => setEmojiPickerAnchor(null)}
+              />
+            </Suspense>
           )}
         </div>
 

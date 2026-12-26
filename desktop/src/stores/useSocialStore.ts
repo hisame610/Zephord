@@ -242,6 +242,7 @@ function patchProfile(
   event: Extract<ServerWsEvent, { type: "user_profile_updated" }>,
 ): PublicUserProfile {
   if (peer.id !== event.user_id) return peer;
+  const nextStatus = (event.status as UserStatus) || peer.status;
   return {
     ...peer,
     ...(event.username !== undefined ? { username: event.username } : {}),
@@ -253,7 +254,8 @@ function patchProfile(
       : {}),
     ...(event.bio !== undefined ? { bio: event.bio } : {}),
     ...(event.pronouns !== undefined ? { pronouns: event.pronouns } : {}),
-    status: (event.status as UserStatus) || peer.status,
+    status: nextStatus,
+    ...(nextStatus === "offline" ? { activity: null } : {}),
     ...(event.custom_status_text !== undefined
       ? { custom_status_text: event.custom_status_text }
       : {}),
@@ -284,6 +286,7 @@ export function toFullPublicProfile(peer: DmPeerLike): PublicUserProfile {
     custom_status_emoji: peer.custom_status_emoji ?? "",
     custom_status_expires_at: peer.custom_status_expires_at ?? null,
     profile_accent_color: peer.profile_accent_color ?? "#c026d3",
+    activity: peer.activity ?? null,
     created_at: peer.created_at ?? new Date().toISOString(),
   };
 }
@@ -1303,25 +1306,53 @@ export const useSocialStore = create<SocialState>((set, get) => ({
     switch (event.type) {
       case "user_presence_updated": {
         const nextStatus = (event.status as UserStatus) || "offline";
+        const patchPeer = (peer: PublicUserProfile): PublicUserProfile =>
+          peer.id === event.user_id
+            ? {
+                ...peer,
+                status: nextStatus,
+                ...(nextStatus === "offline" ? { activity: null } : {}),
+              }
+            : peer;
+        set((state) => ({
+          friends: state.friends.map((f) =>
+            f.peer.id === event.user_id ? { ...f, peer: patchPeer(f.peer) } : f,
+          ),
+          incomingRequests: state.incomingRequests.map((r) =>
+            r.peer.id === event.user_id ? { ...r, peer: patchPeer(r.peer) } : r,
+          ),
+          outgoingRequests: state.outgoingRequests.map((r) =>
+            r.peer.id === event.user_id ? { ...r, peer: patchPeer(r.peer) } : r,
+          ),
+          dmChannels: state.dmChannels.map((dc) =>
+            dc.peer.id === event.user_id
+              ? { ...dc, peer: patchPeer(dc.peer) }
+              : dc,
+          ),
+        }));
+        break;
+      }
+
+      case "user_activity_updated": {
         set((state) => ({
           friends: state.friends.map((f) =>
             f.peer.id === event.user_id
-              ? { ...f, peer: { ...f.peer, status: nextStatus } }
+              ? { ...f, peer: { ...f.peer, activity: event.activity } }
               : f,
           ),
           incomingRequests: state.incomingRequests.map((r) =>
             r.peer.id === event.user_id
-              ? { ...r, peer: { ...r.peer, status: nextStatus } }
+              ? { ...r, peer: { ...r.peer, activity: event.activity } }
               : r,
           ),
           outgoingRequests: state.outgoingRequests.map((r) =>
             r.peer.id === event.user_id
-              ? { ...r, peer: { ...r.peer, status: nextStatus } }
+              ? { ...r, peer: { ...r.peer, activity: event.activity } }
               : r,
           ),
           dmChannels: state.dmChannels.map((dc) =>
             dc.peer.id === event.user_id
-              ? { ...dc, peer: { ...dc.peer, status: nextStatus } }
+              ? { ...dc, peer: { ...dc.peer, activity: event.activity } }
               : dc,
           ),
         }));

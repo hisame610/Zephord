@@ -92,7 +92,7 @@ export function QrConfirmScreen({
           <div className="relative">
             <div className="absolute -inset-1.5 rounded-2xl bg-[#c044f0]/40 blur-md" />
             <img
-              src="/zephord-logo.png"
+              src="/zephord-logo.webp"
               alt="Zephord Logo"
               className="relative h-12 w-12 rounded-2xl border border-white/15 object-cover shadow-lg"
             />

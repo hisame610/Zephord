@@ -581,6 +581,7 @@ pub async fn build_member_response(
     } else {
         "offline".to_string()
     };
+    let activity = ws_hub.get_visible_activity(row.user_id, &status);
 
     let (custom_status_text, custom_status_emoji, custom_status_expires_at) =
         resolve_effective_custom_status(
@@ -604,6 +605,7 @@ pub async fn build_member_response(
         custom_status_emoji,
         custom_status_expires_at,
         profile_accent_color: row.profile_accent_color,
+        activity,
         created_at: row.created_at,
         role_ids,
         role_color,

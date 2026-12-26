@@ -93,6 +93,7 @@ struct ServerMemberRow {
     timeout_until: Option<DateTime<Utc>>,
     server_muted: bool,
     server_deafened: bool,
+    is_blocked: bool,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -485,7 +486,12 @@ pub async fn list_members(
                 u.created_at,
                 sm.timeout_until,
                 sm.server_muted,
-                sm.server_deafened
+                sm.server_deafened,
+                EXISTS(
+                    SELECT 1 FROM user_blocks ub
+                    WHERE (ub.blocker_id = u.id AND ub.blocked_id = $2)
+                       OR (ub.blocker_id = $2 AND ub.blocked_id = u.id)
+                ) AS is_blocked
             FROM server_members sm
             INNER JOIN users u ON u.id = sm.user_id
             WHERE sm.server_id = $1
@@ -494,6 +500,7 @@ pub async fn list_members(
             "#,
         )
         .bind(server_id)
+        .bind(auth_user.user_id)
         .fetch_all(&state.pool),
         sqlx::query_as::<_, Role>(
             r#"
@@ -529,6 +536,11 @@ pub async fn list_members(
             } else {
                 "offline".to_string()
             };
+            let activity = if row.is_blocked {
+                None
+            } else {
+                state.ws_hub.get_visible_activity(row.user_id, &status)
+            };
             let (custom_status_text, custom_status_emoji, custom_status_expires_at) =
                 resolve_effective_custom_status(
                     row.custom_status_text,
@@ -550,6 +562,7 @@ pub async fn list_members(
                 custom_status_emoji,
                 custom_status_expires_at,
                 profile_accent_color: row.profile_accent_color,
+                activity,
                 created_at: row.created_at,
                 role_ids,
                 role_color,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   Download,
   FileAudio,
@@ -8,7 +8,11 @@ import {
 } from "lucide-react";
 import { useGamingModeStore } from "../stores/gamingModeStore";
 import type { Attachment } from "../types/api";
-import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
+import type { LightboxImage } from "./ImageLightbox";
+
+const ImageLightbox = lazy(() =>
+  import("./ImageLightbox").then((m) => ({ default: m.ImageLightbox })),
+);
 
 interface MessageAttachmentsProps {
   attachments: Attachment[];
@@ -211,11 +215,13 @@ export function MessageAttachments({
       </div>
 
       {fallbackLightboxIndex !== null && localImages.length > 0 && (
-        <ImageLightbox
-          images={localImages}
-          initialIndex={fallbackLightboxIndex}
-          onClose={() => setFallbackLightboxIndex(null)}
-        />
+        <Suspense fallback={null}>
+          <ImageLightbox
+            images={localImages}
+            initialIndex={fallbackLightboxIndex}
+            onClose={() => setFallbackLightboxIndex(null)}
+          />
+        </Suspense>
       )}
     </>
   );

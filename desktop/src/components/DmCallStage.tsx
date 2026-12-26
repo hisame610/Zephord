@@ -25,11 +25,13 @@ import { useDmCallStore } from "../stores/useDmCallStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { DmChannel, ServerSound } from "../types/api";
 import { Avatar } from "./Avatar";
-import { SoundboardPopover } from "./SoundboardPopover";
 import { StreamTile } from "./StreamTile";
 
 const GoLiveModal = lazy(() =>
   import("./GoLiveModal").then((m) => ({ default: m.GoLiveModal })),
+);
+const SoundboardPopover = lazy(() =>
+  import("./SoundboardPopover").then((m) => ({ default: m.SoundboardPopover })),
 );
 
 interface DmCallStageProps {
@@ -740,14 +742,16 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
             </button>
 
             {showSoundboard && soundServerId && (
-              <SoundboardPopover
-                serverId={soundServerId}
-                channelId={dmChannel.id}
-                allowServerSwitch
-                onChangeServerId={setSoundServerId}
-                onPlaySoundOverride={handlePlayDmSound}
-                onClose={() => setShowSoundboard(false)}
-              />
+              <Suspense fallback={null}>
+                <SoundboardPopover
+                  serverId={soundServerId}
+                  channelId={dmChannel.id}
+                  allowServerSwitch
+                  onChangeServerId={setSoundServerId}
+                  onPlaySoundOverride={handlePlayDmSound}
+                  onClose={() => setShowSoundboard(false)}
+                />
+              </Suspense>
             )}
           </div>
         </div>

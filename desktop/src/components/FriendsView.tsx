@@ -1,6 +1,7 @@
 import {
   Ban,
   Check,
+  Gamepad2,
   Loader2,
   MessageCircle,
   MoreVertical,
@@ -686,6 +687,10 @@ export function FriendsView() {
                 {displayedFriends.map((f) => {
                   const name =
                     (f.peer.display_name || "").trim() || f.peer.username;
+                  const activeGameName =
+                    f.peer.status !== "offline" && f.peer.activity?.name
+                      ? f.peer.activity.name
+                      : null;
                   const customStatus = getEffectiveCustomStatus(
                     f.peer.custom_status_text,
                     f.peer.custom_status_emoji,
@@ -728,9 +733,21 @@ export function FriendsView() {
                               @{f.peer.username}
                             </span>
                           </div>
-                          <div className="truncate text-xs text-[#b4a7d6]">
-                            {statusDesc}
-                          </div>
+                          {activeGameName ? (
+                            <div
+                              title={`Đang chơi ${activeGameName}`}
+                              className="flex items-center gap-1.5 truncate text-xs font-medium text-[#e879f9]"
+                            >
+                              <Gamepad2 className="h-3.5 w-3.5 shrink-0 text-[#2dd4bf]" />
+                              <span className="truncate">
+                                Đang chơi {activeGameName}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="truncate text-xs text-[#b4a7d6]">
+                              {statusDesc}
+                            </div>
+                          )}
                         </div>
                       </button>
 

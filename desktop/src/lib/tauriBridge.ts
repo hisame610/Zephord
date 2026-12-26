@@ -33,6 +33,7 @@ export interface NativeGamingModeStatus {
 
 export interface NativeGamingModeConfigPayload {
   auto_enabled?: boolean;
+  share_activity?: boolean;
   manual_override?: boolean;
   custom_games?: string[];
   ignored_exes?: string[];

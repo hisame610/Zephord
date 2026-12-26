@@ -542,7 +542,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
               <div className="relative shrink-0">
                 <div className="absolute -inset-1.5 rounded-2xl bg-[#c044f0]/40 blur-md" />
                 <img
-                  src="/zephord-logo.png"
+                  src="/zephord-logo.webp"
                   alt="Zephord Logo"
                   className="relative h-12 w-12 rounded-2xl border border-white/15 object-cover shadow-lg"
                 />
@@ -1161,7 +1161,7 @@ export function AuthScreen({ pendingQrNotice = false }: AuthScreenProps) {
                     bgColor="#ffffff"
                     fgColor="#111216"
                     imageSettings={{
-                      src: "/zephord-logo.png",
+                      src: "/zephord-logo.webp",
                       width: 34,
                       height: 34,
                       excavate: true,

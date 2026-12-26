@@ -14,7 +14,10 @@ use crate::{
         build_member_response, has_permission, load_channel_perm_context, load_member_perm_context,
         perm,
     },
-    routes::permissions::{get_channel_viewer_ids, get_server_member_ids},
+    routes::{
+        friends::check_block_relationship,
+        permissions::{get_channel_viewer_ids, get_server_member_ids},
+    },
     state::AppState,
     ws::protocol::ServerWsEvent,
 };
@@ -400,7 +403,7 @@ pub async fn timeout_member(
     .execute(&state.pool)
     .await?;
 
-    let (member, member_ids) = tokio::try_join!(
+    let (mut member, member_ids) = tokio::try_join!(
         build_member_response(&state.pool, &state.ws_hub, server_id, target_user_id),
         get_server_member_ids(&state.pool, server_id),
     )?;
@@ -443,6 +446,14 @@ pub async fn timeout_member(
         },
     )
     .await;
+
+    if member.activity.is_some() {
+        let (blocked_by_me, blocked_by_peer) =
+            check_block_relationship(&state.pool, auth_user.user_id, target_user_id).await?;
+        if blocked_by_me || blocked_by_peer {
+            member.activity = None;
+        }
+    }
 
     Ok(Json(member))
 }
@@ -569,7 +580,7 @@ pub async fn voice_moderation(
         payload.move_to_channel_id,
     );
 
-    let (member, member_ids) = tokio::try_join!(
+    let (mut member, member_ids) = tokio::try_join!(
         build_member_response(&state.pool, &state.ws_hub, server_id, target_user_id),
         get_server_member_ids(&state.pool, server_id),
     )?;
@@ -673,6 +684,14 @@ pub async fn voice_moderation(
         },
     )
     .await;
+
+    if member.activity.is_some() {
+        let (blocked_by_me, blocked_by_peer) =
+            check_block_relationship(&state.pool, auth_user.user_id, target_user_id).await?;
+        if blocked_by_me || blocked_by_peer {
+            member.activity = None;
+        }
+    }
 
     Ok(Json(member))
 }

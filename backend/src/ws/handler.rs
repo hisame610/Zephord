@@ -18,6 +18,7 @@ use crate::{
         message::{MessageResponse, MessageRow},
         notification::NotificationActor,
         sound::ServerSound,
+        user::UserActivity,
     },
     permissions::{
         has_permission, highest_role_color, load_channel_perm_context, perm,
@@ -29,9 +30,9 @@ use crate::{
             get_viewable_channel_ids_for_user, group_reactions_for_user,
         },
     },
-    state::AppState,
+    state::{AppState},
     ws::{
-        hub::MAX_WS_CONNECTIONS_PER_USER,
+        hub::{WsHub, MAX_WS_CONNECTIONS_PER_USER},
         protocol::{ClientWsEvent, ServerWsEvent, VoiceParticipantState},
     },
 };
@@ -398,6 +399,77 @@ async fn broadcast_presence_update(state: &AppState, user_id: Uuid, online: bool
     }
 }
 
+fn sanitize_activity_name(raw: Option<String>) -> AppResult<Option<String>> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let cleaned: String = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        return Ok(None);
+    }
+    if cleaned.chars().count() > 64 {
+        return Err(AppError::BadRequest(
+            "Tên trò chơi không được vượt quá 64 ký tự.".to_string(),
+        ));
+    }
+    Ok(Some(cleaned))
+}
+
+pub async fn broadcast_activity_to_peers(
+    pool: &sqlx::PgPool,
+    ws_hub: &WsHub,
+    user_id: Uuid,
+    activity: Option<UserActivity>,
+) {
+    let recipient_ids = match sqlx::query_scalar::<_, Uuid>(
+        r#"
+        SELECT peer_id
+        FROM (
+            SELECT DISTINCT sm2.user_id AS peer_id
+            FROM server_members sm1
+            INNER JOIN server_members sm2 ON sm2.server_id = sm1.server_id
+            WHERE sm1.user_id = $1 AND sm2.user_id <> $1
+            UNION
+            SELECT CASE
+                WHEN user_low_id = $1 THEN user_high_id
+                ELSE user_low_id
+            END AS peer_id
+            FROM friendships
+            WHERE status = 'accepted'
+              AND (user_low_id = $1 OR user_high_id = $1)
+        ) peers
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM user_blocks ub
+            WHERE (ub.blocker_id = $1 AND ub.blocked_id = peers.peer_id)
+               OR (ub.blocker_id = peers.peer_id AND ub.blocked_id = $1)
+        )
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(user_id = %user_id, error = %err, "Failed to query activity recipients");
+            return;
+        }
+    };
+
+    if !recipient_ids.is_empty() {
+        ws_hub.broadcast_to_users(
+            &recipient_ids,
+            &ServerWsEvent::UserActivityUpdated { user_id, activity },
+        );
+    }
+}
+
 async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, username: String) {
     let was_online = state.ws_hub.is_user_online(user_id);
     let (mut sender, mut receiver) = socket.split();
@@ -505,8 +577,22 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
     writer_task.abort();
 
     if !state.ws_hub.is_user_online(user_id) {
+        let had_activity = state.ws_hub.clear_activity(user_id);
         end_dm_calls_for_user(&state, user_id).await;
         broadcast_presence_update(&state, user_id, false).await;
+        if had_activity {
+            let was_visible =
+                sqlx::query_scalar::<_, String>("SELECT status FROM users WHERE id = $1")
+                    .bind(user_id)
+                    .fetch_optional(&state.pool)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|st| st != "offline");
+            if was_visible {
+                broadcast_activity_to_peers(&state.pool, &state.ws_hub, user_id, None).await;
+            }
+        }
     }
 
     if let Some(prev_voice) = state
@@ -1230,7 +1316,128 @@ async fn handle_client_event(
                 },
             );
         }
+        ClientWsEvent::UpdateActivity { name } => {
+            let cleaned = sanitize_activity_name(name)?;
+
+            let is_noop = match (&cleaned, state.ws_hub.get_activity(user_id)) {
+                (None, None) => true,
+                (Some(next_name), Some(cur)) => &cur.name == next_name,
+                _ => false,
+            };
+            if is_noop {
+                return Ok(());
+            }
+
+            let is_clear = cleaned.is_none();
+            if !state
+                .ws_hub
+                .check_and_record_activity_cooldown(user_id, is_clear)
+            {
+                return Err(AppError::BadRequest(
+                    "Bạn cập nhật hoạt động quá nhanh, vui lòng đợi một lát.".to_string(),
+                ));
+            }
+
+            let (next_activity, changed) = match cleaned {
+                Some(game_name) => {
+                    let (act, chg) = state.ws_hub.set_activity(user_id, game_name);
+                    (Some(act), chg)
+                }
+                None => (None, state.ws_hub.clear_activity(user_id)),
+            };
+            if !changed {
+                return Ok(());
+            }
+
+            let status =
+                sqlx::query_scalar::<_, String>("SELECT status FROM users WHERE id = $1")
+                    .bind(user_id)
+                    .fetch_optional(&state.pool)
+                    .await?
+                    .unwrap_or_else(|| "offline".to_string());
+
+            state.ws_hub.send_to_user(
+                user_id,
+                &ServerWsEvent::UserActivityUpdated {
+                    user_id,
+                    activity: next_activity.clone(),
+                },
+            );
+
+            if status != "offline" {
+                broadcast_activity_to_peers(
+                    &state.pool,
+                    &state.ws_hub,
+                    user_id,
+                    next_activity,
+                )
+                .await;
+            }
+        }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    #[test]
+    fn sanitize_activity_name_strips_controls_trims_and_enforces_64_utf8_chars() {
+        assert_eq!(sanitize_activity_name(None).unwrap(), None);
+        assert_eq!(
+            sanitize_activity_name(Some("   \u{0007}\n\t  ".to_string())).unwrap(),
+            None
+        );
+        assert_eq!(
+            sanitize_activity_name(Some("  Liên Minh\u{0000} Huyền Thoại\r\n ".to_string()))
+                .unwrap(),
+            Some("Liên Minh Huyền Thoại".to_string())
+        );
+
+        let exact_64 = "Đ".repeat(64);
+        assert_eq!(
+            sanitize_activity_name(Some(exact_64.clone())).unwrap(),
+            Some(exact_64)
+        );
+
+        let too_long_65 = "Đ".repeat(65);
+        let err = sanitize_activity_name(Some(too_long_65)).unwrap_err();
+        assert!(matches!(err, AppError::BadRequest(ref msg) if msg == "Tên trò chơi không được vượt quá 64 ký tự."));
+    }
+
+    #[test]
+    fn ws_activity_events_serialize_and_deserialize_snake_case() {
+        let parsed: ClientWsEvent =
+            serde_json::from_str(r#"{"type":"update_activity","name":"Valorant"}"#)
+                .expect("parse update_activity with name");
+        assert!(matches!(
+            parsed,
+            ClientWsEvent::UpdateActivity { name: Some(ref n) } if n == "Valorant"
+        ));
+
+        let parsed_clear: ClientWsEvent =
+            serde_json::from_str(r#"{"type":"update_activity"}"#)
+                .expect("parse update_activity without name");
+        assert!(matches!(
+            parsed_clear,
+            ClientWsEvent::UpdateActivity { name: None }
+        ));
+
+        let uid = Uuid::new_v4();
+        let now = Utc::now();
+        let ev = ServerWsEvent::UserActivityUpdated {
+            user_id: uid,
+            activity: Some(UserActivity {
+                name: "Valorant".to_string(),
+                started_at: now,
+            }),
+        };
+        let json = serde_json::to_value(&ev).expect("serialize user_activity_updated");
+        assert_eq!(json["type"], "user_activity_updated");
+        assert_eq!(json["user_id"], uid.to_string());
+        assert_eq!(json["activity"]["name"], "Valorant");
+    }
 }

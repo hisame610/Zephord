@@ -1,4 +1,4 @@
-import { DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { DragEvent, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Hash, Inbox, Loader2, Pin, Search, Tv, Upload, Users, Volume2 } from "lucide-react";
 import {
   hasPermission,
@@ -18,15 +18,21 @@ import type {
   Role,
   ServerMember,
 } from "../types/api";
-import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
+import type { LightboxImage } from "./ImageLightbox";
 import { InboxPopover } from "./InboxPopover";
 import { JumpToPresentPill } from "./JumpToPresentPill";
 import { MembersSidebar } from "./MembersSidebar";
 import { MessageInput, type MessageInputHandle } from "./MessageInput";
 import { MessageItem } from "./MessageItem";
-import { MessageSearchPanel } from "./MessageSearchPanel";
 import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
 import { VoiceStage } from "./VoiceStage";
+
+const ImageLightbox = lazy(() =>
+  import("./ImageLightbox").then((m) => ({ default: m.ImageLightbox })),
+);
+const MessageSearchPanel = lazy(() =>
+  import("./MessageSearchPanel").then((m) => ({ default: m.MessageSearchPanel })),
+);
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
@@ -1007,26 +1013,30 @@ export function ChatArea() {
               !suspendBackgroundUi &&
               activeServerId &&
               activeServer && (
-                <MessageSearchPanel
-                  mode="server"
-                  serverId={activeServerId}
-                  activeChannelId={activeChannelId}
-                  channels={activeServer.channels}
-                  members={activeMembers}
-                  focusSignal={searchFocusSignal}
-                  onClose={() => setShowSearch(false)}
-                />
+                <Suspense fallback={null}>
+                  <MessageSearchPanel
+                    mode="server"
+                    serverId={activeServerId}
+                    activeChannelId={activeChannelId}
+                    channels={activeServer.channels}
+                    members={activeMembers}
+                    focusSignal={searchFocusSignal}
+                    onClose={() => setShowSearch(false)}
+                  />
+                </Suspense>
               )}
           </div>
         );
       })()}
 
       {lightboxIndex !== null && channelImages.length > 0 && (
-        <ImageLightbox
-          images={channelImages}
-          initialIndex={lightboxIndex}
-          onClose={() => setLightboxIndex(null)}
-        />
+        <Suspense fallback={null}>
+          <ImageLightbox
+            images={channelImages}
+            initialIndex={lightboxIndex}
+            onClose={() => setLightboxIndex(null)}
+          />
+        </Suspense>
       )}
     </main>
   );

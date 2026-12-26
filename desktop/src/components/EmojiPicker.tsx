@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -22,8 +24,12 @@ import {
   useEmojiStore,
 } from "../stores/emojiStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
+import type { EmojiGifTab } from "../lib/quickEmojis";
 import type { Role, ServerEmoji } from "../types/api";
-import { GifPickerTab } from "./GifPickerTab";
+
+const GifPickerTab = lazy(() =>
+  import("./GifPickerTab").then((m) => ({ default: m.GifPickerTab })),
+);
 
 interface EmojiEntry {
   emoji: string;
@@ -368,7 +374,8 @@ const EMOJI_CATEGORIES: EmojiCategory[] = [
 
 const ALL_EMOJIS: EmojiEntry[] = EMOJI_CATEGORIES.flatMap((c) => c.items);
 
-export const QUICK_EMOJIS = ["👍", "❤️", "😂", "😮", "🔥", "🎉"];
+// Quick reactions live in ../lib/quickEmojis so callers don't statically import EmojiPicker.
+export { QUICK_EMOJIS, type EmojiGifTab } from "../lib/quickEmojis";
 
 function readRecentEmojis(): string[] {
   if (typeof window === "undefined") return DEFAULT_RECENTS;
@@ -394,7 +401,7 @@ function saveRecentEmoji(emoji: string): void {
   }
 }
 
-export type EmojiGifTab = "emoji" | "gif";
+// EmojiGifTab re-exported above from ../lib/quickEmojis
 
 export interface EmojiGifPickerProps {
   onSelect: (emoji: string) => void;
@@ -721,12 +728,14 @@ export function EmojiGifPicker({
       )}
 
       {mainTab === "gif" && showGifTab ? (
-        <GifPickerTab
-          onSelectGif={(url) => {
-            onSelectGif?.(url);
-          }}
-          onClose={onClose}
-        />
+        <Suspense fallback={null}>
+          <GifPickerTab
+            onSelectGif={(url) => {
+              onSelectGif?.(url);
+            }}
+            onClose={onClose}
+          />
+        </Suspense>
       ) : (
         <>
           {/* Search Bar */}

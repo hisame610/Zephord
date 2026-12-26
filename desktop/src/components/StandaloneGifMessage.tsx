@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Image as ImageIcon, Star } from "lucide-react";
 import { useGifFavoritesStore } from "../lib/gifFavorites";
 import { useGamingModeStore } from "../stores/gamingModeStore";
-import { ImageLightbox } from "./ImageLightbox";
+const ImageLightbox = lazy(() =>
+  import("./ImageLightbox").then((m) => ({ default: m.ImageLightbox })),
+);
 
 interface StandaloneGifMessageProps {
   gifUrl: string;
@@ -90,11 +92,13 @@ export function StandaloneGifMessage({
       </div>
 
       {lightboxOpen && (
-        <ImageLightbox
-          images={[{ url: gifUrl, name: "GIF", senderName, createdAt }]}
-          initialIndex={0}
-          onClose={() => setLightboxOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ImageLightbox
+            images={[{ url: gifUrl, name: "GIF", senderName, createdAt }]}
+            initialIndex={0}
+            onClose={() => setLightboxOpen(false)}
+          />
+        </Suspense>
       )}
     </>
   );

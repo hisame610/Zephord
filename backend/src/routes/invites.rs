@@ -496,13 +496,63 @@ pub async fn join_invite(
             get_server_member_ids(&state.pool, invite.server_id),
         )?;
 
-        state.ws_hub.broadcast_to_users(
-            &member_ids,
-            &ServerWsEvent::MemberJoined {
-                server_id: invite.server_id,
-                member,
-            },
-        );
+        let blocked_ids: std::collections::HashSet<Uuid> =
+            if member.activity.is_some() && !member_ids.is_empty() {
+                sqlx::query_scalar::<_, Uuid>(
+                    r#"
+                    SELECT DISTINCT CASE
+                        WHEN blocker_id = $1 THEN blocked_id
+                        ELSE blocker_id
+                    END
+                    FROM user_blocks
+                    WHERE (blocker_id = $1 AND blocked_id = ANY($2))
+                       OR (blocked_id = $1 AND blocker_id = ANY($2))
+                    "#,
+                )
+                .bind(auth_user.user_id)
+                .bind(&member_ids)
+                .fetch_all(&state.pool)
+                .await?
+                .into_iter()
+                .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
+
+        if blocked_ids.is_empty() {
+            state.ws_hub.broadcast_to_users(
+                &member_ids,
+                &ServerWsEvent::MemberJoined {
+                    server_id: invite.server_id,
+                    member,
+                },
+            );
+        } else {
+            let (blocked_recipients, visible_recipients): (Vec<Uuid>, Vec<Uuid>) = member_ids
+                .into_iter()
+                .partition(|id| blocked_ids.contains(id));
+
+            let mut redacted_member = member.clone();
+            redacted_member.activity = None;
+
+            if !visible_recipients.is_empty() {
+                state.ws_hub.broadcast_to_users(
+                    &visible_recipients,
+                    &ServerWsEvent::MemberJoined {
+                        server_id: invite.server_id,
+                        member,
+                    },
+                );
+            }
+
+            state.ws_hub.broadcast_to_users(
+                &blocked_recipients,
+                &ServerWsEvent::MemberJoined {
+                    server_id: invite.server_id,
+                    member: redacted_member,
+                },
+            );
+        }
     }
 
     let server_with_channels =

@@ -26,10 +26,11 @@ import { useDmCallStore } from "../stores/useDmCallStore";
 import { useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { ChannelPermissionOverwrite, Role } from "../types/api";
-import { SoundboardPopover } from "./SoundboardPopover";
-
 const GoLiveModal = lazy(() =>
   import("./GoLiveModal").then((m) => ({ default: m.GoLiveModal })),
+);
+const SoundboardPopover = lazy(() =>
+  import("./SoundboardPopover").then((m) => ({ default: m.SoundboardPopover })),
 );
 
 const EMPTY_ROLES: Role[] = [];
@@ -493,11 +494,13 @@ export function UserPanel() {
         connectionState === "connected" &&
         voiceServerId &&
         voiceChannelId && (
-          <SoundboardPopover
-            serverId={voiceServerId}
-            channelId={voiceChannelId}
-            onClose={() => setShowSoundboard(false)}
-          />
+          <Suspense fallback={null}>
+            <SoundboardPopover
+              serverId={voiceServerId}
+              channelId={voiceChannelId}
+              onClose={() => setShowSoundboard(false)}
+            />
+          </Suspense>
         )}
 
       {showGoLiveModal && (

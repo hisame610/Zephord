@@ -54,6 +54,7 @@ export function UserProfilePopout({
   const incomingRequests = useSocialStore((s) => s.incomingRequests);
   const outgoingRequests = useSocialStore((s) => s.outgoingRequests);
   const blockedUsers = useSocialStore((s) => s.blockedUsers);
+  const dmChannels = useSocialStore((s) => s.dmChannels);
   const sendFriendRequest = useSocialStore((s) => s.sendFriendRequest);
   const acceptFriendRequest = useSocialStore((s) => s.acceptFriendRequest);
   const removeFriend = useSocialStore((s) => s.removeFriend);
@@ -66,6 +67,22 @@ export function UserProfilePopout({
   const members = useChatStore((s) =>
     serverId ? (s.membersByServer[serverId] ?? EMPTY_MEMBERS) : EMPTY_MEMBERS,
   );
+  const liveMember = useChatStore((s) => {
+    const uid = s.profilePopout?.userId;
+    if (!uid) return null;
+    if (serverId) {
+      const inActive = s.membersByServer[serverId]?.find(
+        (m) => m.user_id === uid,
+      );
+      if (inActive) return inActive;
+    }
+    for (const list of Object.values(s.membersByServer)) {
+      const found = list.find((m) => m.user_id === uid);
+      if (found) return found;
+    }
+    return null;
+  });
+  const selfActivity = useChatStore((s) => s.selfActivity);
   const roles = useChatStore((s) =>
     serverId ? (s.rolesByServer[serverId] ?? EMPTY_ROLES) : EMPTY_ROLES,
   );
@@ -143,6 +160,23 @@ export function UserProfilePopout({
     return members.find((m) => m.user_id === targetUserId) ?? null;
   }, [members, targetUserId]);
 
+  const socialPeer = useMemo(() => {
+    if (!targetUserId) return null;
+    return (
+      friends.find((f) => f.peer.id === targetUserId)?.peer ??
+      dmChannels.find((c) => c.peer.id === targetUserId)?.peer ??
+      incomingRequests.find((r) => r.peer.id === targetUserId)?.peer ??
+      outgoingRequests.find((r) => r.peer.id === targetUserId)?.peer ??
+      null
+    );
+  }, [
+    targetUserId,
+    friends,
+    dmChannels,
+    incomingRequests,
+    outgoingRequests,
+  ]);
+
   const memberRoleBadges = useMemo<ProfileRoleBadge[]>(() => {
     if (!member || roles.length === 0) return [];
     const roleMap = new Map<string, Role>();
@@ -157,64 +191,41 @@ export function UserProfilePopout({
   if (!profilePopout || typeof document === "undefined") return null;
 
   const isSelf = currentUser?.id === profilePopout.userId;
+  const livePeer = liveMember ?? socialPeer;
+  const liveStatus = isSelf
+    ? (currentUser?.status ??
+      liveMember?.status ??
+      fetchedProfile?.status ??
+      "online")
+    : (livePeer?.status ?? fetchedProfile?.status ?? "offline");
+  const liveActivity =
+    liveStatus === "offline"
+      ? null
+      : isSelf
+        ? selfActivity !== undefined
+          ? selfActivity
+          : liveMember?.activity !== undefined
+            ? liveMember.activity
+            : (fetchedProfile?.activity ?? null)
+        : livePeer && livePeer.activity !== undefined
+          ? livePeer.activity
+          : (fetchedProfile?.activity ?? null);
 
-  const cardProfile: UserProfileCardData | null = fetchedProfile
-    ? {
-        id: fetchedProfile.id,
-        username: fetchedProfile.username,
-        display_name: fetchedProfile.display_name,
-        avatar_url: fetchedProfile.avatar_url,
-        banner_url: fetchedProfile.banner_url,
-        banner_color: fetchedProfile.banner_color,
-        bio: fetchedProfile.bio,
-        pronouns: fetchedProfile.pronouns,
-        status: member?.status ?? fetchedProfile.status,
-        custom_status_text: fetchedProfile.custom_status_text,
-        custom_status_emoji: fetchedProfile.custom_status_emoji,
-        custom_status_expires_at: fetchedProfile.custom_status_expires_at,
-        profile_accent_color: fetchedProfile.profile_accent_color,
-        created_at: fetchedProfile.created_at,
-      }
-    : member
-      ? {
-          id: member.user_id,
-          username: member.username,
-          display_name: member.display_name,
-          avatar_url: member.avatar_url,
-          banner_url: member.banner_url,
-          banner_color: member.banner_color,
-          bio: member.bio,
-          pronouns: member.pronouns,
-          status: member.status,
-          custom_status_text: member.custom_status_text,
-          custom_status_emoji: member.custom_status_emoji,
-          custom_status_expires_at: member.custom_status_expires_at,
-          profile_accent_color: member.profile_accent_color,
-          created_at: member.created_at,
-        }
-      : isSelf && currentUser
-        ? {
-            id: currentUser.id,
-            username: currentUser.username,
-            display_name: currentUser.display_name,
-            avatar_url: currentUser.avatar_url,
-            banner_url: currentUser.banner_url,
-            banner_color: currentUser.banner_color,
-            bio: currentUser.bio,
-            pronouns: currentUser.pronouns,
-            status: currentUser.status,
-            custom_status_text: currentUser.custom_status_text,
-            custom_status_emoji: currentUser.custom_status_emoji,
-            custom_status_expires_at: currentUser.custom_status_expires_at,
-            profile_accent_color: currentUser.profile_accent_color,
-            created_at: currentUser.created_at,
-          }
-        : null;
+  const baseProfile =
+    fetchedProfile ??
+    (liveMember ? { ...liveMember, id: liveMember.user_id } : null) ??
+    socialPeer ??
+    (isSelf ? currentUser : null);
+
+  const cardProfile: UserProfileCardData | null = baseProfile
+    ? { ...baseProfile, status: liveStatus, activity: liveActivity }
+    : null;
 
   if (!cardProfile) return null;
 
   const cardWidth = 320;
-  const approxCardHeight = 470;
+  const approxCardHeight =
+    cardProfile.status !== "offline" && cardProfile.activity?.name ? 535 : 470;
   const rect = profilePopout.anchorRect;
   const openOnLeft = rect.right + 12 + cardWidth > window.innerWidth - 12;
   const rawLeft = openOnLeft ? rect.left - cardWidth - 12 : rect.right + 12;

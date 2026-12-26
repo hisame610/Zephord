@@ -1,19 +1,24 @@
 use axum::extract::ws::Message;
+use chrono::Utc;
 use dashmap::DashMap;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::models::sound::ServerSound;
+use crate::models::{sound::ServerSound, user::UserActivity};
 use crate::ws::protocol::{ServerWsEvent, VoiceParticipantState};
 
 const WS_CHANNEL_CAPACITY: usize = 256;
 pub const MAX_WS_CONNECTIONS_PER_USER: usize = 5;
 const MAX_SOUND_CACHE: usize = 500;
 const MAX_SOUND_COOLDOWNS: usize = 2_000;
+const MAX_ACTIVITY_COOLDOWNS: usize = 2_000;
 const SOUND_COOLDOWN_EVICT_AGE: Duration = Duration::from_secs(60);
+const ACTIVITY_COOLDOWN_EVICT_AGE: Duration = Duration::from_secs(60);
 const SOUND_CACHE_EVICT_AGE: Duration = Duration::from_secs(30 * 60);
+const ACTIVITY_COOLDOWN_WINDOW: Duration = Duration::from_millis(1500);
+const ACTIVITY_MAX_UPDATES_PER_WINDOW: u8 = 2;
 
 #[derive(Clone)]
 struct CachedSound {
@@ -21,10 +26,18 @@ struct CachedSound {
     last_used: Instant,
 }
 
+#[derive(Clone, Copy)]
+struct ActivityRateWindow {
+    window_started: Instant,
+    count: u8,
+}
+
 #[derive(Default)]
 pub struct WsHub {
     connections: DashMap<Uuid, HashMap<Uuid, mpsc::Sender<Message>>>,
     voice_states: DashMap<Uuid, VoiceParticipantState>,
+    activities: DashMap<Uuid, UserActivity>,
+    activity_cooldowns: DashMap<Uuid, ActivityRateWindow>,
     sound_cooldowns: DashMap<Uuid, Instant>,
     sound_cache: DashMap<Uuid, CachedSound>,
 }
@@ -34,6 +47,8 @@ impl WsHub {
         Self {
             connections: DashMap::new(),
             voice_states: DashMap::new(),
+            activities: DashMap::new(),
+            activity_cooldowns: DashMap::new(),
             sound_cooldowns: DashMap::new(),
             sound_cache: DashMap::new(),
         }
@@ -62,6 +77,105 @@ impl WsHub {
 
     pub fn disconnect_user(&self, user_id: Uuid) {
         self.connections.remove(&user_id);
+        self.activities.remove(&user_id);
+        self.activity_cooldowns.remove(&user_id);
+    }
+
+    pub fn set_activity(&self, user_id: Uuid, name: String) -> (UserActivity, bool) {
+        match self.activities.entry(user_id) {
+            dashmap::mapref::entry::Entry::Occupied(mut entry) => {
+                if entry.get().name == name {
+                    (entry.get().clone(), false)
+                } else {
+                    let next = UserActivity {
+                        name,
+                        started_at: Utc::now(),
+                    };
+                    entry.insert(next.clone());
+                    (next, true)
+                }
+            }
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                let next = UserActivity {
+                    name,
+                    started_at: Utc::now(),
+                };
+                entry.insert(next.clone());
+                (next, true)
+            }
+        }
+    }
+
+    pub fn clear_activity(&self, user_id: Uuid) -> bool {
+        let had = self.activities.remove(&user_id).is_some();
+        if !self.is_user_online(user_id) {
+            self.activity_cooldowns.remove(&user_id);
+        }
+        had
+    }
+
+    pub fn get_activity(&self, user_id: Uuid) -> Option<UserActivity> {
+        self.activities.get(&user_id).map(|e| e.value().clone())
+    }
+
+    pub fn get_visible_activity(
+        &self,
+        user_id: Uuid,
+        effective_status: &str,
+    ) -> Option<UserActivity> {
+        if effective_status == "offline" || !self.is_user_online(user_id) {
+            return None;
+        }
+        self.get_activity(user_id)
+    }
+
+    pub fn check_and_record_activity_cooldown(
+        &self,
+        user_id: Uuid,
+        allow_burst_clear: bool,
+    ) -> bool {
+        let now = Instant::now();
+        if let Some(mut entry) = self.activity_cooldowns.get_mut(&user_id) {
+            if now.duration_since(entry.window_started) >= ACTIVITY_COOLDOWN_WINDOW {
+                entry.window_started = now;
+                entry.count = 1;
+                return true;
+            }
+            if entry.count < ACTIVITY_MAX_UPDATES_PER_WINDOW {
+                entry.count += 1;
+                return true;
+            }
+            if allow_burst_clear {
+                entry.count = entry.count.saturating_add(1);
+                return true;
+            }
+            return false;
+        }
+
+        if self.activity_cooldowns.len() >= MAX_ACTIVITY_COOLDOWNS {
+            self.activity_cooldowns.retain(|_, win| {
+                now.duration_since(win.window_started) < ACTIVITY_COOLDOWN_EVICT_AGE
+            });
+            if self.activity_cooldowns.len() >= MAX_ACTIVITY_COOLDOWNS {
+                if let Some(oldest_key) = self
+                    .activity_cooldowns
+                    .iter()
+                    .min_by_key(|entry| entry.value().window_started)
+                    .map(|entry| *entry.key())
+                {
+                    self.activity_cooldowns.remove(&oldest_key);
+                }
+            }
+        }
+
+        self.activity_cooldowns.insert(
+            user_id,
+            ActivityRateWindow {
+                window_started: now,
+                count: 1,
+            },
+        );
+        true
     }
 
     pub fn unregister(&self, user_id: Uuid, conn_id: Uuid) {
@@ -369,5 +483,101 @@ impl WsHub {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+
+    #[test]
+    fn set_activity_preserves_started_at_on_same_name_and_updates_on_change() {
+        let hub = WsHub::new();
+        let user_id = Uuid::new_v4();
+
+        let (first, changed) = hub.set_activity(user_id, "Liên Minh Huyền Thoại".to_string());
+        assert!(changed);
+        assert_eq!(first.name, "Liên Minh Huyền Thoại");
+
+        // Rewind stored timestamp slightly so any accidental overwrite would be observable
+        let earlier = first.started_at - ChronoDuration::seconds(10);
+        hub.activities.get_mut(&user_id).unwrap().started_at = earlier;
+
+        let (dup, dup_changed) = hub.set_activity(user_id, "Liên Minh Huyền Thoại".to_string());
+        assert!(!dup_changed);
+        assert_eq!(dup.name, "Liên Minh Huyền Thoại");
+        assert_eq!(dup.started_at, earlier);
+
+        let (switched, switch_changed) = hub.set_activity(user_id, "Valorant".to_string());
+        assert!(switch_changed);
+        assert_eq!(switched.name, "Valorant");
+        assert!(switched.started_at > earlier);
+    }
+
+    #[test]
+    fn get_visible_activity_hides_when_offline_or_ws_disconnected() {
+        let hub = WsHub::new();
+        let user_id = Uuid::new_v4();
+        hub.set_activity(user_id, "Black Myth: Wukong".to_string());
+
+        // Not connected on WS -> hidden even if status string is "online"
+        assert!(hub.get_visible_activity(user_id, "online").is_none());
+
+        let (conn_id, _rx) = hub
+            .try_register(user_id, MAX_WS_CONNECTIONS_PER_USER)
+            .expect("register ws connection");
+
+        assert_eq!(
+            hub.get_visible_activity(user_id, "online")
+                .as_ref()
+                .map(|a| a.name.as_str()),
+            Some("Black Myth: Wukong")
+        );
+        assert_eq!(
+            hub.get_visible_activity(user_id, "dnd")
+                .as_ref()
+                .map(|a| a.name.as_str()),
+            Some("Black Myth: Wukong")
+        );
+        assert!(hub.get_visible_activity(user_id, "offline").is_none());
+
+        hub.unregister(user_id, conn_id);
+        assert!(!hub.is_user_online(user_id));
+        assert!(hub.get_visible_activity(user_id, "online").is_none());
+    }
+
+    #[test]
+    fn clear_activity_and_disconnect_user_remove_ram_entries() {
+        let hub = WsHub::new();
+        let user_a = Uuid::new_v4();
+        let user_b = Uuid::new_v4();
+
+        let _reg_a = hub.try_register(user_a, MAX_WS_CONNECTIONS_PER_USER);
+        let _reg_b = hub.try_register(user_b, MAX_WS_CONNECTIONS_PER_USER);
+
+        hub.set_activity(user_a, "Counter-Strike 2".to_string());
+        assert!(hub.clear_activity(user_a));
+        assert!(!hub.clear_activity(user_a));
+        assert!(hub.get_activity(user_a).is_none());
+
+        hub.set_activity(user_b, "Elden Ring".to_string());
+        let _ = hub.check_and_record_activity_cooldown(user_b, false);
+        hub.disconnect_user(user_b);
+        assert!(!hub.is_user_online(user_b));
+        assert!(hub.get_activity(user_b).is_none());
+        assert!(!hub.activity_cooldowns.contains_key(&user_b));
+    }
+
+    #[test]
+    fn activity_cooldown_throttles_rapid_sets_but_never_blocks_clear() {
+        let hub = WsHub::new();
+        let user_id = Uuid::new_v4();
+
+        assert!(hub.check_and_record_activity_cooldown(user_id, false));
+        assert!(hub.check_and_record_activity_cooldown(user_id, false));
+        assert!(!hub.check_and_record_activity_cooldown(user_id, false));
+        // Clearing on game exit is always permitted even inside a full window
+        assert!(hub.check_and_record_activity_cooldown(user_id, true));
     }
 }

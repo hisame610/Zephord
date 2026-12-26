@@ -769,6 +769,9 @@ pub async fn list_dm_channels(
             let mut peer = to_public_profile(&state.ws_hub, user);
             if row.is_blocked_by_peer {
                 peer.status = "offline".to_string();
+                peer.activity = None;
+            } else if row.is_blocked_by_me {
+                peer.activity = None;
             }
             DmChannelResponse {
                 id: row.dm_id,

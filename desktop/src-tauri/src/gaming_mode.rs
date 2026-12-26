@@ -25,6 +25,7 @@ pub struct GamingModeStatus {
 #[derive(Debug, Clone, Deserialize)]
 pub struct GamingModeConfigUpdate {
     pub auto_enabled: Option<bool>,
+    pub share_activity: Option<bool>,
     pub manual_override: Option<bool>,
     pub custom_games: Option<Vec<String>>,
     pub ignored_exes: Option<Vec<String>>,
@@ -63,6 +64,7 @@ pub struct DetectedGame {
 #[derive(Debug)]
 pub struct GamingModeInner {
     pub auto_enabled: bool,
+    pub share_activity: bool,
     pub manual_override: bool,
     pub custom_games: HashSet<String>,
     pub ignored_exes: HashSet<String>,
@@ -83,6 +85,7 @@ impl Default for GamingModeInner {
     fn default() -> Self {
         Self {
             auto_enabled: true,
+            share_activity: true,
             manual_override: false,
             custom_games: HashSet::new(),
             ignored_exes: HashSet::new(),
@@ -988,8 +991,12 @@ fn should_emit_ram_stats(app: &AppHandle, settings_open: bool) -> bool {
     visible && !minimized && (focused || settings_open)
 }
 
+fn next_active_state(inner: &GamingModeInner, detected: Option<&DetectedGame>) -> bool {
+    inner.manual_override || (inner.auto_enabled && detected.is_some())
+}
+
 fn has_gaming_transition(inner: &GamingModeInner, detected: Option<&DetectedGame>) -> bool {
-    let (next_name, next_exe) = if inner.auto_enabled {
+    let (next_name, next_exe) = if inner.auto_enabled || inner.share_activity {
         match detected {
             Some(g) => (Some(g.name.as_str()), Some(g.exe.as_str())),
             None => (None, None),
@@ -997,10 +1004,50 @@ fn has_gaming_transition(inner: &GamingModeInner, detected: Option<&DetectedGame
     } else {
         (None, None)
     };
-    let next_active = inner.manual_override || (inner.auto_enabled && detected.is_some());
+    let next_active = next_active_state(inner, detected);
     inner.active != next_active
         || inner.detected_game_name.as_deref() != next_name
         || inner.detected_exe.as_deref() != next_exe
+}
+
+fn apply_detection_state(
+    inner: &mut GamingModeInner,
+    detected: Option<&DetectedGame>,
+    measured_ram: Option<u64>,
+) -> bool {
+    if let Some(ram) = measured_ram {
+        inner.last_ram_mb = ram;
+    }
+
+    let prev_active = inner.active;
+    let prev_game_name = inner.detected_game_name.clone();
+    let prev_exe = inner.detected_exe.clone();
+
+    if inner.auto_enabled || inner.share_activity {
+        if let Some(game) = detected {
+            inner.detected_game_name = Some(game.name.clone());
+            inner.detected_exe = Some(game.exe.clone());
+        } else {
+            inner.detected_game_name = None;
+            inner.detected_exe = None;
+        }
+    } else {
+        inner.detected_game_name = None;
+        inner.detected_exe = None;
+    }
+
+    let new_active = next_active_state(inner, detected);
+    inner.active = new_active;
+
+    if !prev_active && new_active {
+        inner.peak_ram_before_gaming_mb = Some(inner.last_ram_mb);
+    } else if prev_active && !new_active {
+        inner.peak_ram_before_gaming_mb = None;
+    }
+
+    prev_active != new_active
+        || prev_game_name != inner.detected_game_name
+        || prev_exe != inner.detected_exe
 }
 
 async fn apply_transition(
@@ -1008,9 +1055,12 @@ async fn apply_transition(
     state: &Arc<RwLock<GamingModeInner>>,
     detected: Option<DetectedGame>,
 ) {
-    let changed_before_measure = {
+    let (changed_before_measure, active_will_change) = {
         let inner = read_inner(state);
-        has_gaming_transition(&inner, detected.as_ref())
+        (
+            has_gaming_transition(&inner, detected.as_ref()),
+            inner.active != next_active_state(&inner, detected.as_ref()),
+        )
     };
 
     if !changed_before_measure {
@@ -1018,39 +1068,21 @@ async fn apply_transition(
         return;
     }
 
-    let measured_ram = tokio::task::spawn_blocking(win32::get_app_ram_mb)
-        .await
-        .unwrap_or(0);
+    let measured_ram = if active_will_change {
+        Some(
+            tokio::task::spawn_blocking(win32::get_app_ram_mb)
+                .await
+                .unwrap_or(0),
+        )
+    } else {
+        None
+    };
 
     let (status_to_emit, should_auto_trim) = {
         let mut inner = write_inner(state);
-        inner.last_ram_mb = measured_ram;
-
         let prev_active = inner.active;
-        let prev_game_name = inner.detected_game_name.clone();
-        let prev_exe = inner.detected_exe.clone();
-
-        if inner.auto_enabled {
-            if let Some(ref game) = detected {
-                inner.detected_game_name = Some(game.name.clone());
-                inner.detected_exe = Some(game.exe.clone());
-            } else {
-                inner.detected_game_name = None;
-                inner.detected_exe = None;
-            }
-        } else {
-            inner.detected_game_name = None;
-            inner.detected_exe = None;
-        }
-
-        let new_active = inner.manual_override || (inner.auto_enabled && detected.is_some());
-        inner.active = new_active;
-
-        if !prev_active && new_active {
-            inner.peak_ram_before_gaming_mb = Some(measured_ram);
-        } else if prev_active && !new_active {
-            inner.peak_ram_before_gaming_mb = None;
-        }
+        let changed = apply_detection_state(&mut inner, detected.as_ref(), measured_ram);
+        let new_active = inner.active;
 
         let cooldown_ok = inner
             .last_trim_at
@@ -1065,12 +1097,8 @@ async fn apply_transition(
             inner.last_trim_at = Some(Instant::now());
         }
 
-        let changed = prev_active != new_active
-            || prev_game_name != inner.detected_game_name
-            || prev_exe != inner.detected_exe;
-
         let status = if changed {
-            Some(inner.to_status(measured_ram))
+            Some(inner.to_status(inner.last_ram_mb))
         } else {
             None
         };
@@ -1108,16 +1136,16 @@ pub fn start_gaming_mode_monitor(app: AppHandle) {
             secs = secs.wrapping_add(1);
 
             if secs.is_multiple_of(SCAN_INTERVAL_SECS) {
-                let (auto_enabled, custom_games, ignored_exes) = {
+                let (should_detect, custom_games, ignored_exes) = {
                     let inner = read_inner(&state);
                     (
-                        inner.auto_enabled,
+                        inner.auto_enabled || inner.share_activity,
                         inner.custom_games.clone(),
                         inner.ignored_exes.clone(),
                     )
                 };
 
-                if auto_enabled {
+                if should_detect {
                     let detected = tokio::task::spawn_blocking(move || {
                         win32::detect_running_game(&custom_games, &ignored_exes)
                     })
@@ -1178,10 +1206,13 @@ pub async fn update_gaming_mode_config(
     state: State<'_, GamingModeState>,
     config: GamingModeConfigUpdate,
 ) -> Result<GamingModeStatus, String> {
-    let (auto_enabled, custom_games, ignored_exes) = {
+    let (should_detect, custom_games, ignored_exes) = {
         let mut inner = write_inner(&state.0);
         if let Some(auto) = config.auto_enabled {
             inner.auto_enabled = auto;
+        }
+        if let Some(share) = config.share_activity {
+            inner.share_activity = share;
         }
         if let Some(manual) = config.manual_override {
             inner.manual_override = manual;
@@ -1205,13 +1236,13 @@ pub async fn update_gaming_mode_config(
             inner.settings_open = open;
         }
         (
-            inner.auto_enabled,
+            inner.auto_enabled || inner.share_activity,
             inner.custom_games.clone(),
             inner.ignored_exes.clone(),
         )
     };
 
-    let detected = if auto_enabled {
+    let detected = if should_detect {
         tokio::task::spawn_blocking(move || {
             win32::detect_running_game(&custom_games, &ignored_exes)
         })
@@ -1332,5 +1363,43 @@ mod tests {
         inner.detected_game_name = Some("Palworld".to_string());
         inner.detected_exe = Some("Client-Win64-Shipping.exe".to_string());
         assert!(!has_gaming_transition(&inner, Some(&game)));
+    }
+
+    #[test]
+    fn share_activity_without_auto_enabled_detects_game_but_keeps_active_false() {
+        let mut inner = GamingModeInner {
+            auto_enabled: false,
+            share_activity: true,
+            last_ram_mb: 142,
+            ..GamingModeInner::default()
+        };
+
+        let game = DetectedGame {
+            name: "Valorant".to_string(),
+            exe: "VALORANT-Win64-Shipping.exe".to_string(),
+        };
+
+        assert!(has_gaming_transition(&inner, Some(&game)));
+        assert!(!next_active_state(&inner, Some(&game)));
+
+        let changed = apply_detection_state(&mut inner, Some(&game), None);
+        assert!(changed);
+        assert!(!inner.active);
+        assert_eq!(inner.detected_game_name.as_deref(), Some("Valorant"));
+        assert_eq!(
+            inner.detected_exe.as_deref(),
+            Some("VALORANT-Win64-Shipping.exe")
+        );
+        assert_eq!(inner.last_ram_mb, 142);
+        assert_eq!(inner.peak_ram_before_gaming_mb, None);
+        assert!(!has_gaming_transition(&inner, Some(&game)));
+
+        inner.share_activity = false;
+        assert!(has_gaming_transition(&inner, None));
+        let cleared = apply_detection_state(&mut inner, None, None);
+        assert!(cleared);
+        assert!(!inner.active);
+        assert_eq!(inner.detected_game_name, None);
+        assert_eq!(inner.detected_exe, None);
     }
 }

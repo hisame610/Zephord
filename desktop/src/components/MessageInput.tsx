@@ -4,6 +4,8 @@ import {
   FormEvent,
   forwardRef,
   KeyboardEvent,
+  lazy,
+  Suspense,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -51,7 +53,11 @@ import {
   useEmojiAutocompleteOptions,
   type EmojiAutocompleteOption,
 } from "./EmojiAutocompletePopup";
-import { EmojiGifPicker, type EmojiGifTab } from "./EmojiPicker";
+import type { EmojiGifTab } from "../lib/quickEmojis";
+
+const EmojiGifPicker = lazy(() =>
+  import("./EmojiPicker").then((m) => ({ default: m.EmojiGifPicker })),
+);
 import { formatFileSize } from "./MessageAttachments";
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -953,19 +959,21 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
             </button>
 
             {composerPicker && (
-              <EmojiGifPicker
-                initialTab={composerPicker.tab}
-                showGifTab
-                mode="composer"
-                serverId={serverId}
-                anchorRect={composerPicker.rect}
-                anchorElement={composerPicker.element}
-                align="right"
-                position="top"
-                onSelect={insertEmojiIntoDraft}
-                onSelectGif={handleSendGif}
-                onClose={() => setComposerPicker(null)}
-              />
+              <Suspense fallback={null}>
+                <EmojiGifPicker
+                  initialTab={composerPicker.tab}
+                  showGifTab
+                  mode="composer"
+                  serverId={serverId}
+                  anchorRect={composerPicker.rect}
+                  anchorElement={composerPicker.element}
+                  align="right"
+                  position="top"
+                  onSelect={insertEmojiIntoDraft}
+                  onSelectGif={handleSendGif}
+                  onClose={() => setComposerPicker(null)}
+                />
+              </Suspense>
             )}
 
             <button

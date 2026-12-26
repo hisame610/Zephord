@@ -44,6 +44,7 @@ struct TargetMemberProfileRow {
     timeout_until: Option<chrono::DateTime<chrono::Utc>>,
     server_muted: bool,
     server_deafened: bool,
+    is_blocked: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -662,7 +663,12 @@ pub async fn set_member_roles(
             u.created_at,
             sm.timeout_until,
             sm.server_muted,
-            sm.server_deafened
+            sm.server_deafened,
+            EXISTS(
+                SELECT 1 FROM user_blocks ub
+                WHERE (ub.blocker_id = u.id AND ub.blocked_id = $3)
+                   OR (ub.blocker_id = $3 AND ub.blocked_id = u.id)
+            ) AS is_blocked
         FROM server_members sm
         INNER JOIN users u ON u.id = sm.user_id
         WHERE sm.server_id = $1 AND sm.user_id = $2
@@ -670,6 +676,7 @@ pub async fn set_member_roles(
     )
     .bind(server_id)
     .bind(target_user_id)
+    .bind(auth_user.user_id)
     .fetch_optional(&state.pool);
 
     let (_, profile_opt) = tokio::try_join!(update_roles_fut, profile_fut)?;
@@ -681,6 +688,11 @@ pub async fn set_member_roles(
         row.status
     } else {
         "offline".to_string()
+    };
+    let activity = if row.is_blocked {
+        None
+    } else {
+        state.ws_hub.get_visible_activity(row.user_id, &status)
     };
 
     let (custom_status_text, custom_status_emoji, custom_status_expires_at) =
@@ -705,6 +717,7 @@ pub async fn set_member_roles(
         custom_status_emoji,
         custom_status_expires_at,
         profile_accent_color: row.profile_accent_color,
+        activity,
         created_at: row.created_at,
         role_ids: unique_role_ids,
         role_color,

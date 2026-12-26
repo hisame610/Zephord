@@ -84,6 +84,12 @@ impl From<User> for UserResponse {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct UserActivity {
+    pub name: String,
+    pub started_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PublicUserProfile {
     pub id: Uuid,
@@ -99,11 +105,16 @@ pub struct PublicUserProfile {
     pub custom_status_emoji: String,
     pub custom_status_expires_at: Option<DateTime<Utc>>,
     pub profile_accent_color: String,
+    pub activity: Option<UserActivity>,
     pub created_at: DateTime<Utc>,
 }
 
 impl PublicUserProfile {
-    pub fn from_user(user: User, effective_status: String) -> Self {
+    pub fn from_user(
+        user: User,
+        effective_status: String,
+        activity: Option<UserActivity>,
+    ) -> Self {
         let (custom_status_text, custom_status_emoji, custom_status_expires_at) =
             resolve_effective_custom_status(
                 user.custom_status_text,
@@ -124,6 +135,7 @@ impl PublicUserProfile {
             custom_status_emoji,
             custom_status_expires_at,
             profile_accent_color: user.profile_accent_color,
+            activity,
             created_at: user.created_at,
         }
     }

@@ -159,7 +159,7 @@ export function ServerSidebar({
             }`}
           >
             <img
-              src="/zephord-logo.png"
+              src="/zephord-logo.webp"
               alt="Trang chủ Zephord"
               className="h-full w-full object-cover"
             />
