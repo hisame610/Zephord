@@ -153,13 +153,23 @@ export function isSafeMediaUrl(url: string): boolean {
   return trimmed.startsWith("/") && !trimmed.startsWith("//");
 }
 
+export function formatPollPreviewText(question: string): string {
+  const trimmed = question.trim();
+  const clipped = trimmed.length > 80 ? `${trimmed.slice(0, 80)}…` : trimmed;
+  return clipped ? `Bình chọn: ${clipped}` : "Bình chọn";
+}
+
 export function formatMessagePreviewText(
   content: string,
   attachments?: ReadonlyArray<{
     filename: string;
     content_type?: string | null;
   }> | null,
+  poll?: { question: string } | null,
 ): string {
+  if (poll) {
+    return formatPollPreviewText(poll.question);
+  }
   if (content.trim()) {
     return content;
   }

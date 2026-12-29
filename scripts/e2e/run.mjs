@@ -13,6 +13,7 @@ import {
   runSuite7UploadSecurity,
 } from "./suites/v041.mjs";
 import { runSuite8GameActivity } from "./suites/game_activity.mjs";
+import { runSuite9Polls } from "./suites/polls.mjs";
 
 async function cleanupResources({ userA, userB, cleanupCtx }) {
   console.log("\n[DỌN DẸP] Đang dọn tài nguyên test trong khối finally...");
@@ -217,6 +218,13 @@ async function main() {
     });
 
     await runSuite2DeepHistory({
+      userA,
+      userB,
+      reporter,
+      serverCtx,
+    });
+
+    await runSuite9Polls({
       userA,
       userB,
       reporter,

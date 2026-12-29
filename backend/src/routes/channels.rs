@@ -390,6 +390,9 @@ pub async fn pin_message(
     for reaction in &mut broadcast_message.reactions {
         reaction.me_reacted = false;
     }
+    if let Some(ref mut poll) = broadcast_message.poll {
+        poll.my_option_ids.clear();
+    }
 
     spawn_channel_viewers_broadcast(
         state.pool.clone(),
@@ -455,6 +458,9 @@ pub async fn unpin_message(
     let mut broadcast_message = message.clone();
     for reaction in &mut broadcast_message.reactions {
         reaction.me_reacted = false;
+    }
+    if let Some(ref mut poll) = broadcast_message.poll {
+        poll.my_option_ids.clear();
     }
 
     spawn_channel_viewers_broadcast(

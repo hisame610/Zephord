@@ -24,6 +24,7 @@ import type {
   ChannelReorderItem,
   Invite,
   Message,
+  PollVoteResponse,
   Role,
   ServerMember,
   ServerSound,
@@ -295,6 +296,16 @@ interface ChatState {
   editMessage: (messageId: string, content: string) => boolean;
   editingMessageId: string | null;
   setEditingMessageId: (messageId: string | null) => void;
+  applyPollBroadcastUpdate: (payload: {
+    channel_id: string;
+    message_id: string;
+    poll_id: string;
+    total_votes: number;
+    closed_at: string | null;
+    is_closed: boolean;
+    options: Array<{ id: string; vote_count: number }>;
+  }) => void;
+  applyPollVoteResponse: (res: PollVoteResponse) => void;
   deleteMessage: (messageId: string) => boolean;
   toggleReaction: (
     channelId: string,
@@ -711,6 +722,91 @@ function clearChannelUnreadInServers(
   }));
 }
 
+function patchPollInMessageList(
+  list: Message[] | undefined,
+  patch: {
+    message_id: string;
+    poll_id: string;
+    total_votes: number;
+    closed_at: string | null;
+    is_closed: boolean;
+    options: Array<{ id: string; vote_count: number }>;
+  },
+  countsById: Map<string, number>,
+  myOptionIds?: string[],
+): Message[] | undefined {
+  if (!list) return undefined;
+  let changed = false;
+  const next = list.map((m) => {
+    if (m.id !== patch.message_id || !m.poll || m.poll.id !== patch.poll_id) {
+      return m;
+    }
+    changed = true;
+    return {
+      ...m,
+      poll: {
+        ...m.poll,
+        total_votes: patch.total_votes,
+        closed_at: patch.closed_at,
+        is_closed: patch.is_closed,
+        options: m.poll.options.map((opt) => {
+          const voteCount = countsById.get(opt.id);
+          return voteCount === undefined ? opt : { ...opt, vote_count: voteCount };
+        }),
+        ...(myOptionIds !== undefined ? { my_option_ids: myOptionIds } : {}),
+      },
+    };
+  });
+  return changed ? next : undefined;
+}
+
+function patchPollInStore(
+  state: Pick<ChatState, "messagesByChannel" | "pinsByChannel">,
+  patch: {
+    channel_id: string;
+    message_id: string;
+    poll_id: string;
+    total_votes: number;
+    closed_at: string | null;
+    is_closed: boolean;
+    options: Array<{ id: string; vote_count: number }>;
+  },
+  myOptionIds?: string[],
+): Partial<ChatState> {
+  const countsById = new Map(patch.options.map((o) => [o.id, o.vote_count]));
+  const nextMsgs = patchPollInMessageList(
+    state.messagesByChannel[patch.channel_id],
+    patch,
+    countsById,
+    myOptionIds,
+  );
+  const nextPins = patchPollInMessageList(
+    state.pinsByChannel[patch.channel_id],
+    patch,
+    countsById,
+    myOptionIds,
+  );
+  if (!nextMsgs && !nextPins) return {};
+  return {
+    ...(nextMsgs
+      ? {
+          messagesByChannel: {
+            ...state.messagesByChannel,
+            [patch.channel_id]: nextMsgs,
+          },
+        }
+      : {}),
+    ...(nextPins
+      ? {
+          pinsByChannel: {
+            ...state.pinsByChannel,
+            [patch.channel_id]: nextPins,
+          },
+        }
+      : {}),
+  };
+}
+
 export const useChatStore = create<ChatState>((set, get) => ({
   currentToken: null,
   currentUser: null,
@@ -751,6 +847,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
   editingMessageId: null,
 
   setEditingMessageId: (messageId) => set({ editingMessageId: messageId }),
+  applyPollBroadcastUpdate: (payload) =>
+    set((state) => patchPollInStore(state, payload)),
+  applyPollVoteResponse: (res) =>
+    set((state) => patchPollInStore(state, res, res.my_option_ids)),
 
   setCurrentSession: (token, user) => {
     set({ currentToken: token, currentUser: user });
@@ -3667,8 +3767,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
           if (existingPins) {
             if (event.is_pinned && event.message) {
               const myId = state.currentUser?.id ?? null;
+              const cachedMsg =
+                existing?.find((m) => m.id === event.message_id) ??
+                existingPins.find((m) => m.id === event.message_id);
               const normalizedPinnedMessage: Message = {
                 ...event.message,
+                ...(event.message.poll && cachedMsg?.poll
+                  ? {
+                      poll: {
+                        ...event.message.poll,
+                        my_option_ids: cachedMsg.poll.my_option_ids,
+                      },
+                    }
+                  : {}),
                 reactions: event.message.reactions?.map((reaction) => ({
                   ...reaction,
                   me_reacted: Boolean(
@@ -3702,6 +3813,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
             ...nextPins,
           };
         });
+        break;
+      }
+
+      case "poll_updated": {
+        get().applyPollBroadcastUpdate(event);
         break;
       }
 

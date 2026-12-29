@@ -47,6 +47,7 @@ struct EditMessageLookup {
     channel_id: Uuid,
     author_id: Uuid,
     server_id: Uuid,
+    message_type: String,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -724,7 +725,7 @@ async fn handle_client_event(
                     WITH inserted AS (
                         INSERT INTO messages (channel_id, author_id, content, reply_to_id)
                         VALUES ($1, $2, $3, $4)
-                        RETURNING id, channel_id, author_id, content, edited_at, created_at, reply_to_id, is_pinned, pinned_at, pinned_by
+                        RETURNING id, channel_id, author_id, content, edited_at, created_at, reply_to_id, is_pinned, pinned_at, pinned_by, message_type
                     )
                     SELECT
                         m.id,
@@ -737,11 +738,13 @@ async fn handle_client_event(
                         m.is_pinned,
                         m.pinned_at,
                         m.pinned_by,
+                        m.message_type,
                         u.username AS author_username,
                         u.display_name AS author_display_name,
                         u.avatar_url AS author_avatar_url,
                         COALESCE(NULLIF(TRIM(ru.display_name), ''), ru.username) AS reply_to_author_display_name,
-                        rm.content AS reply_to_content
+                        rm.content AS reply_to_content,
+                        rm.message_type AS reply_to_message_type
                     FROM inserted m
                     INNER JOIN users u ON u.id = m.author_id
                     LEFT JOIN messages rm ON rm.id = m.reply_to_id
@@ -761,7 +764,7 @@ async fn handle_client_event(
 
                 let role_color = highest_role_color(&ctx.server_roles, &ctx.member_role_ids);
                 (
-                    row.into_response(Vec::new(), Vec::new(), role_color),
+                    row.into_response(Vec::new(), Vec::new(), role_color, None),
                     viewer_ids,
                 )
             } else {
@@ -852,7 +855,7 @@ async fn handle_client_event(
 
             let lookup = sqlx::query_as::<_, EditMessageLookup>(
                 r#"
-                SELECT m.channel_id, m.author_id, c.server_id
+                SELECT m.channel_id, m.author_id, c.server_id, m.message_type
                 FROM messages m
                 INNER JOIN channels c ON c.id = m.channel_id
                 WHERE m.id = $1
@@ -875,6 +878,12 @@ async fn handle_client_event(
             if lookup.author_id != user_id {
                 return Err(AppError::Forbidden(
                     "Bạn không có quyền thực hiện thao tác này.".to_string(),
+                ));
+            }
+
+            if lookup.message_type == "poll" {
+                return Err(AppError::BadRequest(
+                    "Không thể chỉnh sửa nội dung tin nhắn bình chọn.".to_string(),
                 ));
             }
 

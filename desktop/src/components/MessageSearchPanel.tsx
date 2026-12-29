@@ -24,6 +24,7 @@ import {
   formatMessageTimestamp,
 } from "../lib/dateFormat";
 import { formatVietnameseError } from "../lib/errorMessages";
+import { formatPollPreviewText } from "../lib/voiceMessage";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSocialStore } from "../stores/useSocialStore";
@@ -839,10 +840,12 @@ export function MessageSearchPanel(props: MessageSearchPanelProps) {
                       {formatMessageTimestamp(item.created_at)}
                     </div>
 
-                    {item.content.trim() && (
+                    {(item.poll || item.content.trim()) && (
                       <p className="mt-1.5 break-words text-xs leading-relaxed text-[#e2dcf5]">
                         {renderHighlightedText(
-                          item.content,
+                          item.poll
+                            ? formatPollPreviewText(item.poll.question)
+                            : item.content,
                           activeQueryForHighlight,
                         )}
                       </p>

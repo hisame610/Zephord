@@ -9,6 +9,7 @@ import {
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { jumpToDmMessage, useSocialStore } from "../stores/useSocialStore";
+import { formatPollPreviewText } from "../lib/voiceMessage";
 import type {
   ChannelPermissionOverwrite,
   DmMessage,
@@ -287,11 +288,17 @@ export function PinnedMessagesPopover({
                   </div>
                 </div>
 
-                {msg.content.trim().length > 0 && (
-                  <MessageContent
-                    content={msg.content}
-                    currentUsername={currentUsername}
-                  />
+                {!isDmMsg && (msg as Message).poll ? (
+                  <p className="truncate text-xs font-medium text-[#e9d5ff]">
+                    {formatPollPreviewText((msg as Message).poll!.question)}
+                  </p>
+                ) : (
+                  msg.content.trim().length > 0 && (
+                    <MessageContent
+                      content={msg.content}
+                      currentUsername={currentUsername}
+                    />
+                  )
                 )}
                 <MessageAttachments attachments={msg.attachments ?? []} />
               </div>

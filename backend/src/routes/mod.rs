@@ -11,6 +11,7 @@ pub mod invites;
 pub mod link_preview;
 pub mod moderation;
 pub mod permissions;
+pub mod polls;
 pub mod qr_auth;
 pub mod roles;
 pub mod search;
@@ -246,6 +247,12 @@ pub fn router() -> Router<AppState> {
             "/api/v1/channels/{id}/messages",
             get(channels::get_messages),
         )
+        .route(
+            "/api/v1/channels/{channel_id}/polls",
+            post(polls::create_poll),
+        )
+        .route("/api/v1/polls/{poll_id}/votes", post(polls::vote_poll))
+        .route("/api/v1/polls/{poll_id}/close", post(polls::close_poll))
         .route("/api/v1/channels/{id}/pins", get(channels::list_pins))
         .route(
             "/api/v1/channels/{id}/pins/{message_id}",

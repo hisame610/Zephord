@@ -28,6 +28,7 @@ import type {
   MessageSearchResponse,
   MyServerEmoji,
   OtpActionResponse,
+  PollVoteResponse,
   PublicUserProfile,
   QrInitResponse,
   QrScanResponse,
@@ -50,6 +51,8 @@ import type {
 const rawApiUrl = (import.meta.env.VITE_API_URL ?? "").trim();
 const rawWsUrl = (import.meta.env.VITE_WS_URL ?? "").trim();
 const rawWebUrl = (import.meta.env.VITE_WEB_URL ?? "").trim();
+
+export type { PollVoteResponse };
 
 export const API_BASE_URL = (rawApiUrl || "http://127.0.0.1:3000").replace(
   /\/+$/,
@@ -1523,6 +1526,49 @@ export const api = {
     return request<GifSearchResponse>(
       `/api/v1/gifs/search?${query.toString()}`,
       { method: "GET" },
+      token,
+    );
+  },
+
+  createPoll(
+    token: string,
+    channelId: string,
+    payload: {
+      question: string;
+      options: string[];
+      allow_multiple: boolean;
+      duration_hours: number | null;
+    },
+  ): Promise<Message> {
+    return request<Message>(
+      `/api/v1/channels/${channelId}/polls`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  votePoll(
+    token: string,
+    pollId: string,
+    optionId: string,
+  ): Promise<PollVoteResponse> {
+    return request<PollVoteResponse>(
+      `/api/v1/polls/${pollId}/votes`,
+      {
+        method: "POST",
+        body: JSON.stringify({ option_id: optionId }),
+      },
+      token,
+    );
+  },
+
+  closePoll(token: string, pollId: string): Promise<PollVoteResponse> {
+    return request<PollVoteResponse>(
+      `/api/v1/polls/${pollId}/close`,
+      { method: "POST" },
       token,
     );
   },

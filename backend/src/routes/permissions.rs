@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use std::{
     collections::{HashMap, HashSet},
@@ -10,6 +11,7 @@ use crate::{
     models::{
         attachment::Attachment,
         message::{MessageReactionSummary, MessageResponse, MessageRow},
+        poll::{is_poll_closed, PollOptionSummary, PollSummary},
         role::{ChannelPermissionOverwrite, Role},
     },
     permissions::{compute_base_permissions, compute_channel_permissions, has_permission, perm},
@@ -35,11 +37,13 @@ pub const MESSAGE_SELECT_SQL: &str = r#"
         m.is_pinned,
         m.pinned_at,
         m.pinned_by,
+        m.message_type,
         u.username AS author_username,
         u.display_name AS author_display_name,
         u.avatar_url AS author_avatar_url,
         COALESCE(NULLIF(TRIM(ru.display_name), ''), ru.username) AS reply_to_author_display_name,
-        rm.content AS reply_to_content
+        rm.content AS reply_to_content,
+        rm.message_type AS reply_to_message_type
     FROM messages m
     INNER JOIN users u ON u.id = m.author_id
     LEFT JOIN messages rm ON rm.id = m.reply_to_id
@@ -434,6 +438,101 @@ pub async fn fetch_attachments_map(
     Ok(map)
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct PollBatchJoinRow {
+    poll_id: Uuid,
+    message_id: Uuid,
+    channel_id: Uuid,
+    server_id: Uuid,
+    creator_id: Option<Uuid>,
+    question: String,
+    allow_multiple: bool,
+    expires_at: Option<DateTime<Utc>>,
+    closed_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    option_id: Uuid,
+    option_label: String,
+    option_position: i16,
+    vote_count: i64,
+    me_voted: bool,
+}
+
+pub async fn fetch_polls_map(
+    pool: &PgPool,
+    poll_message_ids: &[Uuid],
+    current_user_id: Option<Uuid>,
+) -> AppResult<HashMap<Uuid, PollSummary>> {
+    if poll_message_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let rows = sqlx::query_as::<_, PollBatchJoinRow>(
+        r#"
+        SELECT
+            p.id AS poll_id,
+            p.message_id,
+            p.channel_id,
+            p.server_id,
+            p.creator_id,
+            p.question,
+            p.allow_multiple,
+            p.expires_at,
+            p.closed_at,
+            p.created_at,
+            po.id AS option_id,
+            po.label AS option_label,
+            po.position AS option_position,
+            COUNT(pv.user_id)::bigint AS vote_count,
+            COALESCE(BOOL_OR(pv.user_id = $2), FALSE) AS me_voted
+        FROM polls p
+        INNER JOIN poll_options po ON po.poll_id = p.id
+        LEFT JOIN poll_votes pv ON pv.option_id = po.id
+        WHERE p.message_id = ANY($1)
+        GROUP BY p.id, po.id
+        ORDER BY p.id, po.position ASC
+        "#,
+    )
+    .bind(poll_message_ids)
+    .bind(current_user_id)
+    .fetch_all(pool)
+    .await?;
+
+    let now = Utc::now();
+    let mut map: HashMap<Uuid, PollSummary> = HashMap::with_capacity(poll_message_ids.len());
+
+    for row in rows {
+        let entry = map.entry(row.message_id).or_insert_with(|| PollSummary {
+            id: row.poll_id,
+            message_id: row.message_id,
+            channel_id: row.channel_id,
+            server_id: row.server_id,
+            creator_id: row.creator_id,
+            question: row.question.clone(),
+            allow_multiple: row.allow_multiple,
+            expires_at: row.expires_at,
+            closed_at: row.closed_at,
+            is_closed: is_poll_closed(row.closed_at, row.expires_at, now),
+            total_votes: 0,
+            options: Vec::new(),
+            my_option_ids: Vec::new(),
+            created_at: row.created_at,
+        });
+
+        entry.total_votes = entry.total_votes.saturating_add(row.vote_count);
+        if row.me_voted {
+            entry.my_option_ids.push(row.option_id);
+        }
+        entry.options.push(PollOptionSummary {
+            id: row.option_id,
+            label: row.option_label,
+            position: row.option_position,
+            vote_count: row.vote_count,
+        });
+    }
+
+    Ok(map)
+}
+
 pub async fn hydrate_messages(
     pool: &PgPool,
     server_id: Uuid,
@@ -445,6 +544,11 @@ pub async fn hydrate_messages(
     }
 
     let message_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let poll_message_ids: Vec<Uuid> = rows
+        .iter()
+        .filter(|r| r.message_type == "poll")
+        .map(|r| r.id)
+        .collect();
     let mut author_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
     for row in &rows {
         if !author_ids.contains(&row.author_id) {
@@ -452,10 +556,11 @@ pub async fn hydrate_messages(
         }
     }
 
-    let (reaction_rows, mut attachments_map, role_colors) = tokio::try_join!(
+    let (reaction_rows, mut attachments_map, role_colors, mut polls_map) = tokio::try_join!(
         fetch_reactions_rows(pool, &message_ids),
         fetch_attachments_map(pool, &message_ids),
         crate::permissions::fetch_member_role_colors(pool, server_id, &author_ids),
+        fetch_polls_map(pool, &poll_message_ids, current_user_id),
     )?;
     let mut reactions_map = group_reactions_for_user(&reaction_rows, current_user_id);
 
@@ -464,8 +569,9 @@ pub async fn hydrate_messages(
         .map(|row| {
             let reactions = reactions_map.remove(&row.id).unwrap_or_default();
             let attachments = attachments_map.remove(&row.id).unwrap_or_default();
+            let poll = polls_map.remove(&row.id);
             let role_color = role_colors.get(&row.author_id).cloned();
-            row.into_response(reactions, attachments, role_color)
+            row.into_response(reactions, attachments, role_color, poll)
         })
         .collect())
 }

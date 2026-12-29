@@ -7,6 +7,7 @@ use crate::models::{
     dm::{DmChannelResponse, DmMessageResponse, FriendshipItemResponse},
     message::{MessageReactionSummary, MessageResponse},
     notification::NotificationActor,
+    poll::PollOptionCount,
     server::{Server, ServerMemberResponse},
     user::{PublicUserProfile, UserActivity},
 };
@@ -144,6 +145,16 @@ pub enum ServerWsEvent {
         channel_id: Uuid,
         message_id: Uuid,
         reactions: Vec<MessageReactionSummary>,
+    },
+    PollUpdated {
+        server_id: Uuid,
+        channel_id: Uuid,
+        message_id: Uuid,
+        poll_id: Uuid,
+        total_votes: i64,
+        closed_at: Option<DateTime<Utc>>,
+        is_closed: bool,
+        options: Vec<PollOptionCount>,
     },
     Typing {
         server_id: Uuid,

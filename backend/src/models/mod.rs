@@ -5,6 +5,7 @@ pub mod emoji;
 pub mod invite;
 pub mod message;
 pub mod notification;
+pub mod poll;
 pub mod role;
 pub mod server;
 pub mod sound;

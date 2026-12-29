@@ -13,6 +13,7 @@ import {
   useState,
 } from "react";
 import {
+  BarChart2,
   Bold,
   Clock,
   Code,
@@ -60,6 +61,7 @@ const EmojiGifPicker = lazy(() =>
   import("./EmojiPicker").then((m) => ({ default: m.EmojiGifPicker })),
 );
 const VoiceRecorderBar = lazy(() => import("./VoiceRecorderBar"));
+const CreatePollModal = lazy(() => import("./CreatePollModal"));
 import { formatMessagePreviewText } from "../lib/voiceMessage";
 import { formatFileSize } from "./MessageAttachments";
 
@@ -218,6 +220,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     const [pendingFiles, setPendingFiles] = useState<PendingUploadFile[]>([]);
     const [uploadingFiles, setUploadingFiles] = useState(false);
     const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+    const [showPollModal, setShowPollModal] = useState(false);
     const [timeoutRemainingSec, setTimeoutRemainingSec] = useState(0);
 
     useEffect(() => {
@@ -251,6 +254,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       setComposerPicker(null);
       setSelectionRange(null);
       setIsRecordingVoice(false);
+      setShowPollModal(false);
     }, [channelId]);
 
     useEffect(() => {
@@ -258,6 +262,24 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
         setIsRecordingVoice(false);
       }
     }, [isTimedOutActive, canSendMessages, canAttachFiles]);
+
+    useEffect(() => {
+      if (
+        channelKind !== "text" ||
+        !canSendMessages ||
+        isTimedOutActive ||
+        Boolean(editingMessageId) ||
+        isRecordingVoice
+      ) {
+        setShowPollModal(false);
+      }
+    }, [
+      channelKind,
+      canSendMessages,
+      isTimedOutActive,
+      editingMessageId,
+      isRecordingVoice,
+    ]);
 
     useEffect(() => {
       return () => {
@@ -681,7 +703,9 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
           if (
             candidate.author_id === currentUserId &&
             !candidate.optimistic &&
-            !candidate.sendFailed
+            !candidate.sendFailed &&
+            !candidate.poll &&
+            candidate.message_type !== "poll"
           ) {
             e.preventDefault();
             useChatStore.getState().setEditingMessageId(candidate.id);
@@ -885,7 +909,12 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
                 @{replyTo.author.display_name || replyTo.author.username}
               </strong>
               <span className="truncate text-[#949ba4]">
-                — {formatMessagePreviewText(replyTo.content, replyTo.attachments)}
+                —{" "}
+                {formatMessagePreviewText(
+                  replyTo.content,
+                  replyTo.attachments,
+                  replyTo.poll,
+                )}
               </span>
             </div>
             <button
@@ -1016,6 +1045,24 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
               </Suspense>
             )}
 
+            {channelKind === "text" &&
+              canSendMessages &&
+              !isTimedOutActive &&
+              !isRecordingVoice && (
+                <button
+                  type="button"
+                  disabled={uploadingFiles || Boolean(editingMessageId)}
+                  title="Tạo bình chọn"
+                  onClick={() => {
+                    setComposerPicker(null);
+                    setShowPollModal(true);
+                  }}
+                  className="rounded-md p-2 text-[#b5bac1] transition hover:bg-[#4e5058] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <BarChart2 className="h-4 w-4" />
+                </button>
+              )}
+
             {canAttachFiles && (
               <button
                 type="button"
@@ -1049,6 +1096,18 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
             </button>
           </div>
         </form>
+        )}
+
+        {showPollModal && (
+          <Suspense fallback={null}>
+            <CreatePollModal
+              open={showPollModal}
+              channelId={channelId}
+              channelName={channelName}
+              token={token}
+              onClose={() => setShowPollModal(false)}
+            />
+          </Suspense>
         )}
       </div>
     );

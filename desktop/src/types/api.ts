@@ -298,6 +298,7 @@ export interface MessageReplyPreview {
   id: string;
   author_display_name: string;
   content: string;
+  message_type?: string;
 }
 
 export interface MessageReactionSummary {
@@ -318,11 +319,48 @@ export interface Attachment {
   created_at: string;
 }
 
+export interface PollOptionSummary {
+  id: string;
+  label: string;
+  position: number;
+  vote_count: number;
+}
+
+export interface PollSummary {
+  id: string;
+  message_id: string;
+  channel_id: string;
+  server_id: string;
+  creator_id: string | null;
+  question: string;
+  allow_multiple: boolean;
+  expires_at: string | null;
+  closed_at: string | null;
+  is_closed: boolean;
+  total_votes: number;
+  options: PollOptionSummary[];
+  my_option_ids: string[];
+  created_at: string;
+}
+
+export interface PollVoteResponse {
+  poll_id: string;
+  channel_id: string;
+  message_id: string;
+  total_votes: number;
+  options: Array<{ id: string; vote_count: number }>;
+  my_option_ids: string[];
+  closed_at: string | null;
+  is_closed: boolean;
+}
+
 export interface Message {
   id: string;
   channel_id: string;
   author_id: string;
   content: string;
+  message_type?: string;
+  poll?: PollSummary;
   edited_at: string | null;
   created_at: string;
   author: MessageAuthor;
@@ -474,6 +512,17 @@ export type ServerWsEvent =
       channel_id: string;
       message_id: string;
       reactions: MessageReactionSummary[];
+    }
+  | {
+      type: "poll_updated";
+      server_id: string;
+      channel_id: string;
+      message_id: string;
+      poll_id: string;
+      total_votes: number;
+      closed_at: string | null;
+      is_closed: boolean;
+      options: Array<{ id: string; vote_count: number }>;
     }
   | {
       type: "typing";

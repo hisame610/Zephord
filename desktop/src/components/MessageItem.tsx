@@ -24,9 +24,13 @@ import { QUICK_EMOJIS } from "../lib/quickEmojis";
 const EmojiGifPicker = lazy(() =>
   import("./EmojiPicker").then((m) => ({ default: m.EmojiGifPicker })),
 );
+const PollCard = lazy(() => import("./PollCard"));
 import { extractStandaloneGifUrl } from "../lib/gifFavorites";
 import { LinkPreviewList } from "./LinkPreviewList";
-import { formatMessagePreviewText } from "../lib/voiceMessage";
+import {
+  formatMessagePreviewText,
+  formatPollPreviewText,
+} from "../lib/voiceMessage";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageContent } from "./MessageContent";
 import { StandaloneGifMessage } from "./StandaloneGifMessage";
@@ -88,15 +92,25 @@ export const MessageItem = memo(function MessageItem({
   const setEditingMessageId = useChatStore((s) => s.setEditingMessageId);
   const replyPreviewText = useChatStore((s) => {
     if (!msg.reply_to) return "";
-    if (msg.reply_to.content.trim()) return msg.reply_to.content;
-    const directAttachments = msg.replyToOriginal?.attachments;
-    if (directAttachments && directAttachments.length > 0) {
-      return formatMessagePreviewText(msg.reply_to.content, directAttachments);
+    const original =
+      msg.replyToOriginal ??
+      s.messagesByChannel[msg.channel_id]?.find(
+        (m) => m.id === msg.reply_to!.id,
+      );
+    if (
+      original?.poll ||
+      original?.message_type === "poll" ||
+      msg.reply_to.message_type === "poll"
+    ) {
+      return formatPollPreviewText(
+        original?.poll?.question ?? msg.reply_to.content,
+      );
     }
-    const original = s.messagesByChannel[msg.channel_id]?.find(
-      (m) => m.id === msg.reply_to!.id,
+    if (msg.reply_to.content.trim()) return msg.reply_to.content;
+    return formatMessagePreviewText(
+      msg.reply_to.content,
+      original?.attachments,
     );
-    return formatMessagePreviewText(msg.reply_to.content, original?.attachments);
   });
 
   const [isEditing, setIsEditing] = useState(false);
@@ -109,6 +123,7 @@ export const MessageItem = memo(function MessageItem({
 
   const rowRef = useRef<HTMLDivElement | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isPollMessage = Boolean(msg.poll) || msg.message_type === "poll";
 
   useEffect(() => {
     if (isSelfTimedOut) {
@@ -122,13 +137,24 @@ export const MessageItem = memo(function MessageItem({
       setEmojiPickerAnchor(null);
       return;
     }
-    if (isExternalEditing && !isEditing && !msg.optimistic && !msg.sendFailed) {
+    if (isExternalEditing && isPollMessage) {
+      setEditingMessageId(null);
+      return;
+    }
+    if (
+      isExternalEditing &&
+      !isEditing &&
+      !isPollMessage &&
+      !msg.optimistic &&
+      !msg.sendFailed
+    ) {
       setIsEditing(true);
       setEditingText(msg.content);
     }
   }, [
     isExternalEditing,
     isEditing,
+    isPollMessage,
     isSelfTimedOut,
     msg.content,
     msg.optimistic,
@@ -176,7 +202,16 @@ export const MessageItem = memo(function MessageItem({
       : msg.author.role_color) ?? "#ede9fe";
   const effectiveCanReact = canAddReactions && !isSelfTimedOut;
   const canEdit =
-    isSelf && !isSelfTimedOut && !msg.optimistic && !msg.sendFailed;
+    isSelf &&
+    !isPollMessage &&
+    !isSelfTimedOut &&
+    !msg.optimistic &&
+    !msg.sendFailed;
+  const canClosePoll = Boolean(
+    msg.poll &&
+      ((currentUserId && msg.poll.creator_id === currentUserId) ||
+        canManageMessages),
+  );
   const canDelete = (isSelf || canManageMessages) && !msg.optimistic && !msg.sendFailed;
   const canPin =
     canManageMessages && !isSelfTimedOut && !msg.optimistic && !msg.sendFailed;
@@ -229,11 +264,11 @@ export const MessageItem = memo(function MessageItem({
     return names.join(", ");
   };
 
-  const hasText = msg.content.trim().length > 0;
+  const hasPoll = Boolean(msg.poll);
+  const hasText = !hasPoll && msg.content.trim().length > 0;
   const hasAttachments = (msg.attachments?.length ?? 0) > 0;
-  const standaloneGifUrl = !hasAttachments
-    ? extractStandaloneGifUrl(msg.content)
-    : null;
+  const standaloneGifUrl =
+    !hasPoll && !hasAttachments ? extractStandaloneGifUrl(msg.content) : null;
   const showTextBubble = hasText && !standaloneGifUrl;
   const timeText = msg.sendFailed
     ? "Gửi thất bại"
@@ -527,7 +562,19 @@ export const MessageItem = memo(function MessageItem({
                     : ""
                 }`}
               >
-                {standaloneGifUrl ? (
+                {msg.poll ? (
+                  <Suspense fallback={null}>
+                    <PollCard
+                      poll={msg.poll}
+                      canClose={canClosePoll}
+                      disabled={
+                        isSelfTimedOut ||
+                        Boolean(msg.optimistic) ||
+                        Boolean(msg.sendFailed)
+                      }
+                    />
+                  </Suspense>
+                ) : standaloneGifUrl ? (
                   <StandaloneGifMessage
                     gifUrl={standaloneGifUrl}
                     senderName={authorName}
