@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   Ban,
   Clock,
@@ -7,6 +7,7 @@ import {
   Mic,
   MicOff,
   MoveRight,
+  Pencil,
   Shield,
   UserMinus,
   Volume2,
@@ -22,7 +23,7 @@ import {
   resolveEffectiveServerPermissions,
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
-import { useChatStore } from "../stores/chatStore";
+import { getMemberDisplayName, useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
@@ -34,6 +35,8 @@ import type {
 import { Avatar } from "./Avatar";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 import { ZephordSlider } from "./ui/ZephordSlider";
+
+const EditNicknameModal = lazy(() => import("./EditNicknameModal"));
 
 interface MemberActionMenuProps {
   server: ServerWithChannels;
@@ -71,9 +74,14 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
   const [confirmAction, setConfirmAction] = useState<"kick" | "ban" | null>(
     null,
   );
+  const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
 
   useEffect(() => {
-    if (!inspectedMemberUserId || confirmAction) return;
+    setNicknameModalOpen(false);
+  }, [inspectedMemberUserId]);
+
+  useEffect(() => {
+    if (!inspectedMemberUserId || confirmAction || nicknameModalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         closeMemberMenu();
@@ -81,7 +89,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [inspectedMemberUserId, confirmAction, closeMemberMenu]);
+  }, [inspectedMemberUserId, confirmAction, nicknameModalOpen, closeMemberMenu]);
 
   const target = useMemo(
     () =>
@@ -160,6 +168,15 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
     (isEffectiveOwner || hasPermission(basePerms, PERM.MANAGE_ROLES)) &&
     !targetIsOwner &&
     (isSelf || outranksTarget);
+  const canEditNickname = isSelf
+    ? !selfTimedOut
+    : !selfTimedOut &&
+      !targetIsOwner &&
+      outranksTarget &&
+      (isEffectiveOwner ||
+        hasPermission(basePerms, PERM.ADMINISTRATOR) ||
+        hasPermission(basePerms, PERM.MANAGE_SERVER) ||
+        hasPermission(basePerms, PERM.TIMEOUT_MEMBERS));
   const canTimeout =
     !isSelf &&
     !selfTimedOut &&
@@ -308,7 +325,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
         <div className="flex items-start justify-between border-b border-[#1f2023] bg-[#232428] p-4">
           <div className="flex min-w-0 items-center gap-3">
             <Avatar
-              name={target.display_name || target.username}
+              name={getMemberDisplayName(target)}
               avatarUrl={target.avatar_url}
               status={target.status}
               size="lg"
@@ -319,7 +336,7 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
                   className="truncate text-base font-bold"
                   style={{ color: target.role_color ?? "#ffffff" }}
                 >
-                  {target.display_name || target.username}
+                  {getMemberDisplayName(target)}
                 </p>
                 {targetIsOwner && (
                   <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
@@ -367,6 +384,29 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
           {error && (
             <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
               {error}
+            </div>
+          )}
+
+          {canEditNickname && (
+            <div className="flex items-center justify-between rounded-lg border border-purple-500/20 bg-[#232428] px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white">
+                  Biệt danh máy chủ
+                </div>
+                <div className="truncate text-[11px] text-[#949ba4]">
+                  {target.nickname?.trim()
+                    ? `Hiện tại: ${target.nickname.trim()}`
+                    : `Đang dùng tên gốc (${target.display_name || target.username})`}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNicknameModalOpen(true)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-purple-500/30 bg-[#1b122b] px-2.5 py-1.5 text-xs font-semibold text-[#e9e3f5] transition hover:bg-purple-500/20 hover:text-white"
+              >
+                <Pencil className="h-3.5 w-3.5 text-[#e879f9]" />
+                Đổi biệt danh
+              </button>
             </div>
           )}
 
@@ -676,6 +716,19 @@ export function MemberActionMenu({ server }: MemberActionMenuProps) {
           }
         }}
       />
+
+      {nicknameModalOpen && (
+        <Suspense fallback={null}>
+          <EditNicknameModal
+            open={nicknameModalOpen}
+            serverId={server.id}
+            targetId={isSelf ? "@me" : target.user_id}
+            targetOriginalName={target.display_name || target.username}
+            currentNickname={target.nickname ?? null}
+            onClose={() => setNicknameModalOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

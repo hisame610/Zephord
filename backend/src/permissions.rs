@@ -139,6 +139,7 @@ struct ChannelMembershipRow {
     kind: String,
     topic: Option<String>,
     position: i32,
+    slowmode_seconds: i32,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     owner_id: Uuid,
@@ -159,6 +160,7 @@ struct MemberProfileRow {
     user_id: Uuid,
     username: String,
     display_name: Option<String>,
+    nickname: Option<String>,
     avatar_url: Option<String>,
     banner_url: Option<String>,
     banner_color: String,
@@ -178,6 +180,14 @@ struct MemberProfileRow {
 
 pub fn has_permission(perms: i64, bit: i64) -> bool {
     (perms & perm::ADMINISTRATOR) != 0 || (perms & bit) == bit
+}
+
+pub fn is_exempt_from_slowmode(ctx: &MemberPermContext, channel_perms: i64) -> bool {
+    ctx.is_owner()
+        || has_permission(ctx.base_permissions, perm::ADMINISTRATOR)
+        || has_permission(ctx.base_permissions, perm::MANAGE_CHANNELS)
+        || has_permission(channel_perms, perm::MANAGE_CHANNELS)
+        || has_permission(channel_perms, perm::MANAGE_MESSAGES)
 }
 
 pub fn compute_base_permissions(
@@ -352,6 +362,7 @@ pub async fn load_channel_perm_context(
             c.kind,
             c.topic,
             c.position,
+            c.slowmode_seconds,
             c.created_at,
             c.updated_at,
             s.owner_id,
@@ -436,6 +447,7 @@ pub async fn load_channel_perm_context(
         kind: cm.kind,
         topic: cm.topic,
         position: cm.position,
+        slowmode_seconds: cm.slowmode_seconds,
         is_private,
         created_at: cm.created_at,
         updated_at: cm.updated_at,
@@ -527,6 +539,7 @@ pub async fn build_member_response(
             u.id AS user_id,
             u.username,
             u.display_name,
+            sm.nickname,
             u.avatar_url,
             u.banner_url,
             u.banner_color,
@@ -594,6 +607,7 @@ pub async fn build_member_response(
         user_id: row.user_id,
         username: row.username,
         display_name: row.display_name,
+        nickname: row.nickname,
         avatar_url: row.avatar_url,
         banner_url: row.banner_url,
         banner_color: row.banner_color,

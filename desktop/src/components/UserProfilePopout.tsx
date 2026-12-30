@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Ban,
@@ -16,6 +16,13 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
+import {
+  getHighestRolePosition,
+  hasPermission,
+  isTimedOut,
+  PERM,
+  resolveEffectiveServerPermissions,
+} from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSocialStore } from "../stores/useSocialStore";
@@ -31,6 +38,8 @@ import {
   type UserProfileCardData,
 } from "./UserProfileCard";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
+
+const EditNicknameModal = lazy(() => import("./EditNicknameModal"));
 
 interface UserProfilePopoutProps {
   server: ServerWithChannels | null;
@@ -86,8 +95,10 @@ export function UserProfilePopout({
   const roles = useChatStore((s) =>
     serverId ? (s.rolesByServer[serverId] ?? EMPTY_ROLES) : EMPTY_ROLES,
   );
+  const rolePreview = useChatStore((s) => s.rolePreview);
 
   const popoutRef = useRef<HTMLDivElement | null>(null);
+  const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
   const [fetchedProfile, setFetchedProfile] = useState<PublicUserProfile | null>(
     null,
   );
@@ -108,6 +119,7 @@ export function UserProfilePopout({
     setSocialError(null);
     setShowMoreMenu(false);
     setConfirmAction(null);
+    setNicknameModalOpen(false);
     if (!token || !targetUserId) return;
     let active = true;
     void api
@@ -124,7 +136,7 @@ export function UserProfilePopout({
   }, [token, targetUserId]);
 
   useEffect(() => {
-    if (!profilePopout || confirmAction) return;
+    if (!profilePopout || confirmAction || nicknameModalOpen) return;
 
     const handleMouseDown = (e: MouseEvent) => {
       if (
@@ -153,7 +165,7 @@ export function UserProfilePopout({
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("resize", handleResize);
     };
-  }, [profilePopout, confirmAction, closeProfilePopout]);
+  }, [profilePopout, confirmAction, nicknameModalOpen, closeProfilePopout]);
 
   const member = useMemo(() => {
     if (!targetUserId) return null;
@@ -247,6 +259,53 @@ export function UserProfilePopout({
     outgoingRequests.find((r) => r.peer.id === cardProfile.id) ?? null;
   const isBlockedByMe = blockedUsers.some((b) => b.user.id === cardProfile.id);
 
+  const canEditNickname = (() => {
+    if (!server || !member) return false;
+    const myMember =
+      members.find((m) => m.user_id === currentUser?.id) ?? null;
+    const selfTimedOut = isTimedOut(myMember?.timeout_until);
+    if (selfTimedOut) return false;
+    if (isSelf) return true;
+    const targetIsOwner = member.user_id === server.owner_id;
+    if (targetIsOwner) return false;
+    const { isEffectiveOwner, basePerms } = resolveEffectiveServerPermissions(
+      server,
+      currentUser?.id,
+      roles,
+      rolePreview,
+    );
+    const hasNickPerm =
+      isEffectiveOwner ||
+      hasPermission(basePerms, PERM.ADMINISTRATOR) ||
+      hasPermission(basePerms, PERM.MANAGE_SERVER) ||
+      hasPermission(basePerms, PERM.TIMEOUT_MEMBERS);
+    if (!hasNickPerm) return false;
+    const actorHighest =
+      rolePreview && rolePreview.serverId === server.id
+        ? getHighestRolePosition([rolePreview.roleId], roles)
+        : getHighestRolePosition(myMember?.role_ids, roles);
+    const targetHighest = getHighestRolePosition(member.role_ids, roles);
+    return isEffectiveOwner || actorHighest > targetHighest;
+  })();
+
+  if (nicknameModalOpen && server && member) {
+    return (
+      <Suspense fallback={null}>
+        <EditNicknameModal
+          open={nicknameModalOpen}
+          serverId={server.id}
+          targetId={isSelf ? "@me" : member.user_id}
+          targetOriginalName={targetDisplayName}
+          currentNickname={member.nickname ?? null}
+          onClose={() => {
+            setNicknameModalOpen(false);
+            closeProfilePopout();
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   return createPortal(
     <>
       <div
@@ -257,21 +316,34 @@ export function UserProfilePopout({
       >
         <UserProfileCard
           profile={cardProfile}
+          nickname={member?.nickname ?? null}
           roles={memberRoleBadges}
           roleColor={member?.role_color ?? null}
           footer={
             isSelf ? (
-              <button
-                type="button"
-                onClick={() => {
-                  closeProfilePopout();
-                  onOpenProfileSettings();
-                }}
-                className="btn-accent-gradient flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-white transition hover:brightness-110"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                <span>Chỉnh sửa hồ sơ</span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeProfilePopout();
+                    onOpenProfileSettings();
+                  }}
+                  className="btn-accent-gradient flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-white transition hover:brightness-110"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Chỉnh sửa hồ sơ</span>
+                </button>
+                {canEditNickname && (
+                  <button
+                    type="button"
+                    onClick={() => setNicknameModalOpen(true)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-purple-500/20 bg-[#1a1328] px-3 py-2 text-xs font-semibold text-[#c4b5fd] transition hover:bg-[#2a1f40] hover:text-white"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-[#e879f9]" />
+                    <span>Đổi biệt danh</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="relative space-y-2">
                 {socialError && (
@@ -535,6 +607,17 @@ export function UserProfilePopout({
                       <span>Nhắn tin</span>
                     </button>
                   </div>
+                )}
+
+                {server && member && canEditNickname && (
+                  <button
+                    type="button"
+                    onClick={() => setNicknameModalOpen(true)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-purple-500/20 bg-[#1a1328] px-3 py-2 text-xs font-semibold text-[#c4b5fd] transition hover:bg-[#2a1f40] hover:text-white"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-[#e879f9]" />
+                    <span>Đổi biệt danh</span>
+                  </button>
                 )}
 
                 {server && member && (

@@ -27,6 +27,7 @@ pub struct ServerMemberResponse {
     pub user_id: Uuid,
     pub username: String,
     pub display_name: Option<String>,
+    pub nickname: Option<String>,
     pub avatar_url: Option<String>,
     pub banner_url: Option<String>,
     pub banner_color: String,

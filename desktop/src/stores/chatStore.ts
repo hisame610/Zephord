@@ -6,6 +6,8 @@ import {
   computeRolePreviewChannelPermissions,
   hasPermission,
   PERM,
+  resolveEffectiveChannelPermissions,
+  resolveEffectiveServerPermissions,
   type RolePreviewState,
 } from "../lib/permissions";
 import {
@@ -66,6 +68,15 @@ export interface VoiceContextMenuState {
   y: number;
 }
 
+export function getMemberDisplayName(
+  member?: Pick<ServerMember, "nickname" | "display_name" | "username"> | null,
+  fallback = "Người dùng",
+): string {
+  const nick = member?.nickname?.trim();
+  if (nick) return nick;
+  return member?.display_name || member?.username || fallback;
+}
+
 export interface ChatSessionUser {
   id: string;
   username: string;
@@ -97,6 +108,7 @@ interface ChatState {
   } | null;
   voiceContextMenu: VoiceContextMenuState | null;
   moderationNotice: string | null;
+  actionNotice: string | null;
   pendingVoiceModeration: {
     server_id: string;
     server_muted: boolean;
@@ -125,6 +137,7 @@ interface ChatState {
   loadingMessagesChannelId: string | null;
   loadingServers: boolean;
   typingByChannel: Record<string, TypingUser[]>;
+  slowmodeUntilByChannel: Record<string, number>;
   mentionCountByChannel: Record<string, number>;
   voicePresenceByChannel: Record<string, VoicePresenceState[]>;
   wsStatus: WsConnectionStatus;
@@ -142,6 +155,13 @@ interface ChatState {
   clearJumpNotice: () => void;
   clearScrollTarget: () => void;
   clearPresentScrollTarget: () => void;
+  setChannelSlowmodeUntil: (channelId: string, untilMs: number | null) => void;
+  updateMemberNickname: (
+    token: string,
+    serverId: string,
+    targetId: string,
+    nickname: string | null,
+  ) => Promise<{ server_id: string; user_id: string; nickname: string | null }>;
   openMemberMenu: (userId: string) => void;
   closeMemberMenu: () => void;
   openProfilePopout: (userId: string, anchorRect: ProfilePopoutAnchor) => void;
@@ -149,6 +169,7 @@ interface ChatState {
   openVoiceContextMenu: (menu: VoiceContextMenuState) => void;
   closeVoiceContextMenu: () => void;
   clearModerationNotice: () => void;
+  clearActionNotice: () => void;
   consumePendingVoiceModeration: () => void;
 
   loadServers: (token: string) => Promise<void>;
@@ -209,6 +230,13 @@ interface ChatState {
       clear_icon?: boolean;
     },
   ) => Promise<ServerSummary>;
+  transferServerOwnership: (
+    token: string,
+    serverId: string,
+    newOwnerId: string,
+    password: string,
+    successNotice?: string,
+  ) => Promise<void>;
   leaveServer: (token: string, serverId: string) => Promise<void>;
   deleteServer: (
     token: string,
@@ -235,6 +263,7 @@ interface ChatState {
       name?: string;
       topic?: string | null;
       category_id?: string | null;
+      slowmode_seconds?: number;
     },
   ) => Promise<Channel>;
   deleteChannel: (token: string, channelId: string) => Promise<void>;
@@ -823,6 +852,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   profilePopout: null,
   voiceContextMenu: null,
   moderationNotice: null,
+  actionNotice: null,
   pendingVoiceModeration: null,
   activeServerId: null,
   activeChannelId: null,
@@ -839,6 +869,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   loadingMessagesChannelId: null,
   loadingServers: false,
   typingByChannel: {},
+  slowmodeUntilByChannel: {},
   mentionCountByChannel: {},
   voicePresenceByChannel: {},
   wsStatus: "disconnected",
@@ -919,6 +950,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       profilePopout: null,
       voiceContextMenu: null,
       moderationNotice: null,
+      actionNotice: null,
       pendingVoiceModeration: null,
       activeServerId: null,
       activeChannelId: null,
@@ -935,6 +967,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       loadingMessagesChannelId: null,
       loadingServers: false,
       typingByChannel: {},
+      slowmodeUntilByChannel: {},
       mentionCountByChannel: {},
       voicePresenceByChannel: {},
       wsStatus: "disconnected",
@@ -947,6 +980,42 @@ export const useChatStore = create<ChatState>((set, get) => ({
   clearJumpNotice: () => set({ jumpNotice: null }),
   clearScrollTarget: () => set({ scrollTarget: null }),
   clearPresentScrollTarget: () => set({ presentScrollTarget: null }),
+  setChannelSlowmodeUntil: (channelId, untilMs) =>
+    set((state) => {
+      if (untilMs === null || untilMs <= Date.now()) {
+        if (!(channelId in state.slowmodeUntilByChannel)) return state;
+        const next = { ...state.slowmodeUntilByChannel };
+        delete next[channelId];
+        return { slowmodeUntilByChannel: next };
+      }
+      return {
+        slowmodeUntilByChannel: {
+          ...state.slowmodeUntilByChannel,
+          [channelId]: untilMs,
+        },
+      };
+    }),
+  updateMemberNickname: async (token, serverId, targetId, nickname) => {
+    const res = await api.updateMemberNickname(
+      token,
+      serverId,
+      targetId,
+      nickname,
+    );
+    set((state) => {
+      const existing = state.membersByServer[res.server_id];
+      if (!existing) return state;
+      return {
+        membersByServer: {
+          ...state.membersByServer,
+          [res.server_id]: existing.map((m) =>
+            m.user_id === res.user_id ? { ...m, nickname: res.nickname } : m,
+          ),
+        },
+      };
+    });
+    return res;
+  },
   openMemberMenu: (userId) =>
     set({ inspectedMemberUserId: userId, profilePopout: null }),
   closeMemberMenu: () => set({ inspectedMemberUserId: null }),
@@ -974,6 +1043,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     set({ moderationNotice: null });
   },
+  clearActionNotice: () => set({ actionNotice: null }),
   consumePendingVoiceModeration: () => set({ pendingVoiceModeration: null }),
   pruneInactiveChannelCaches: () =>
     set((state) => {
@@ -2201,6 +2271,44 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return updated;
   },
 
+  transferServerOwnership: async (
+    token,
+    serverId,
+    newOwnerId,
+    password,
+    successNotice,
+  ) => {
+    await api.transferServerOwnership(token, serverId, newOwnerId, password);
+    set((state) => ({
+      servers: state.servers.map((srv) =>
+        srv.id === serverId ? { ...srv, owner_id: newOwnerId } : srv,
+      ),
+          membersByServer: state.membersByServer[serverId]
+        ? {
+            ...state.membersByServer,
+            [serverId]: state.membersByServer[serverId].map((m) =>
+              m.user_id === newOwnerId
+                ? { ...m, role: "owner", timeout_until: null }
+                : m.role === "owner"
+                  ? { ...m, role: "member" }
+                  : m,
+            ),
+          }
+        : state.membersByServer,
+      ...(successNotice ? { actionNotice: successNotice } : {}),
+    }));
+    void get().syncServersAndPermissions(token);
+    if (successNotice) {
+      window.setTimeout(() => {
+        set((state) =>
+          state.actionNotice === successNotice
+            ? { actionNotice: null }
+            : state,
+        );
+      }, 5000);
+    }
+  },
+
   leaveServer: async (token, serverId) => {
     const wasActive = get().activeServerId === serverId;
     await api.leaveServer(token, serverId);
@@ -2387,32 +2495,46 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   updateChannel: async (token, channelId, payload) => {
     const updated = await api.updateChannel(token, channelId, payload);
-    set((state) => ({
-      servers: state.servers.map((srv) =>
-        srv.id === updated.server_id
-          ? {
-              ...srv,
-              channels: sortChannels(
-                srv.channels.map((ch) =>
-                  ch.id === channelId
-                    ? {
-                        ...ch,
-                        category_id: updated.category_id ?? null,
-                        name: updated.name,
-                        topic: updated.topic ?? null,
-                        position: updated.position,
-                        ...(updated.is_private !== undefined
-                          ? { is_private: updated.is_private }
-                          : {}),
-                        updated_at: updated.updated_at,
-                      }
-                    : ch,
+    set((state) => {
+      let nextSlowmodeUntil = state.slowmodeUntilByChannel;
+      if (
+        updated.slowmode_seconds === 0 &&
+        channelId in state.slowmodeUntilByChannel
+      ) {
+        nextSlowmodeUntil = { ...state.slowmodeUntilByChannel };
+        delete nextSlowmodeUntil[channelId];
+      }
+      return {
+        slowmodeUntilByChannel: nextSlowmodeUntil,
+        servers: state.servers.map((srv) =>
+          srv.id === updated.server_id
+            ? {
+                ...srv,
+                channels: sortChannels(
+                  srv.channels.map((ch) =>
+                    ch.id === channelId
+                      ? {
+                          ...ch,
+                          category_id: updated.category_id ?? null,
+                          name: updated.name,
+                          topic: updated.topic ?? null,
+                          position: updated.position,
+                          ...(updated.is_private !== undefined
+                            ? { is_private: updated.is_private }
+                            : {}),
+                          ...(updated.slowmode_seconds !== undefined
+                            ? { slowmode_seconds: updated.slowmode_seconds }
+                            : {}),
+                          updated_at: updated.updated_at,
+                        }
+                      : ch,
+                  ),
                 ),
-              ),
-            }
-          : srv,
-      ),
-    }));
+              }
+            : srv,
+        ),
+      };
+    });
     return updated;
   },
 
@@ -3550,10 +3672,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
           typeof document !== "undefined" &&
           document.visibilityState === "visible";
 
+        let foundServer: ServerWithChannels | null = null;
+        let foundChannel: Channel | null = null;
         let channelMuted = false;
         for (const server of servers) {
           const found = server.channels.find((c) => c.id === msg.channel_id);
           if (found) {
+            foundServer = server;
+            foundChannel = found;
             channelMuted = found.muted;
             break;
           }
@@ -3570,6 +3696,53 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
           let nextServers = state.servers;
           let nextMentionCount = state.mentionCountByChannel;
+          let slowmodePatch:
+            | { slowmodeUntilByChannel: Record<string, number> }
+            | Record<string, never> = {};
+
+          const foundSlowmodeSecs = foundChannel?.slowmode_seconds ?? 0;
+          if (
+            !isFromOther &&
+            currentUser &&
+            foundServer &&
+            foundChannel &&
+            foundChannel.kind === "text" &&
+            foundSlowmodeSecs > 0
+          ) {
+            const serverRoles = state.rolesByServer[foundServer.id] ?? [];
+            const serverOverwrites =
+              state.overwritesByServer[foundServer.id] ?? [];
+            const { isEffectiveOwner, basePerms } =
+              resolveEffectiveServerPermissions(
+                foundServer,
+                currentUser.id,
+                serverRoles,
+                state.rolePreview,
+              );
+            const { channelPerms } = resolveEffectiveChannelPermissions(
+              foundServer,
+              foundChannel,
+              currentUser.id,
+              serverRoles,
+              serverOverwrites,
+              state.rolePreview,
+            );
+            const canBypassSlowmode =
+              isEffectiveOwner ||
+              hasPermission(basePerms, PERM.MANAGE_CHANNELS) ||
+              hasPermission(channelPerms, PERM.ADMINISTRATOR) ||
+              hasPermission(channelPerms, PERM.MANAGE_CHANNELS) ||
+              hasPermission(channelPerms, PERM.MANAGE_MESSAGES);
+            if (!canBypassSlowmode) {
+              slowmodePatch = {
+                slowmodeUntilByChannel: {
+                  ...state.slowmodeUntilByChannel,
+                  [msg.channel_id]:
+                    Date.now() + foundSlowmodeSecs * 1000,
+                },
+              };
+            }
+          }
 
           if (isFromOther && !isViewingChannel) {
             nextServers = state.servers.map((server) => ({
@@ -3593,6 +3766,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             return {
               servers: nextServers,
               mentionCountByChannel: nextMentionCount,
+              ...slowmodePatch,
               ...(!matchedPresentPending
                 ? {
                     detachedNewCountByChannel: {
@@ -3655,6 +3829,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           return {
             servers: nextServers,
             mentionCountByChannel: nextMentionCount,
+            ...slowmodePatch,
             messagesByChannel: {
               ...state.messagesByChannel,
               [msg.channel_id]: nextMessagesList,
@@ -4089,31 +4264,58 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       case "channel_updated": {
         const incoming = event.channel;
-        set((state) => ({
-          servers: state.servers.map((server) => {
-            if (server.id !== event.server_id) return server;
-            return {
-              ...server,
-              channels: sortChannels(
-                server.channels.map((ch) =>
-                  ch.id === incoming.id
-                    ? {
-                        ...ch,
-                        category_id: incoming.category_id ?? null,
-                        name: incoming.name,
-                        topic: incoming.topic ?? null,
-                        position: incoming.position,
-                        ...(incoming.is_private !== undefined
-                          ? { is_private: incoming.is_private }
-                          : {}),
-                        updated_at: incoming.updated_at,
-                      }
-                    : ch,
+        set((state) => {
+          let nextSlowmodeUntil = state.slowmodeUntilByChannel;
+          const nextSlowmode = incoming.slowmode_seconds;
+          if (
+            nextSlowmode === 0 &&
+            incoming.id in state.slowmodeUntilByChannel
+          ) {
+            nextSlowmodeUntil = { ...state.slowmodeUntilByChannel };
+            delete nextSlowmodeUntil[incoming.id];
+          } else if (typeof nextSlowmode === "number" && nextSlowmode > 0) {
+            const existingUntil = state.slowmodeUntilByChannel[incoming.id] ?? 0;
+            const now = Date.now();
+            if (existingUntil > now) {
+              const clamped = Math.min(existingUntil, now + nextSlowmode * 1000);
+              if (clamped !== existingUntil) {
+                nextSlowmodeUntil = {
+                  ...state.slowmodeUntilByChannel,
+                  [incoming.id]: clamped,
+                };
+              }
+            }
+          }
+          return {
+            slowmodeUntilByChannel: nextSlowmodeUntil,
+            servers: state.servers.map((server) => {
+              if (server.id !== event.server_id) return server;
+              return {
+                ...server,
+                channels: sortChannels(
+                  server.channels.map((ch) =>
+                    ch.id === incoming.id
+                      ? {
+                          ...ch,
+                          category_id: incoming.category_id ?? null,
+                          name: incoming.name,
+                          topic: incoming.topic ?? null,
+                          position: incoming.position,
+                          ...(incoming.is_private !== undefined
+                            ? { is_private: incoming.is_private }
+                            : {}),
+                          ...(incoming.slowmode_seconds !== undefined
+                            ? { slowmode_seconds: incoming.slowmode_seconds }
+                            : {}),
+                          updated_at: incoming.updated_at,
+                        }
+                      : ch,
+                  ),
                 ),
-              ),
-            };
-          }),
-        }));
+              };
+            }),
+          };
+        });
         break;
       }
 
@@ -4304,6 +4506,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       case "server_updated": {
         const incoming = event.server;
+        const { servers, currentToken } = get();
+        const prevServer = servers.find((s) => s.id === event.server_id);
+        const ownerChanged = Boolean(
+          prevServer && prevServer.owner_id !== incoming.owner_id,
+        );
         set((state) => ({
           servers: state.servers.map((srv) =>
             srv.id === event.server_id
@@ -4316,7 +4523,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 }
               : srv,
           ),
+          ...(ownerChanged && state.membersByServer[event.server_id]
+            ? {
+                membersByServer: {
+                  ...state.membersByServer,
+                  [event.server_id]: state.membersByServer[event.server_id].map(
+                    (m) =>
+                      m.user_id === incoming.owner_id
+                        ? { ...m, role: "owner", timeout_until: null }
+                        : m.user_id === prevServer?.owner_id ||
+                            m.role === "owner"
+                          ? { ...m, role: "member" }
+                          : m,
+                  ),
+                },
+              }
+            : {}),
         }));
+        if (ownerChanged && currentToken) {
+          void get().syncServersAndPermissions(currentToken);
+        }
         break;
       }
 
@@ -4394,6 +4620,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
             }
           }, 150);
         }
+        break;
+      }
+
+      case "member_nickname_updated": {
+        set((state) => {
+          const existing = state.membersByServer[event.server_id];
+          if (!existing) return state;
+          return {
+            membersByServer: {
+              ...state.membersByServer,
+              [event.server_id]: existing.map((m) =>
+                m.user_id === event.user_id
+                  ? { ...m, nickname: event.nickname }
+                  : m,
+              ),
+            },
+          };
+        });
         break;
       }
 
@@ -4718,6 +4962,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       case "error": {
         const tempId = event.client_temp_id;
+        const slowmodeMatch =
+          /Kênh đang bật chế độ chậm\. Vui lòng đợi (\d+) giây/i.exec(
+            event.message ?? "",
+          );
+        const slowmodeSecs = slowmodeMatch
+          ? Number.parseInt(slowmodeMatch[1], 10)
+          : 0;
+
         if (tempId) {
           const op = pendingOpRollbacks.get(tempId);
           if (op) {
@@ -4734,11 +4986,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
           set((state) => {
             const nextByChannel: Record<string, Message[]> = {};
             let changed = false;
+            let matchedChannelId: string | null =
+              pendingDetached?.channelId ?? null;
             for (const [cid, list] of Object.entries(state.messagesByChannel)) {
               const hasTarget = list.some(
                 (m) => m.tempId === tempId || m.id === tempId,
               );
               if (hasTarget) {
+                matchedChannelId = cid;
                 nextByChannel[cid] = list.map((m) =>
                   m.tempId === tempId || m.id === tempId
                     ? {
@@ -4770,9 +5025,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
               ];
               changed = true;
             }
+            const targetSlowmodeCid = matchedChannelId ?? state.activeChannelId;
             return {
               wsError: event.message,
               ...(changed ? { messagesByChannel: nextByChannel } : {}),
+              ...(slowmodeSecs > 0 && targetSlowmodeCid
+                ? {
+                    slowmodeUntilByChannel: {
+                      ...state.slowmodeUntilByChannel,
+                      [targetSlowmodeCid]: Date.now() + slowmodeSecs * 1000,
+                    },
+                  }
+                : {}),
             };
           });
           break;
@@ -4785,10 +5049,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (wsNoticeTimer !== null) {
           window.clearTimeout(wsNoticeTimer);
         }
-        set({
+        set((state) => ({
           wsError: noticeText,
           moderationNotice: noticeText,
-        });
+          ...(slowmodeSecs > 0 && state.activeChannelId
+            ? {
+                slowmodeUntilByChannel: {
+                  ...state.slowmodeUntilByChannel,
+                  [state.activeChannelId]: Date.now() + slowmodeSecs * 1000,
+                },
+              }
+            : {}),
+        }));
         wsNoticeTimer = window.setTimeout(() => {
           wsNoticeTimer = null;
           set((state) =>

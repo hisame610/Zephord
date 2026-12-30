@@ -58,6 +58,22 @@ pub struct UpdateChannelRequest {
     pub category_id: Option<Option<Uuid>>,
     #[serde(default)]
     pub clear_category: Option<bool>,
+    pub slowmode_seconds: Option<i32>,
+}
+
+pub(crate) fn validate_slowmode_seconds(kind: &str, slowmode_seconds: i32) -> AppResult<i32> {
+    if !(0..=21_600).contains(&slowmode_seconds) {
+        return Err(AppError::BadRequest(
+            "Chế độ chậm phải nằm trong khoảng từ 0 đến 21600 giây (tối đa 6 giờ)."
+                .to_string(),
+        ));
+    }
+    if slowmode_seconds > 0 && kind != "text" {
+        return Err(AppError::BadRequest(
+            "Chỉ có thể bật chế độ chậm cho kênh văn bản.".to_string(),
+        ));
+    }
+    Ok(slowmode_seconds)
 }
 
 #[derive(Debug, Deserialize)]
@@ -580,6 +596,12 @@ pub async fn update_channel(
     let old_name = existing.name.clone();
     let old_topic = existing.topic.clone();
     let old_category_id = existing.category_id;
+    let old_slowmode_seconds = existing.slowmode_seconds;
+
+    let next_slowmode_seconds = match payload.slowmode_seconds {
+        Some(secs) => validate_slowmode_seconds(&existing.kind, secs)?,
+        None => existing.slowmode_seconds,
+    };
 
     let next_name = match payload.name {
         Some(raw) => {
@@ -648,19 +670,25 @@ pub async fn update_channel(
         SET name = $2,
             topic = $3,
             category_id = $4,
+            slowmode_seconds = $5,
             updated_at = NOW()
         WHERE id = $1
-        RETURNING id, server_id, category_id, name, kind, topic, position, created_at, updated_at
+        RETURNING id, server_id, category_id, name, kind, topic, position, slowmode_seconds, created_at, updated_at
         "#,
     )
     .bind(channel_id)
     .bind(&next_name)
     .bind(&next_topic)
     .bind(next_category_id)
+    .bind(next_slowmode_seconds)
     .fetch_one(&mut *tx)
     .await?;
 
     tx.commit().await?;
+
+    if updated.slowmode_seconds == 0 && old_slowmode_seconds > 0 {
+        state.clear_channel_slowmode(channel_id);
+    }
 
     updated.is_private = existing.is_private;
 
@@ -702,6 +730,9 @@ pub async fn update_channel(
                 "new_topic": updated.topic,
                 "old_category_id": old_category_id,
                 "new_category_id": updated.category_id,
+                "old_slowmode_seconds": old_slowmode_seconds,
+                "new_slowmode_seconds": updated.slowmode_seconds,
+                "slowmode_seconds": updated.slowmode_seconds,
                 "kind": updated.kind,
             }),
         },
@@ -1843,5 +1874,28 @@ mod tests {
         let assigned: UpdateChannelRequest =
             serde_json::from_str(&format!(r#"{{"category_id":"{cat_id}"}}"#)).unwrap();
         assert_eq!(assigned.category_id, Some(Some(cat_id)));
+    }
+
+    #[test]
+    fn validate_slowmode_seconds_enforces_bounds_and_text_channel_kind() {
+        assert_eq!(validate_slowmode_seconds("text", 0).unwrap(), 0);
+        assert_eq!(validate_slowmode_seconds("text", 5).unwrap(), 5);
+        assert_eq!(validate_slowmode_seconds("text", 21_600).unwrap(), 21_600);
+        assert_eq!(validate_slowmode_seconds("voice", 0).unwrap(), 0);
+
+        for out_of_range in [-1, -100, 21_601, 86_400] {
+            assert!(
+                matches!(
+                    validate_slowmode_seconds("text", out_of_range),
+                    Err(AppError::BadRequest(_))
+                ),
+                "expected BadRequest for slowmode_seconds={out_of_range}"
+            );
+        }
+
+        assert!(matches!(
+            validate_slowmode_seconds("voice", 5),
+            Err(AppError::BadRequest(_))
+        ));
     }
 }

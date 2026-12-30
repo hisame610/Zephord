@@ -14,6 +14,7 @@ import {
 } from "./suites/v041.mjs";
 import { runSuite8GameActivity } from "./suites/game_activity.mjs";
 import { runSuite9Polls } from "./suites/polls.mjs";
+import { runSuite10ServerAdmin } from "./suites/server_admin.mjs";
 
 async function cleanupResources({ userA, userB, cleanupCtx }) {
   console.log("\n[DỌN DẸP] Đang dọn tài nguyên test trong khối finally...");
@@ -129,11 +130,22 @@ async function cleanupResources({ userA, userB, cleanupCtx }) {
     }
   }
 
-  if (cleanupCtx.tempServer && userA?.token) {
+  if (cleanupCtx.tempServer && (userA?.token || userB?.token)) {
+    const primaryOwner = cleanupCtx.tempServerOwnerSession || userA;
+    const fallbackOwner = primaryOwner === userB ? userA : userB;
     try {
-      const res = await userA.api("DELETE", `/api/v1/servers/${cleanupCtx.tempServer.id}`, {
-        confirm_name: cleanupCtx.tempServer.name,
-      });
+      let res = await primaryOwner.api(
+        "DELETE",
+        `/api/v1/servers/${cleanupCtx.tempServer.id}`,
+        { confirm_name: cleanupCtx.tempServer.name }
+      );
+      if (res.status === 403 && fallbackOwner?.token) {
+        res = await fallbackOwner.api(
+          "DELETE",
+          `/api/v1/servers/${cleanupCtx.tempServer.id}`,
+          { confirm_name: cleanupCtx.tempServer.name }
+        );
+      }
       if (res.ok || res.status === 404) {
         console.log(`  - Đã xóa sạch server test tạm "${cleanupCtx.tempServer.name}".`);
         cleanupCtx.tempServer = null;
@@ -174,6 +186,7 @@ async function main() {
   const cleanupCtx = {
     runStartedAt: Date.now(),
     tempServer: null,
+    tempServerOwnerSession: null,
     dmChannelId: null,
     hasPendingDmCall: false,
     userADmMessageIds: new Set(),
@@ -282,6 +295,14 @@ async function main() {
       cleanupCtx,
       serverCtx,
       dmChannelId,
+    });
+
+    await runSuite10ServerAdmin({
+      userA,
+      userB,
+      reporter,
+      cleanupCtx,
+      serverCtx,
     });
   } finally {
     await cleanupResources({ userA, userB, cleanupCtx });

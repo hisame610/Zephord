@@ -1,4 +1,4 @@
-import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, DragEvent, FormEvent, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -6,6 +6,7 @@ import {
   Check,
   ClipboardList,
   Copy,
+  Crown,
   Eye,
   GripVertical,
   Link2,
@@ -31,7 +32,7 @@ import {
   PERMISSION_GROUPS,
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
-import { useChatStore } from "../stores/chatStore";
+import { getMemberDisplayName, useChatStore } from "../stores/chatStore";
 import type {
   Role,
   ServerBan,
@@ -44,6 +45,13 @@ import { AuditLogPanel } from "./AuditLogPanel";
 import { ServerEmojisPanel } from "./ServerEmojisPanel";
 import { ZephordColorPicker } from "./ui/ZephordColorPicker";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
+import { ZephordSelect } from "./ui/ZephordSelect";
+
+const TransferOwnershipModal = lazy(() =>
+  import("./TransferOwnershipModal").then((m) => ({
+    default: m.TransferOwnershipModal,
+  })),
+);
 
 interface ServerSettingsModalProps {
   isOpen: boolean;
@@ -185,6 +193,32 @@ export function ServerSettingsModal({
     null,
   );
 
+  // Transfer ownership state (Owner only)
+  const [transferTargetId, setTransferTargetId] = useState("");
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+
+  const transferCandidates = useMemo(
+    () => members.filter((m) => m.user_id !== currentUser?.id),
+    [members, currentUser?.id],
+  );
+  const selectedTransferMember = useMemo(
+    () => transferCandidates.find((m) => m.user_id === transferTargetId) ?? null,
+    [transferCandidates, transferTargetId],
+  );
+  const transferSelectOptions = useMemo(
+    () =>
+      transferCandidates.map((m) => {
+        const displayName = getMemberDisplayName(m);
+        return {
+          value: m.user_id,
+          label: displayName,
+          description: `@${m.username}`,
+          icon: <Avatar name={displayName} avatarUrl={m.avatar_url} size="xs" />,
+        };
+      }),
+    [transferCandidates],
+  );
+
   // Invites tab state
   const [serverInvites, setServerInvites] = useState<ServerInviteDetail[]>([]);
   const [loadingInvites, setLoadingInvites] = useState(false);
@@ -244,6 +278,8 @@ export function ServerSettingsModal({
     setDeleteDialogOpen(false);
     setConfirmDeleteName("");
     setDeleteServerError(null);
+    setTransferTargetId("");
+    setTransferModalOpen(false);
     setInvitesError(null);
     setRoleError(null);
     setBansError(null);
@@ -291,7 +327,12 @@ export function ServerSettingsModal({
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (confirmDeleteRole || confirmUnbanUser || pendingDiscardAction) {
+        if (
+          confirmDeleteRole ||
+          confirmUnbanUser ||
+          pendingDiscardAction ||
+          transferModalOpen
+        ) {
           return;
         }
         if (deleteDialogOpen) {
@@ -314,6 +355,7 @@ export function ServerSettingsModal({
     confirmDeleteRole,
     confirmUnbanUser,
     pendingDiscardAction,
+    transferModalOpen,
   ]);
 
   const fetchServerInvites = useMemo(
@@ -430,6 +472,37 @@ export function ServerSettingsModal({
       (draftIconUrl ?? null) !== (server.icon_url ?? null),
     [draftServerName, draftIconUrl, server.name, server.icon_url],
   );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const canAny =
+      canManageServer || canManageRoles || canManageEmojis || canManageBans;
+    if (!canAny) {
+      onClose();
+      return;
+    }
+    const isTabAllowed =
+      (activeTab === "overview" && canManageServer) ||
+      (activeTab === "roles" && canManageRoles) ||
+      (activeTab === "emojis" && canManageEmojis) ||
+      (activeTab === "invites" && canManageServer) ||
+      (activeTab === "bans" && canManageBans) ||
+      (activeTab === "audit_logs" && (canManageServer || isAdmin));
+    if (!isTabAllowed) {
+      if (canManageServer) setActiveTab("overview");
+      else if (canManageRoles) setActiveTab("roles");
+      else if (canManageBans) setActiveTab("bans");
+    }
+  }, [
+    isOpen,
+    activeTab,
+    canManageServer,
+    canManageRoles,
+    canManageEmojis,
+    canManageBans,
+    isAdmin,
+    onClose,
+  ]);
 
   if (
     !isOpen ||
@@ -1196,9 +1269,57 @@ export function ServerSettingsModal({
                   </div>
                 </div>
 
-                {/* Danger Zone: Delete Server (Owner only) */}
+                {/* Danger Zone: Transfer Ownership & Delete Server (Owner only) */}
                 {isOwner && (
-                  <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-5">
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-5">
+                      <div className="flex flex-col gap-4">
+                        <div>
+                          <div className="flex items-center gap-2 text-sm font-bold text-rose-300">
+                            <Crown className="h-4 w-4 shrink-0 text-amber-300" />
+                            <span>Chuyển quyền chủ sở hữu</span>
+                          </div>
+                          <p className="mt-1 text-xs leading-relaxed text-rose-200/85">
+                            Chuyển toàn bộ quyền Chủ sở hữu máy chủ{" "}
+                            <strong className="text-white">{server.name}</strong>{" "}
+                            sang một thành viên khác. Sau khi chuyển, bạn sẽ trở
+                            thành thành viên thông thường (hoặc giữ các vai trò
+                            hiện có).
+                          </p>
+                        </div>
+
+                        {transferCandidates.length === 0 ? (
+                          <div className="rounded-xl border border-rose-500/25 bg-[#1a1226]/70 px-3.5 py-2.5 text-xs text-[#c4b5fd]">
+                            Cần có ít nhất một thành viên khác trong máy chủ để
+                            chuyển quyền chủ sở hữu.
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-3">
+                            <div className="min-w-[240px] flex-1">
+                              <ZephordSelect
+                                value={transferTargetId}
+                                options={transferSelectOptions}
+                                onChange={setTransferTargetId}
+                                placeholder="Chọn thành viên nhận quyền..."
+                                ariaLabel="Chọn thành viên nhận quyền chủ sở hữu"
+                                className="w-full"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!selectedTransferMember}
+                              onClick={() => setTransferModalOpen(true)}
+                              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white shadow transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Crown className="h-4 w-4" />
+                              <span>Chuyển quyền chủ sở hữu</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-5">
                     <div className="flex flex-wrap items-center justify-between gap-4">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 text-sm font-bold text-rose-300">
@@ -1223,6 +1344,7 @@ export function ServerSettingsModal({
                         <Trash2 className="h-4 w-4" />
                         <span>Xóa máy chủ</span>
                       </button>
+                    </div>
                     </div>
                   </div>
                 )}
@@ -1728,7 +1850,7 @@ export function ServerSettingsModal({
                             >
                               <div className="flex min-w-0 items-center gap-2.5">
                                 <Avatar
-                                  name={member.display_name || member.username}
+                                  name={getMemberDisplayName(member)}
                                   avatarUrl={member.avatar_url}
                                   size="sm"
                                 />
@@ -1739,7 +1861,7 @@ export function ServerSettingsModal({
                                       color: member.role_color ?? "#ede9fe",
                                     }}
                                   >
-                                    {member.display_name || member.username}
+                                    {getMemberDisplayName(member)}
                                   </p>
                                   <p className="truncate text-xs text-[#949ba4]">
                                     @{member.username}
@@ -2113,6 +2235,23 @@ export function ServerSettingsModal({
             </form>
           </div>
         </div>
+      )}
+
+      {transferModalOpen && isOwner && selectedTransferMember && token && (
+        <Suspense fallback={null}>
+          <TransferOwnershipModal
+            open={transferModalOpen}
+            serverId={server.id}
+            serverName={server.name}
+            targetMember={selectedTransferMember}
+            token={token}
+            onClose={() => setTransferModalOpen(false)}
+            onTransferred={() => {
+              setTransferModalOpen(false);
+              onClose();
+            }}
+          />
+        </Suspense>
       )}
 
       <ZephordConfirmModal

@@ -32,13 +32,19 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { formatSlowmodeDuration } from "../lib/dateFormat";
 import { formatVietnameseError } from "../lib/errorMessages";
 import {
   hasPermission,
   PERM,
   resolveEffectiveChannelPermissions,
+  resolveEffectiveServerPermissions,
 } from "../lib/permissions";
-import { useChatStore, type TypingUser } from "../stores/chatStore";
+import {
+  getMemberDisplayName,
+  useChatStore,
+  type TypingUser,
+} from "../stores/chatStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
 import type {
   Attachment,
@@ -186,6 +192,12 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
         : EMPTY_OVERWRITES,
     );
     const rolePreview = useChatStore((s) => s.rolePreview);
+    const { basePerms } = resolveEffectiveServerPermissions(
+      activeServer,
+      currentUserId,
+      activeRoles,
+      rolePreview,
+    );
     const { isEffectiveOwner, channelPerms } =
       resolveEffectiveChannelPermissions(
         activeServer,
@@ -199,6 +211,18 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       isEffectiveOwner ||
         hasPermission(channelPerms, PERM.ADMINISTRATOR) ||
         hasPermission(channelPerms, PERM.MENTION_EVERYONE),
+    );
+    const slowmodeSeconds =
+      channelKind === "text" ? (activeChannel?.slowmode_seconds ?? 0) : 0;
+    const canBypassSlowmode = Boolean(
+      isEffectiveOwner ||
+        hasPermission(basePerms, PERM.MANAGE_CHANNELS) ||
+        hasPermission(channelPerms, PERM.ADMINISTRATOR) ||
+        hasPermission(channelPerms, PERM.MANAGE_CHANNELS) ||
+        hasPermission(channelPerms, PERM.MANAGE_MESSAGES),
+    );
+    const slowmodeUntil = useChatStore(
+      (s) => s.slowmodeUntilByChannel[channelId] ?? 0,
     );
     const sendMessage = useChatStore((s) => s.sendMessage);
     const sendTyping = useChatStore((s) => s.sendTyping);
@@ -222,6 +246,34 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     const [isRecordingVoice, setIsRecordingVoice] = useState(false);
     const [showPollModal, setShowPollModal] = useState(false);
     const [timeoutRemainingSec, setTimeoutRemainingSec] = useState(0);
+    const [slowmodeRemainingSec, setSlowmodeRemainingSec] = useState(0);
+
+    useEffect(() => {
+      if (
+        canBypassSlowmode ||
+        slowmodeSeconds <= 0 ||
+        slowmodeUntil <= Date.now()
+      ) {
+        setSlowmodeRemainingSec(0);
+        return;
+      }
+      const update = () => {
+        const diff = Math.ceil((slowmodeUntil - Date.now()) / 1000);
+        if (diff <= 0) {
+          setSlowmodeRemainingSec(0);
+          return false;
+        }
+        setSlowmodeRemainingSec(diff);
+        return true;
+      };
+      if (!update()) return;
+      const timer = window.setInterval(() => {
+        if (!update()) {
+          window.clearInterval(timer);
+        }
+      }, 1000);
+      return () => window.clearInterval(timer);
+    }, [channelId, slowmodeUntil, slowmodeSeconds, canBypassSlowmode]);
 
     useEffect(() => {
       if (!timeoutUntil) {
@@ -348,7 +400,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
 
     const activeMentionMatch = useMemo(() => {
       const beforeCursor = draft.slice(0, cursorPos);
-      const match = /(?:^|\s)@([a-zA-Z0-9_.]*)$/.exec(beforeCursor);
+      const match = /(?:^|\s)@([^\s@]*)$/.exec(beforeCursor);
       if (!match) return null;
       const query = match[1].toLowerCase();
       const atIndex = beforeCursor.lastIndexOf("@");
@@ -374,15 +426,24 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
         : [];
       const list: MentionOption[] = [
         ...specialMentions,
-        ...serverMembers.map((m) => ({
-          id: m.user_id,
-          username: m.username,
-          displayName: m.display_name
-            ? `${m.display_name} (@${m.username})`
-            : `@${m.username}`,
-          avatarUrl: m.avatar_url,
-          status: m.status,
-        })),
+        ...serverMembers.map((m) => {
+          const nick = m.nickname?.trim();
+          const primaryName = getMemberDisplayName(m);
+          const subLabel =
+            nick && m.display_name && m.display_name !== nick
+              ? `${m.display_name} • @${m.username}`
+              : `@${m.username}`;
+          return {
+            id: m.user_id,
+            username: m.username,
+            displayName:
+              nick || m.display_name
+                ? `${primaryName} (${subLabel})`
+                : `@${m.username}`,
+            avatarUrl: m.avatar_url,
+            status: m.status,
+          };
+        }),
       ];
 
       return list
@@ -570,7 +631,14 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     };
 
     const handleSendGif = (gifUrl: string) => {
-      if (!token || !canSendMessages || isTimedOutActive) return;
+      if (
+        !token ||
+        !canSendMessages ||
+        isTimedOutActive ||
+        slowmodeRemainingSec > 0
+      ) {
+        return;
+      }
       const trimmed = gifUrl.trim();
       if (!trimmed) return;
       onUploadError(null);
@@ -590,7 +658,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     };
 
     const handleSend = async () => {
-      if (!token || uploadingFiles) return;
+      if (!token || uploadingFiles || slowmodeRemainingSec > 0) return;
       const content = draft.trim();
       if (!content && pendingFiles.length === 0) return;
 
@@ -628,6 +696,11 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       }
       if (!canSendMessages || !canAttachFiles || isTimedOutActive) {
         throw new Error("Bạn không có quyền gửi tin nhắn thoại trong kênh này.");
+      }
+      if (slowmodeRemainingSec > 0) {
+        throw new Error(
+          `Kênh đang bật chế độ chậm. Vui lòng đợi ${slowmodeRemainingSec} giây.`,
+        );
       }
       onUploadError(null);
       const uploaded = await api.uploadFile(token, file);
@@ -734,6 +807,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     const canSend =
       canSendMessages &&
       !isTimedOutActive &&
+      slowmodeRemainingSec <= 0 &&
       (draft.trim().length > 0 || pendingFiles.length > 0) &&
       wsStatus === "connected" &&
       !uploadingFiles;
@@ -906,7 +980,10 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
               <Reply className="h-3.5 w-3.5 shrink-0 text-[#5865f2]" />
               <span>Đang trả lời</span>
               <strong className="shrink-0 text-white">
-                @{replyTo.author.display_name || replyTo.author.username}
+                @{getMemberDisplayName(
+                  serverMembers.find((m) => m.user_id === replyTo.author_id),
+                  replyTo.author.display_name || replyTo.author.username,
+                )}
               </strong>
               <span className="truncate text-[#949ba4]">
                 —{" "}
@@ -1051,8 +1128,16 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
               !isRecordingVoice && (
                 <button
                   type="button"
-                  disabled={uploadingFiles || Boolean(editingMessageId)}
-                  title="Tạo bình chọn"
+                  disabled={
+                    uploadingFiles ||
+                    Boolean(editingMessageId) ||
+                    slowmodeRemainingSec > 0
+                  }
+                  title={
+                    slowmodeRemainingSec > 0
+                      ? `Đợi ${slowmodeRemainingSec} giây`
+                      : "Tạo bình chọn"
+                  }
                   onClick={() => {
                     setComposerPicker(null);
                     setShowPollModal(true);
@@ -1085,7 +1170,11 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
             <button
               type="submit"
               disabled={!canSend}
-              title="Gửi tin nhắn"
+              title={
+                slowmodeRemainingSec > 0
+                  ? `Chế độ chậm: đợi ${slowmodeRemainingSec} giây`
+                  : "Gửi tin nhắn"
+              }
               className="rounded-md bg-[#5865f2] p-2 text-white transition hover:bg-[#4752c4] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {uploadingFiles ? (
@@ -1096,6 +1185,26 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
             </button>
           </div>
         </form>
+        )}
+
+        {slowmodeSeconds > 0 && (
+          <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-[#949ba4]">
+            <div className="flex items-center gap-1.5">
+              <Clock className="h-3 w-3 shrink-0 text-[#e879f9]" />
+              <span>
+                Chế độ chậm: {formatSlowmodeDuration(slowmodeSeconds)}
+                {canBypassSlowmode ? " (miễn trừ)" : ""}
+              </span>
+            </div>
+            {slowmodeRemainingSec > 0 && (
+              <span className="font-mono font-semibold text-amber-300">
+                Đợi{" "}
+                {slowmodeRemainingSec >= 60
+                  ? formatCountdown(slowmodeRemainingSec)
+                  : `${slowmodeRemainingSec} giây`}
+              </span>
+            )}
+          </div>
         )}
 
         {showPollModal && (

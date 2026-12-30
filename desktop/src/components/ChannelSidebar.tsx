@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   Bell,
@@ -32,7 +41,11 @@ import {
   resolveEffectiveServerPermissions,
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
-import { useChatStore, type VoiceContextMenuState } from "../stores/chatStore";
+import {
+  getMemberDisplayName,
+  useChatStore,
+  type VoiceContextMenuState,
+} from "../stores/chatStore";
 import { useNotificationStore } from "../stores/notificationStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
@@ -48,12 +61,18 @@ import type {
   VoicePresenceState,
 } from "../types/api";
 import { Avatar } from "./Avatar";
-import { CategoryModal } from "./CategoryModal";
-import { EditChannelModal } from "./EditChannelModal";
 import { GamingModePill } from "./GamingModePill";
 import { ResizeHandle } from "./ResizeHandle";
 import { UserPanel } from "./UserPanel";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
+
+const CategoryModal = lazy(() =>
+  import("./CategoryModal").then((m) => ({ default: m.CategoryModal })),
+);
+const EditChannelModal = lazy(() =>
+  import("./EditChannelModal").then((m) => ({ default: m.EditChannelModal })),
+);
+const EditNicknameModal = lazy(() => import("./EditNicknameModal"));
 
 interface ChannelSidebarProps {
   onOpenCreateChannel: (kind: ChannelKind, categoryId?: string | null) => void;
@@ -369,7 +388,10 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
         null;
       members.push({
         userId: item.user_id,
-        name: item.display_name || item.username,
+        name: getMemberDisplayName(
+          memberInfo,
+          item.display_name || item.username,
+        ),
         avatarUrl: resolvedAvatar,
         roleColor: memberInfo?.role_color ?? null,
         isLocal,
@@ -390,7 +412,7 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
           null;
         members.push({
           userId: lk.identity,
-          name: lk.name,
+          name: getMemberDisplayName(memberInfo, lk.name),
           avatarUrl: resolvedAvatar,
           roleColor: memberInfo?.role_color ?? null,
           isLocal: lk.isLocal,
@@ -664,8 +686,9 @@ export function ChannelSidebar({
 }: ChannelSidebarProps) {
   const { width, setWidth, resetWidth } = useResizablePanel("leftSidebar");
   const token = useAuthStore((s) => s.token);
-  const currentUserId = useAuthStore((s) => s.user?.id ?? null);
-  const currentUserAvatarUrl = useAuthStore((s) => s.user?.avatar_url ?? null);
+  const currentUser = useAuthStore((s) => s.user);
+  const currentUserId = currentUser?.id ?? null;
+  const currentUserAvatarUrl = currentUser?.avatar_url ?? null;
 
   const servers = useChatStore((s) => s.servers);
   const activeServerId = useChatStore((s) => s.activeServerId);
@@ -734,6 +757,7 @@ export function ChannelSidebar({
   const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
   const [leavingServer, setLeavingServer] = useState(false);
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
+  const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
   const [deletingContextChannel, setDeletingContextChannel] =
     useState<Channel | null>(null);
   const [deletingChannelLoading, setDeletingChannelLoading] = useState(false);
@@ -1762,6 +1786,20 @@ export function ChannelSidebar({
               </button>
             )}
 
+            {!selfTimedOut && (
+              <button
+                type="button"
+                onClick={() => {
+                  setServerMenuOpen(false);
+                  setNicknameModalOpen(true);
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-[#ede9fe] transition hover:bg-[#2a1d44] hover:text-white"
+              >
+                <span>Đổi biệt danh máy chủ</span>
+                <Pencil className="h-3.5 w-3.5 text-[#b4a7d6]" />
+              </button>
+            )}
+
             {!isRealOwner && (
               <>
                 {(canCreateInvite ||
@@ -2140,18 +2178,47 @@ export function ChannelSidebar({
           document.body,
         )}
 
-      <CategoryModal
-        open={categoryModalState.open}
-        serverId={activeServer?.id ?? null}
-        category={categoryModalState.category}
-        onClose={() => setCategoryModalState({ open: false, category: null })}
-      />
+      {categoryModalState.open && (
+        <Suspense fallback={null}>
+          <CategoryModal
+            open={categoryModalState.open}
+            serverId={activeServer?.id ?? null}
+            category={categoryModalState.category}
+            onClose={() =>
+              setCategoryModalState({ open: false, category: null })
+            }
+          />
+        </Suspense>
+      )}
 
-      <EditChannelModal
-        channel={editingChannel}
-        onClose={() => setEditingChannel(null)}
-        onOpenPermissions={onOpenChannelPermissions}
-      />
+      {editingChannel && (
+        <Suspense fallback={null}>
+          <EditChannelModal
+            channel={editingChannel}
+            onClose={() => setEditingChannel(null)}
+            onOpenPermissions={onOpenChannelPermissions}
+          />
+        </Suspense>
+      )}
+
+      {nicknameModalOpen && activeServer && (
+        <Suspense fallback={null}>
+          <EditNicknameModal
+            open={nicknameModalOpen}
+            serverId={activeServer.id}
+            targetId="@me"
+            targetOriginalName={
+              myMember?.display_name ||
+              myMember?.username ||
+              currentUser?.display_name ||
+              currentUser?.username ||
+              "Bạn"
+            }
+            currentNickname={myMember?.nickname ?? null}
+            onClose={() => setNicknameModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
       <ZephordConfirmModal
         open={Boolean(deletingCategory)}

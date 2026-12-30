@@ -13,6 +13,8 @@ pub struct Channel {
     pub topic: Option<String>,
     pub position: i32,
     #[sqlx(default)]
+    pub slowmode_seconds: i32,
+    #[sqlx(default)]
     pub is_private: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -28,6 +30,8 @@ pub struct ChannelWithMeta {
     pub kind: String,
     pub topic: Option<String>,
     pub position: i32,
+    #[sqlx(default)]
+    pub slowmode_seconds: i32,
     #[sqlx(default)]
     pub is_private: bool,
     pub created_at: DateTime<Utc>,
@@ -48,6 +52,7 @@ impl From<Channel> for ChannelWithMeta {
             kind: channel.kind,
             topic: channel.topic,
             position: channel.position,
+            slowmode_seconds: channel.slowmode_seconds,
             is_private: channel.is_private,
             created_at: channel.created_at,
             updated_at: channel.updated_at,

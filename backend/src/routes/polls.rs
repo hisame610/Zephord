@@ -19,7 +19,8 @@ use crate::{
         },
     },
     permissions::{
-        has_permission, highest_role_color, load_channel_perm_context, perm,
+        has_permission, highest_role_color, is_exempt_from_slowmode, load_channel_perm_context,
+        perm,
     },
     routes::permissions::get_channel_viewer_ids,
     state::AppState,
@@ -229,6 +230,10 @@ pub async fn create_poll(
         POLL_CREATE_RATE_MAX,
         POLL_CREATE_RATE_WINDOW,
     )?;
+
+    if channel.slowmode_seconds > 0 && !is_exempt_from_slowmode(&ctx, ch_perms) {
+        state.check_and_record_slowmode(channel.id, auth_user.user_id, channel.slowmode_seconds)?;
+    }
 
     let positions: Vec<i16> = (0..input.options.len())
         .map(|idx| idx as i16)

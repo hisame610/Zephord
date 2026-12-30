@@ -3,7 +3,7 @@ import { Clock, Crown, Gamepad2, HeadphoneOff, MicOff } from "lucide-react";
 import { useResizablePanel } from "../hooks/useResizablePanels";
 import { isTimedOut } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
-import { useChatStore } from "../stores/chatStore";
+import { getMemberDisplayName, useChatStore } from "../stores/chatStore";
 import type { Role, ServerMember } from "../types/api";
 import { Avatar } from "./Avatar";
 import { ResizeHandle } from "./ResizeHandle";
@@ -24,10 +24,6 @@ interface MemberSection {
   members: ServerMember[];
 }
 
-function getMemberDisplayName(member: ServerMember): string {
-  return member.display_name || member.username;
-}
-
 interface MemberRowProps {
   member: ServerMember;
   isSelf: boolean;
@@ -44,6 +40,8 @@ const MemberRow = memo(function MemberRow({
   onSelect,
 }: MemberRowProps) {
   const displayName = getMemberDisplayName(member);
+  const originalName = member.display_name || member.username;
+  const hasNickname = Boolean(member.nickname?.trim());
   const timedOut = isTimedOut(member.timeout_until);
   const isOffline = member.status === "offline";
   const activeGameName =
@@ -82,6 +80,7 @@ const MemberRow = memo(function MemberRow({
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1">
           <span
+            title={hasNickname ? `Tên gốc: ${originalName}` : undefined}
             className="truncate text-sm font-medium group-hover:brightness-110"
             style={{
               color: member.role_color || "#E9E3F5",

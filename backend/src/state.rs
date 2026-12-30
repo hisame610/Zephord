@@ -19,6 +19,8 @@ use crate::{
 
 pub const MAX_RATE_LIMIT_ENTRIES: usize = 5_000;
 pub const MAX_TOKEN_INVALIDATION_ENTRIES: usize = 5_000;
+pub const MAX_SLOWMODE_ENTRIES: usize = 10_000;
+pub const MAX_SLOWMODE_SECONDS: u64 = 21_600;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ActiveDmCall {
@@ -136,6 +138,7 @@ pub struct AppState {
     pub active_dm_calls: Arc<DashMap<Uuid, ActiveDmCall>>,
     pub link_preview_cache: Arc<DashMap<String, CachedLinkPreview>>,
     pub gif_cache: Arc<DashMap<String, CachedGifResult>>,
+    pub slowmode_tracker: Arc<DashMap<(Uuid, Uuid), Instant>>,
 }
 
 fn format_wait_vi(seconds: u64) -> String {
@@ -350,6 +353,75 @@ impl AppState {
             "tải tệp lên",
         )
     }
+
+    pub fn check_and_record_slowmode_at(
+        &self,
+        channel_id: Uuid,
+        user_id: Uuid,
+        slowmode_seconds: i32,
+        now: Instant,
+    ) -> AppResult<()> {
+        if slowmode_seconds <= 0 {
+            return Ok(());
+        }
+
+        let window = Duration::from_secs(slowmode_seconds as u64);
+        let key = (channel_id, user_id);
+
+        if let Some(mut last_sent_at) = self.slowmode_tracker.get_mut(&key) {
+            let elapsed = now
+                .checked_duration_since(*last_sent_at)
+                .unwrap_or(Duration::ZERO);
+            if elapsed < window {
+                let remaining = window - elapsed;
+                let retry_after_secs = if remaining.subsec_nanos() > 0 {
+                    remaining.as_secs().saturating_add(1).max(1)
+                } else {
+                    remaining.as_secs().max(1)
+                };
+                return Err(AppError::SlowmodeLimited { retry_after_secs });
+            }
+            *last_sent_at = now;
+            return Ok(());
+        }
+
+        if self.slowmode_tracker.len() >= MAX_SLOWMODE_ENTRIES {
+            let max_ttl = Duration::from_secs(MAX_SLOWMODE_SECONDS);
+            self.slowmode_tracker.retain(|_, ts| {
+                now.checked_duration_since(*ts)
+                    .unwrap_or(Duration::ZERO)
+                    < max_ttl
+            });
+            while self.slowmode_tracker.len() >= MAX_SLOWMODE_ENTRIES {
+                let oldest_key = self
+                    .slowmode_tracker
+                    .iter()
+                    .min_by_key(|entry| *entry.value())
+                    .map(|entry| *entry.key());
+                let Some(old_k) = oldest_key else {
+                    break;
+                };
+                self.slowmode_tracker.remove(&old_k);
+            }
+        }
+
+        self.slowmode_tracker.insert(key, now);
+        Ok(())
+    }
+
+    pub fn check_and_record_slowmode(
+        &self,
+        channel_id: Uuid,
+        user_id: Uuid,
+        slowmode_seconds: i32,
+    ) -> AppResult<()> {
+        self.check_and_record_slowmode_at(channel_id, user_id, slowmode_seconds, Instant::now())
+    }
+
+    pub fn clear_channel_slowmode(&self, channel_id: Uuid) {
+        self.slowmode_tracker
+            .retain(|(ch_id, _), _| *ch_id != channel_id);
+    }
 }
 
 #[cfg(test)]
@@ -397,6 +469,7 @@ mod tests {
             active_dm_calls: Arc::new(DashMap::new()),
             link_preview_cache: Arc::new(DashMap::new()),
             gif_cache: Arc::new(DashMap::new()),
+            slowmode_tracker: Arc::new(DashMap::new()),
         }
     }
 
@@ -431,5 +504,92 @@ mod tests {
 
         state.invalidate_user_tokens(user_id);
         assert_eq!(state.min_valid_token_iat(user_id), Some(i64::MAX));
+    }
+
+    #[tokio::test]
+    async fn slowmode_allows_first_blocks_second_with_ceil_retry_and_allows_after_expiry() {
+        let state = build_test_state();
+        let channel_id = Uuid::new_v4();
+        let user_b = Uuid::new_v4();
+        let user_c = Uuid::new_v4();
+        let t0 = Instant::now();
+
+        // Disabled slowmode (0s) never blocks
+        assert!(state
+            .check_and_record_slowmode_at(channel_id, user_b, 0, t0)
+            .is_ok());
+        assert!(state
+            .check_and_record_slowmode_at(channel_id, user_b, 0, t0)
+            .is_ok());
+
+        // First message under 5s slowmode succeeds
+        assert!(state
+            .check_and_record_slowmode_at(channel_id, user_b, 5, t0)
+            .is_ok());
+
+        // Other user on same channel is independent
+        assert!(state
+            .check_and_record_slowmode_at(channel_id, user_c, 5, t0)
+            .is_ok());
+
+        // Second message 1.2s later is blocked with ceil(3.8) = 4s
+        let err_early = state
+            .check_and_record_slowmode_at(
+                channel_id,
+                user_b,
+                5,
+                t0 + Duration::from_millis(1_200),
+            )
+            .unwrap_err();
+        match err_early {
+            AppError::SlowmodeLimited { retry_after_secs } => assert_eq!(retry_after_secs, 4),
+            other => panic!("expected SlowmodeLimited, got {other:?}"),
+        }
+
+        // Near expiry (4.95s later -> 0.05s left) still blocks with retry_after_secs = 1
+        let err_near = state
+            .check_and_record_slowmode_at(
+                channel_id,
+                user_b,
+                5,
+                t0 + Duration::from_millis(4_950),
+            )
+            .unwrap_err();
+        match err_near {
+            AppError::SlowmodeLimited { retry_after_secs } => assert_eq!(retry_after_secs, 1),
+            other => panic!("expected SlowmodeLimited(1), got {other:?}"),
+        }
+
+        // Blocked attempts did NOT reset cooldown: at t0 + 5s message goes through
+        assert!(state
+            .check_and_record_slowmode_at(channel_id, user_b, 5, t0 + Duration::from_secs(5))
+            .is_ok());
+
+        // Clearing channel slowmode frees entries immediately
+        state.clear_channel_slowmode(channel_id);
+        assert!(state
+            .check_and_record_slowmode_at(channel_id, user_b, 5, t0 + Duration::from_secs(5))
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn slowmode_tracker_enforces_hard_ram_cap() {
+        let state = build_test_state();
+        let channel_id = Uuid::new_v4();
+        let base = Instant::now();
+
+        for idx in 0..(MAX_SLOWMODE_ENTRIES + 25) {
+            let uid = Uuid::from_u128((idx + 1) as u128);
+            let ts = base + Duration::from_millis(idx as u64);
+            assert!(state
+                .check_and_record_slowmode_at(channel_id, uid, 60, ts)
+                .is_ok());
+        }
+
+        assert!(
+            state.slowmode_tracker.len() <= MAX_SLOWMODE_ENTRIES,
+            "slowmode_tracker exceeded MAX_SLOWMODE_ENTRIES: {}",
+            state.slowmode_tracker.len()
+        );
     }
 }

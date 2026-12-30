@@ -172,6 +172,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/servers/{id}/leave", post(servers::leave_server))
         .route(
+            "/api/v1/servers/{id}/transfer-ownership",
+            post(servers::transfer_ownership),
+        )
+        .route(
             "/api/v1/servers/{server_id}/messages/search",
             get(search::search_server_messages),
         )
@@ -179,7 +183,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/servers/{id}/members", get(servers::list_members))
         .route(
             "/api/v1/servers/{id}/channels",
-            post(servers::create_channel),
+            get(servers::list_channels).post(servers::create_channel),
         )
         .route(
             "/api/v1/servers/{id}/channels/reorder",
@@ -212,6 +216,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/servers/{id}/members/{user_id}/roles",
             put(roles::set_member_roles),
+        )
+        .route(
+            "/api/v1/servers/{id}/members/{user_id}/nickname",
+            patch(servers::update_member_nickname),
         )
         .route(
             "/api/v1/servers/{id}/members/{user_id}/kick",
@@ -314,4 +322,14 @@ pub fn router() -> Router<AppState> {
         .merge(sound_upload_route)
         .merge(banner_upload_route)
         .merge(upload_route)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn router_builds_without_route_conflicts() {
+        let _app = router();
+    }
 }

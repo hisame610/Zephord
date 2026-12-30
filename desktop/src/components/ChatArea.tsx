@@ -7,7 +7,7 @@ import {
   resolveEffectiveChannelPermissions,
 } from "../lib/permissions";
 import { useAuthStore } from "../stores/authStore";
-import { useChatStore } from "../stores/chatStore";
+import { getMemberDisplayName, useChatStore } from "../stores/chatStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
 import { useNotificationStore } from "../stores/notificationStore";
 import { useVoiceStore } from "../stores/voiceStore";
@@ -267,10 +267,16 @@ export function ChatArea() {
     for (const msg of messages) {
       if (!msg.attachments || msg.attachments.length === 0) continue;
       const isSelfMsg = currentUserId === msg.author_id;
+      const authorMember = activeMembers.find(
+        (m) => m.user_id === msg.author_id,
+      );
       const senderName =
+        authorMember?.nickname?.trim() ||
         (isSelfMsg ? currentDisplayName : undefined) ||
-        msg.author.display_name ||
-        msg.author.username;
+        getMemberDisplayName(
+          authorMember,
+          msg.author.display_name || msg.author.username,
+        );
       for (const att of msg.attachments) {
         if (att.content_type.toLowerCase().startsWith("image/")) {
           result.push({
@@ -284,7 +290,7 @@ export function ChatArea() {
       }
     }
     return result;
-  }, [messages, currentUserId, currentDisplayName]);
+  }, [messages, currentUserId, currentDisplayName, activeMembers]);
 
   const handleOpenImage = useCallback(
     (att: Attachment) => {

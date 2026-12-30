@@ -21,7 +21,8 @@ use crate::{
         user::UserActivity,
     },
     permissions::{
-        has_permission, highest_role_color, load_channel_perm_context, perm,
+        has_permission, highest_role_color, is_exempt_from_slowmode, load_channel_perm_context,
+        perm,
     },
     routes::{
         dms::end_dm_calls_for_user,
@@ -717,6 +718,10 @@ async fn handle_client_event(
                 return Err(AppError::BadRequest(
                     "Không tìm thấy tin nhắn gốc để trả lời.".to_string(),
                 ));
+            }
+
+            if channel.slowmode_seconds > 0 && !is_exempt_from_slowmode(&ctx, ch_perms) {
+                state.check_and_record_slowmode(channel.id, user_id, channel.slowmode_seconds)?;
             }
 
             let (message, member_ids) = if unique_attachment_ids.is_empty() {

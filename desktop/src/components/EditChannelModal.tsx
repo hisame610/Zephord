@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
-import { Folder, Hash, Loader2, Shield, Trash2, Volume2, X } from "lucide-react";
+import { Clock, Folder, Hash, Loader2, Shield, Trash2, Volume2, X } from "lucide-react";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
@@ -8,6 +8,23 @@ import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
 
 const EMPTY_CATEGORIES: ChannelCategory[] = [];
+
+const SLOWMODE_OPTIONS: ZephordSelectOption[] = [
+  { value: "0", label: "Tắt" },
+  { value: "5", label: "5 giây" },
+  { value: "10", label: "10 giây" },
+  { value: "15", label: "15 giây" },
+  { value: "30", label: "30 giây" },
+  { value: "60", label: "1 phút" },
+  { value: "120", label: "2 phút" },
+  { value: "300", label: "5 phút" },
+  { value: "600", label: "10 phút" },
+  { value: "900", label: "15 phút" },
+  { value: "1800", label: "30 phút" },
+  { value: "3600", label: "1 giờ" },
+  { value: "7200", label: "2 giờ" },
+  { value: "21600", label: "6 giờ" },
+];
 
 interface EditChannelModalProps {
   channel: Channel | null;
@@ -33,6 +50,7 @@ export function EditChannelModal({
   const [name, setName] = useState("");
   const [topic, setTopic] = useState("");
   const [categoryId, setCategoryId] = useState<string>("");
+  const [slowmodeSeconds, setSlowmodeSeconds] = useState<string>("0");
   const [saving, setSaving] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -46,6 +64,7 @@ export function EditChannelModal({
     setName(channel.name);
     setTopic(channel.topic ?? "");
     setCategoryId(channel.category_id ?? "");
+    setSlowmodeSeconds(String(channel.slowmode_seconds ?? 0));
     setError(null);
     setSaving(false);
     setDeleting(false);
@@ -67,10 +86,13 @@ export function EditChannelModal({
 
   const isTextChannel = channel?.kind === "text";
   const initialCategoryId = channel?.category_id ?? "";
+  const initialSlowmode = channel?.slowmode_seconds ?? 0;
+  const parsedSlowmode = Number(slowmodeSeconds) || 0;
   const isDirty = Boolean(
     channel &&
       (name.trim() !== channel.name ||
         (isTextChannel && topic.trim() !== (channel.topic ?? "")) ||
+        (isTextChannel && parsedSlowmode !== initialSlowmode) ||
         categoryId !== initialCategoryId),
   );
 
@@ -123,6 +145,9 @@ export function EditChannelModal({
       await updateChannel(token, channel.id, {
         name: trimmedName,
         ...(isTextChannel ? { topic: trimmedTopic || null } : {}),
+        ...(isTextChannel && parsedSlowmode !== initialSlowmode
+          ? { slowmode_seconds: parsedSlowmode }
+          : {}),
         ...(categoryId !== initialCategoryId
           ? { category_id: categoryId || null }
           : {}),
@@ -220,31 +245,57 @@ export function EditChannelModal({
             </div>
 
             {isTextChannel && (
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase tracking-wide text-[#b5bac1]">
-                    Chủ đề kênh
-                  </label>
-                  <span
-                    className={`font-mono text-[11px] ${
-                      topic.length > 480 ? "text-amber-300" : "text-[#949ba4]"
-                    }`}
-                  >
-                    {topic.length}/500
-                  </span>
+              <>
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label className="text-xs font-bold uppercase tracking-wide text-[#b5bac1]">
+                      Chủ đề kênh
+                    </label>
+                    <span
+                      className={`font-mono text-[11px] ${
+                        topic.length > 480 ? "text-amber-300" : "text-[#949ba4]"
+                      }`}
+                    >
+                      {topic.length}/500
+                    </span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    maxLength={500}
+                    value={topic}
+                    onChange={(e) => {
+                      setTopic(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="Hướng dẫn hoặc mô tả ngắn gọn mục đích của kênh..."
+                    className="w-full resize-none rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[#5865f2]"
+                  />
                 </div>
-                <textarea
-                  rows={3}
-                  maxLength={500}
-                  value={topic}
-                  onChange={(e) => {
-                    setTopic(e.target.value);
-                    if (error) setError(null);
-                  }}
-                  placeholder="Hướng dẫn hoặc mô tả ngắn gọn mục đích của kênh..."
-                  className="w-full resize-none rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[#5865f2]"
-                />
-              </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center gap-1.5">
+                    <Clock className="h-3.5 w-3.5 text-[#e879f9]" />
+                    <label className="text-xs font-bold uppercase tracking-wide text-[#b5bac1]">
+                      Chế độ chậm (Slowmode)
+                    </label>
+                  </div>
+                  <ZephordSelect
+                    value={slowmodeSeconds}
+                    options={SLOWMODE_OPTIONS}
+                    onChange={(val) => {
+                      setSlowmodeSeconds(val);
+                      if (error) setError(null);
+                    }}
+                    ariaLabel="Chọn thời gian chế độ chậm"
+                    className="w-full"
+                  />
+                  <p className="mt-1.5 text-[11px] text-[#949ba4]">
+                    Giới hạn tần suất gửi tin nhắn hoặc tạo bình chọn của thành
+                    viên (không áp dụng cho Quản trị viên và người quản lý kênh/tin
+                    nhắn).
+                  </p>
+                </div>
+              </>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#3f4147]/80 bg-[#2b2d31] px-3.5 py-3">

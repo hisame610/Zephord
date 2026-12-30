@@ -112,7 +112,7 @@ export function formatVietnameseError(
   if (
     lower.includes("too many requests") ||
     lower.includes("rate limit") ||
-    statusCode === 429
+    (statusCode === 429 && (!raw || /^http\s*429$/i.test(raw)))
   ) {
     return "Bạn thao tác quá nhanh, vui lòng chờ một lát rồi thử lại.";
   }

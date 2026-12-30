@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Ban,
   ClipboardList,
+  Crown,
   Folder,
   Hash,
   Link2,
@@ -15,9 +16,11 @@ import {
   Volume2,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { formatSlowmodeDuration } from "../lib/dateFormat";
 import { formatVietnameseError } from "../lib/errorMessages";
 import { useAuthStore } from "../stores/authStore";
-import type { AuditLogCategory, AuditLogItem } from "../types/api";
+import { getMemberDisplayName, useChatStore } from "../stores/chatStore";
+import type { AuditLogCategory, AuditLogItem, ServerMember } from "../types/api";
 import { Avatar } from "./Avatar";
 
 interface AuditLogPanelProps {
@@ -57,6 +60,12 @@ function formatDurationVietnamese(seconds: number): string {
 }
 
 function getActionBadge(actionType: string) {
+  if (actionType === "server.ownership_transfer") {
+    return {
+      icon: Crown,
+      className: "border-amber-500/45 bg-amber-500/15 text-amber-300",
+    };
+  }
   if (actionType.startsWith("server.")) {
     return {
       icon: Settings,
@@ -126,6 +135,13 @@ function renderActionDescription(log: AuditLogItem) {
         <>
           đã cập nhật cài đặt máy chủ{" "}
           <span className="font-semibold text-white">{target}</span>
+        </>
+      );
+    case "server.ownership_transfer":
+      return (
+        <>
+          đã chuyển quyền chủ sở hữu máy chủ cho{" "}
+          <span className="font-semibold text-amber-300">@{target}</span>
         </>
       );
     case "channel.create":
@@ -205,6 +221,22 @@ function renderActionDescription(log: AuditLogItem) {
           <span className="font-semibold text-white">@{target}</span>
         </>
       );
+    case "member.nickname_update": {
+      const hasAfter =
+        typeof log.metadata?.after === "string" &&
+        log.metadata.after.trim().length > 0;
+      return hasAfter ? (
+        <>
+          đã đổi biệt danh thành viên{" "}
+          <span className="font-semibold text-white">@{target}</span>
+        </>
+      ) : (
+        <>
+          đã xóa biệt danh thành viên{" "}
+          <span className="font-semibold text-white">@{target}</span>
+        </>
+      );
+    }
     case "member.kick":
       return (
         <>
@@ -298,7 +330,10 @@ function renderActionDescription(log: AuditLogItem) {
   }
 }
 
-function buildMetadataDetails(log: AuditLogItem): string[] {
+function buildMetadataDetails(
+  log: AuditLogItem,
+  members: ServerMember[],
+): string[] {
   const m = log.metadata;
   if (!m || typeof m !== "object") return [];
   const details: string[] = [];
@@ -311,6 +346,19 @@ function buildMetadataDetails(log: AuditLogItem): string[] {
     }
     if (m.icon_changed === true) {
       details.push("Đã thay đổi ảnh đại diện máy chủ");
+    }
+  } else if (log.action_type === "server.ownership_transfer") {
+    const newOwnerId =
+      typeof m.new_owner_id === "string" ? m.new_owner_id : log.target_id;
+    const matchedMember = newOwnerId
+      ? members.find((mem) => mem.user_id === newOwnerId)
+      : undefined;
+    const newOwnerLabel = matchedMember
+      ? `${getMemberDisplayName(matchedMember)} (@${matchedMember.username})`
+      : log.target_name?.trim() || newOwnerId || "không xác định";
+    details.push(`Chủ sở hữu mới: ${newOwnerLabel}`);
+    if (typeof m.server_name === "string" && m.server_name.trim()) {
+      details.push(`Máy chủ: ${m.server_name.trim()}`);
     }
   } else if (log.action_type === "channel.create") {
     const kindLabel = m.kind === "voice" ? "Kênh thoại" : "Kênh văn bản";
@@ -332,6 +380,27 @@ function buildMetadataDetails(log: AuditLogItem): string[] {
           ? `Chủ đề mới: "${newTopic}"`
           : "Đã xóa chủ đề kênh",
       );
+    }
+    const oldSlowmode =
+      typeof m.old_slowmode_seconds === "number"
+        ? m.old_slowmode_seconds
+        : null;
+    const newSlowmode =
+      typeof m.new_slowmode_seconds === "number"
+        ? m.new_slowmode_seconds
+        : typeof m.slowmode_seconds === "number"
+          ? m.slowmode_seconds
+          : null;
+    if (
+      oldSlowmode !== null &&
+      newSlowmode !== null &&
+      oldSlowmode !== newSlowmode
+    ) {
+      details.push(
+        `Chế độ chậm: ${formatSlowmodeDuration(oldSlowmode)} → ${formatSlowmodeDuration(newSlowmode)}`,
+      );
+    } else if (oldSlowmode === null && newSlowmode !== null) {
+      details.push(`Chế độ chậm: ${formatSlowmodeDuration(newSlowmode)}`);
     }
   } else if (log.action_type === "category.update") {
     const oldName = typeof m.old_name === "string" ? m.old_name : null;
@@ -367,6 +436,20 @@ function buildMetadataDetails(log: AuditLogItem): string[] {
     }
     if (removed.length > 0) {
       details.push(`Gỡ vai trò: ${removed.map((r) => `@${r}`).join(", ")}`);
+    }
+  } else if (log.action_type === "member.nickname_update") {
+    const before =
+      typeof m.before === "string" && m.before.trim() ? m.before.trim() : null;
+    const after =
+      typeof m.after === "string" && m.after.trim() ? m.after.trim() : null;
+    if (before && after) {
+      details.push(`Từ «${before}» thành «${after}»`);
+    } else if (!before && after) {
+      details.push(`Đặt biệt danh «${after}»`);
+    } else if (before && !after) {
+      details.push(`Đặt lại tên gốc (trước đó: «${before}»)`);
+    } else {
+      details.push("Đặt lại tên gốc");
     }
   } else if (log.action_type === "member.timeout") {
     if (typeof m.duration_seconds === "number" && m.duration_seconds > 0) {
@@ -408,8 +491,13 @@ function buildMetadataDetails(log: AuditLogItem): string[] {
   return details;
 }
 
+const EMPTY_MEMBERS: ServerMember[] = [];
+
 export function AuditLogPanel({ serverId }: AuditLogPanelProps) {
   const token = useAuthStore((s) => s.token);
+  const members = useChatStore(
+    (s) => s.membersByServer[serverId] ?? EMPTY_MEMBERS,
+  );
   const [category, setCategory] = useState<AuditLogCategory>("all");
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -521,7 +609,7 @@ export function AuditLogPanel({ serverId }: AuditLogPanelProps) {
             {logs.map((log) => {
               const badge = getActionBadge(log.action_type);
               const BadgeIcon = badge.icon;
-              const details = buildMetadataDetails(log);
+              const details = buildMetadataDetails(log, members);
               const isDeletedActor = !log.actor_id;
 
               return (

@@ -15,7 +15,7 @@ import {
   formatMessageTimestamp,
 } from "../lib/dateFormat";
 import { hasMentionForUser } from "../lib/mentions";
-import { useChatStore } from "../stores/chatStore";
+import { getMemberDisplayName, useChatStore } from "../stores/chatStore";
 import type { Attachment, Message } from "../types/api";
 import { Avatar } from "./Avatar";
 import { ReactionEmoji } from "./CustomEmoji";
@@ -90,6 +90,15 @@ export const MessageItem = memo(function MessageItem({
   );
   const isExternalEditing = useChatStore((s) => s.editingMessageId === msg.id);
   const setEditingMessageId = useChatStore((s) => s.setEditingMessageId);
+  const replyAuthorId = useChatStore((s) => {
+    if (!msg.reply_to) return null;
+    if (msg.replyToOriginal?.author_id) return msg.replyToOriginal.author_id;
+    return (
+      s.messagesByChannel[msg.channel_id]?.find(
+        (m) => m.id === msg.reply_to!.id,
+      )?.author_id ?? null
+    );
+  });
   const replyPreviewText = useChatStore((s) => {
     if (!msg.reply_to) return "";
     const original =
@@ -191,10 +200,20 @@ export const MessageItem = memo(function MessageItem({
   );
 
   const isSelf = currentUserId === msg.author_id;
+  const authorMember = serverMembers?.find((m) => m.user_id === msg.author_id);
   const authorName =
+    authorMember?.nickname?.trim() ||
     (isSelf ? currentDisplayName : undefined) ||
-    msg.author.display_name ||
-    msg.author.username;
+    getMemberDisplayName(
+      authorMember,
+      msg.author.display_name || msg.author.username,
+    );
+  const replyAuthorMember = replyAuthorId
+    ? serverMembers?.find((m) => m.user_id === replyAuthorId)
+    : undefined;
+  const replyAuthorName = msg.reply_to
+    ? getMemberDisplayName(replyAuthorMember, msg.reply_to.author_display_name)
+    : "";
   const authorAvatarUrl = isSelf ? currentAvatarUrl : msg.author.avatar_url;
   const authorRoleColor =
     (isSelf
@@ -248,11 +267,15 @@ export const MessageItem = memo(function MessageItem({
     const maxNames = 8;
     const resolveName = (uid: string) => {
       if (uid === currentUserId) {
+        const selfMember = serverMembers?.find((m) => m.user_id === uid);
+        if (selfMember) {
+          return getMemberDisplayName(selfMember);
+        }
         return currentDisplayName || currentUsername || "Bạn";
       }
       const member = serverMembers?.find((m) => m.user_id === uid);
       if (member) {
-        return member.display_name || member.username;
+        return getMemberDisplayName(member);
       }
       return "Người dùng";
     };
@@ -395,7 +418,7 @@ export const MessageItem = memo(function MessageItem({
             >
               <CornerUpLeft className="h-3 w-3 shrink-0 text-[#949ba4]" />
               <span className="shrink-0 font-semibold text-white">
-                @{msg.reply_to.author_display_name}
+                @{replyAuthorName}
               </span>
               <span className="truncate opacity-80">
                 {replyPreviewText}

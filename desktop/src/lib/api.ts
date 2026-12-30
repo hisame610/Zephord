@@ -77,11 +77,13 @@ console.info("[Zephord] API:", API_BASE_URL, "| WS:", WS_BASE_URL);
 
 export class ApiError extends Error {
   status: number;
+  retryAfterSecs?: number;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, retryAfterSecs?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.retryAfterSecs = retryAfterSecs;
   }
 }
 
@@ -106,8 +108,10 @@ export function resetUnauthorizedGuard(): void {
 }
 
 function isExcludedAuthEndpoint(path: string): boolean {
-  return /^\/api\/v1\/auth\/(?:login|register|forgot-password)(?:\/|$|\?)/.test(
-    path,
+  return (
+    /^\/api\/v1\/auth\/(?:login|register|forgot-password)(?:\/|$|\?)/.test(
+      path,
+    ) || /^\/api\/v1\/servers\/[^/]+\/transfer-ownership(?:\/|$|\?)/.test(path)
   );
 }
 
@@ -161,12 +165,23 @@ async function request<T>(
 
   if (!response.ok) {
     let rawMessage = `HTTP ${response.status}`;
+    let retryAfterSecs: number | undefined;
     try {
       const errText = await response.text();
       if (errText.trim()) {
-        const data = JSON.parse(errText) as { error?: string };
+        const data = JSON.parse(errText) as {
+          error?: string;
+          retry_after_secs?: number;
+        };
         if (data?.error) {
           rawMessage = data.error;
+        }
+        if (
+          typeof data?.retry_after_secs === "number" &&
+          Number.isFinite(data.retry_after_secs) &&
+          data.retry_after_secs > 0
+        ) {
+          retryAfterSecs = Math.ceil(data.retry_after_secs);
         }
       }
     } catch {
@@ -186,7 +201,7 @@ async function request<T>(
       status: response.status,
       message: rawMessage,
     });
-    throw new ApiError(response.status, localized);
+    throw new ApiError(response.status, localized, retryAfterSecs);
   }
 
   if (
@@ -555,6 +570,7 @@ export const api = {
       name?: string;
       topic?: string | null;
       category_id?: string | null;
+      slowmode_seconds?: number;
     },
   ): Promise<Channel> {
     return request<Channel>(
@@ -1569,6 +1585,49 @@ export const api = {
     return request<PollVoteResponse>(
       `/api/v1/polls/${pollId}/close`,
       { method: "POST" },
+      token,
+    );
+  },
+
+  updateMemberNickname(
+    token: string,
+    serverId: string,
+    targetId: string,
+    nickname: string | null,
+  ): Promise<{ server_id: string; user_id: string; nickname: string | null }> {
+    return request<{
+      server_id: string;
+      user_id: string;
+      nickname: string | null;
+    }>(
+      `/api/v1/servers/${serverId}/members/${targetId}/nickname`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ nickname }),
+      },
+      token,
+    );
+  },
+
+  transferServerOwnership(
+    token: string,
+    serverId: string,
+    newOwnerId: string,
+    password: string,
+  ): Promise<{ server_id: string; old_owner_id: string; new_owner_id: string }> {
+    return request<{
+      server_id: string;
+      old_owner_id: string;
+      new_owner_id: string;
+    }>(
+      `/api/v1/servers/${serverId}/transfer-ownership`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          new_owner_id: newOwnerId,
+          password,
+        }),
+      },
       token,
     );
   },

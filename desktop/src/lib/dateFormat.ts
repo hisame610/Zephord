@@ -71,3 +71,16 @@ export function formatFullDateTime(isoString: string): string {
   const t = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
   return `${weekday}, ${d} ${t}`;
 }
+
+export function formatSlowmodeDuration(seconds: number): string {
+  if (seconds <= 0) return "Tắt";
+  if (seconds < 60) return `${seconds} giây`;
+  if (seconds < 3600) {
+    const mins = Math.floor(seconds / 60);
+    const remSecs = seconds % 60;
+    return remSecs > 0 ? `${mins} phút ${remSecs} giây` : `${mins} phút`;
+  }
+  const hours = Math.floor(seconds / 3600);
+  const remMins = Math.floor((seconds % 3600) / 60);
+  return remMins > 0 ? `${hours} giờ ${remMins} phút` : `${hours} giờ`;
+}

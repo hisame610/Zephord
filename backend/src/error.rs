@@ -27,6 +27,9 @@ pub enum AppError {
     #[error("{0}")]
     TooManyRequests(String),
 
+    #[error("Kênh đang bật chế độ chậm. Vui lòng đợi {retry_after_secs} giây trước khi gửi tiếp.")]
+    SlowmodeLimited { retry_after_secs: u64 },
+
     #[error("{0}")]
     ServiceUnavailable(String),
 
@@ -54,6 +57,19 @@ impl IntoResponse for AppError {
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, msg),
             AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg),
+            AppError::SlowmodeLimited { retry_after_secs } => {
+                let error = format!(
+                    "Kênh đang bật chế độ chậm. Vui lòng đợi {retry_after_secs} giây trước khi gửi tiếp."
+                );
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(serde_json::json!({
+                        "error": error,
+                        "retry_after_secs": retry_after_secs,
+                    })),
+                )
+                    .into_response();
+            }
             AppError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg),
             AppError::BadGateway(msg) => (StatusCode::BAD_GATEWAY, msg),
             AppError::Database(err) => {

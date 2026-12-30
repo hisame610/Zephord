@@ -71,6 +71,7 @@ export function formatActivityElapsedVi(
 
 interface UserProfileCardProps {
   profile: UserProfileCardData;
+  nickname?: string | null;
   roles?: ProfileRoleBadge[];
   roleColor?: string | null;
   isPreview?: boolean;
@@ -80,13 +81,17 @@ interface UserProfileCardProps {
 
 export const UserProfileCard = memo(function UserProfileCard({
   profile,
+  nickname,
   roles = [],
   roleColor,
   isPreview = false,
   footer,
   className = "",
 }: UserProfileCardProps) {
-  const displayName = (profile.display_name || "").trim() || profile.username;
+  const trimmedNickname = (nickname ?? "").trim();
+  const baseDisplayName = (profile.display_name || "").trim() || profile.username;
+  const displayName = trimmedNickname || baseDisplayName;
+  const hasNickname = Boolean(trimmedNickname);
   const bannerColor = profile.banner_color || "#2b1848";
   const accentColor = profile.profile_accent_color || "#c026d3";
   const customStatus = getEffectiveCustomStatus(
@@ -224,6 +229,14 @@ export const UserProfileCard = memo(function UserProfileCard({
             {displayName}
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#b4a7d6]">
+            {hasNickname && (profile.display_name || "").trim() && (
+              <>
+                <span className="truncate font-semibold text-[#e9d5ff]">
+                  {(profile.display_name || "").trim()}
+                </span>
+                <span className="text-[#6f5f99]">•</span>
+              </>
+            )}
             <span className="truncate font-medium">@{profile.username}</span>
             {pronounsText && (
               <>

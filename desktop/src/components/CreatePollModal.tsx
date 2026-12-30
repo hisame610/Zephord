@@ -13,8 +13,15 @@ import {
   type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { formatVietnameseError } from "../lib/errorMessages";
+import {
+  hasPermission,
+  PERM,
+  resolveEffectiveChannelPermissions,
+  resolveEffectiveServerPermissions,
+} from "../lib/permissions";
+import { useChatStore } from "../stores/chatStore";
 import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
 
 const MAX_QUESTION_CHARS = 200;
@@ -212,9 +219,66 @@ export default function CreatePollModal({
 
     try {
       await api.createPoll(token, channelId, payload);
+      const chatState = useChatStore.getState();
+      const server = chatState.servers.find((srv) =>
+        srv.channels.some((c) => c.id === channelId),
+      );
+      const channel = server?.channels.find((c) => c.id === channelId);
+      const slowmodeSecs = channel?.slowmode_seconds ?? 0;
+      if (
+        server &&
+        channel &&
+        channel.kind === "text" &&
+        slowmodeSecs > 0 &&
+        chatState.currentUser
+      ) {
+        const roles = chatState.rolesByServer[server.id] ?? [];
+        const overwrites = chatState.overwritesByServer[server.id] ?? [];
+        const { isEffectiveOwner, basePerms } =
+          resolveEffectiveServerPermissions(
+            server,
+            chatState.currentUser.id,
+            roles,
+            chatState.rolePreview,
+          );
+        const { channelPerms } = resolveEffectiveChannelPermissions(
+          server,
+          channel,
+          chatState.currentUser.id,
+          roles,
+          overwrites,
+          chatState.rolePreview,
+        );
+        const canBypassSlowmode =
+          isEffectiveOwner ||
+          hasPermission(basePerms, PERM.MANAGE_CHANNELS) ||
+          hasPermission(channelPerms, PERM.ADMINISTRATOR) ||
+          hasPermission(channelPerms, PERM.MANAGE_CHANNELS) ||
+          hasPermission(channelPerms, PERM.MANAGE_MESSAGES);
+        if (!canBypassSlowmode) {
+          chatState.setChannelSlowmodeUntil(
+            channelId,
+            Date.now() + slowmodeSecs * 1000,
+          );
+        }
+      }
       resetForm();
       onClose();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        let retrySecs = err.retryAfterSecs ?? 0;
+        if (retrySecs <= 0) {
+          const match = /(\d+)\s*giây/i.exec(err.message);
+          if (match) {
+            retrySecs = Number.parseInt(match[1], 10);
+          }
+        }
+        if (retrySecs > 0) {
+          useChatStore
+            .getState()
+            .setChannelSlowmodeUntil(channelId, Date.now() + retrySecs * 1000);
+        }
+      }
       setError(
         formatVietnameseError(
           err,

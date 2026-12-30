@@ -105,6 +105,7 @@ export interface Channel {
   topic?: string | null;
   position: number;
   is_private?: boolean;
+  slowmode_seconds?: number;
   created_at: string;
   updated_at: string;
   unread_count: number;
@@ -185,6 +186,7 @@ export interface ServerMember {
   user_id: string;
   username: string;
   display_name: string | null;
+  nickname?: string | null;
   avatar_url: string | null;
   banner_url?: string | null;
   banner_color?: string;
@@ -616,6 +618,12 @@ export type ServerWsEvent =
       user_id: string;
       role_ids: string[];
       role_color: string | null;
+    }
+  | {
+      type: "member_nickname_updated";
+      server_id: string;
+      user_id: string;
+      nickname: string | null;
     }
   | {
       type: "member_joined";

@@ -73,11 +73,60 @@ pub struct CreateChannelRequest {
     pub allowed_role_ids: Option<Vec<Uuid>>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateMemberNicknameRequest {
+    #[serde(default)]
+    pub nickname: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MemberNicknameUpdateResponse {
+    pub server_id: Uuid,
+    pub user_id: Uuid,
+    pub nickname: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TransferServerOwnershipRequest {
+    pub new_owner_id: Uuid,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TransferServerOwnershipResponse {
+    pub server_id: Uuid,
+    pub old_owner_id: Uuid,
+    pub new_owner_id: Uuid,
+}
+
+pub(crate) fn normalize_nickname(raw: Option<String>) -> AppResult<Option<String>> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    if value.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(
+            "Biệt danh không được chứa ký tự điều khiển.".to_string(),
+        ));
+    }
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 32 {
+        return Err(AppError::BadRequest(
+            "Biệt danh phải từ 1 đến 32 ký tự.".to_string(),
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 #[derive(Debug, sqlx::FromRow)]
 struct ServerMemberRow {
     user_id: Uuid,
     username: String,
     display_name: Option<String>,
+    nickname: Option<String>,
     avatar_url: Option<String>,
     banner_url: Option<String>,
     banner_color: String,
@@ -128,6 +177,7 @@ async fn fetch_channels_with_meta(
                 c.kind,
                 c.topic,
                 c.position,
+                c.slowmode_seconds,
                 c.created_at,
                 c.updated_at,
                 COALESCE(crs.muted, FALSE) AS muted,
@@ -147,6 +197,7 @@ async fn fetch_channels_with_meta(
             tc.kind,
             tc.topic,
             tc.position,
+            tc.slowmode_seconds,
             tc.created_at,
             tc.updated_at,
             tc.muted,
@@ -165,6 +216,7 @@ async fn fetch_channels_with_meta(
             tc.kind,
             tc.topic,
             tc.position,
+            tc.slowmode_seconds,
             tc.created_at,
             tc.updated_at,
             tc.muted
@@ -402,7 +454,7 @@ pub async fn create_server(
         r#"
         INSERT INTO channels (server_id, name, kind, position)
         VALUES ($1, 'general', 'text', 0)
-        RETURNING id, server_id, category_id, name, kind, topic, position, created_at, updated_at
+        RETURNING id, server_id, category_id, name, kind, topic, position, slowmode_seconds, created_at, updated_at
         "#,
     )
     .bind(server.id)
@@ -413,7 +465,7 @@ pub async fn create_server(
         r#"
         INSERT INTO channels (server_id, name, kind, position)
         VALUES ($1, 'Lounge', 'voice', 1)
-        RETURNING id, server_id, category_id, name, kind, topic, position, created_at, updated_at
+        RETURNING id, server_id, category_id, name, kind, topic, position, slowmode_seconds, created_at, updated_at
         "#,
     )
     .bind(server.id)
@@ -472,6 +524,7 @@ pub async fn list_members(
                 u.id AS user_id,
                 u.username,
                 u.display_name,
+                sm.nickname,
                 u.avatar_url,
                 u.banner_url,
                 u.banner_color,
@@ -495,7 +548,7 @@ pub async fn list_members(
             FROM server_members sm
             INNER JOIN users u ON u.id = sm.user_id
             WHERE sm.server_id = $1
-            ORDER BY COALESCE(NULLIF(TRIM(u.display_name), ''), u.username) ASC
+            ORDER BY COALESCE(NULLIF(TRIM(sm.nickname), ''), NULLIF(TRIM(u.display_name), ''), u.username) ASC
             LIMIT 500
             "#,
         )
@@ -551,6 +604,7 @@ pub async fn list_members(
                 user_id: row.user_id,
                 username: row.username,
                 display_name: row.display_name,
+                nickname: row.nickname,
                 avatar_url: row.avatar_url,
                 banner_url: row.banner_url,
                 banner_color: row.banner_color,
@@ -979,7 +1033,7 @@ pub async fn create_channel(
             $4,
             $5,
             COALESCE((SELECT MAX(position) + 1 FROM channels WHERE server_id = $1), 0)
-        RETURNING id, server_id, category_id, name, kind, topic, position, created_at, updated_at
+        RETURNING id, server_id, category_id, name, kind, topic, position, slowmode_seconds, created_at, updated_at
         "#,
     )
     .bind(server_id)
@@ -1104,4 +1158,370 @@ pub async fn create_channel(
     .await;
 
     Ok((StatusCode::CREATED, Json(meta)))
+}
+
+pub async fn list_channels(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> AppResult<Json<Vec<ChannelWithMeta>>> {
+    let _ctx = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    let hydrated = load_server_with_channels(&state.pool, server_id, auth_user.user_id).await?;
+    Ok(Json(hydrated.channels))
+}
+
+pub async fn update_member_nickname(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((server_id, raw_target_id)): Path<(Uuid, String)>,
+    Json(payload): Json<UpdateMemberNicknameRequest>,
+) -> AppResult<Json<MemberNicknameUpdateResponse>> {
+    let target_trimmed = raw_target_id.trim();
+    let target_user_id = if target_trimmed == "@me" {
+        auth_user.user_id
+    } else {
+        Uuid::parse_str(target_trimmed).map_err(|_| {
+            AppError::BadRequest("Định danh thành viên không hợp lệ.".to_string())
+        })?
+    };
+
+    let next_nickname = normalize_nickname(payload.nickname)?;
+    let actor = load_member_perm_context(&state.pool, server_id, auth_user.user_id).await?;
+    if !actor.is_owner() {
+        actor.ensure_not_timed_out()?;
+    }
+
+    if target_user_id != auth_user.user_id {
+        let can_manage_nicknames = actor.is_owner()
+            || has_permission(actor.base_permissions, perm::MANAGE_SERVER)
+            || has_permission(actor.base_permissions, perm::TIMEOUT_MEMBERS);
+        if !can_manage_nicknames {
+            return Err(AppError::Forbidden(
+                "Bạn không có quyền đổi biệt danh của thành viên khác.".to_string(),
+            ));
+        }
+
+        let target = match load_member_perm_context(&state.pool, server_id, target_user_id).await {
+            Ok(ctx) => ctx,
+            Err(AppError::Forbidden(_)) => {
+                return Err(AppError::NotFound(
+                    "Không tìm thấy thành viên trong máy chủ này.".to_string(),
+                ));
+            }
+            Err(other) => return Err(other),
+        };
+
+        if target.is_owner() {
+            return Err(AppError::Forbidden(
+                "Không thể đổi biệt danh của chủ sở hữu máy chủ.".to_string(),
+            ));
+        }
+        if !actor.is_owner() && actor.highest_position <= target.highest_position {
+            return Err(AppError::Forbidden(
+                "Thành viên này có vai trò ngang hoặc cao hơn bạn.".to_string(),
+            ));
+        }
+    }
+
+    let existing_row: Option<(Option<String>, String)> = sqlx::query_as(
+        r#"
+        SELECT
+            sm.nickname,
+            COALESCE(NULLIF(BTRIM(u.display_name), ''), u.username) AS target_label
+        FROM server_members sm
+        INNER JOIN users u ON u.id = sm.user_id
+        WHERE sm.server_id = $1 AND sm.user_id = $2
+        "#,
+    )
+    .bind(server_id)
+    .bind(target_user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let (old_nickname, target_label) = existing_row.ok_or_else(|| {
+        AppError::NotFound("Không tìm thấy thành viên trong máy chủ này.".to_string())
+    })?;
+
+    sqlx::query(
+        r#"
+        UPDATE server_members
+        SET nickname = $3
+        WHERE server_id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(server_id)
+    .bind(target_user_id)
+    .bind(&next_nickname)
+    .execute(&state.pool)
+    .await?;
+
+    let member_ids = get_server_member_ids(&state.pool, server_id).await?;
+    state.ws_hub.broadcast_to_users(
+        &member_ids,
+        &ServerWsEvent::MemberNicknameUpdated {
+            server_id,
+            user_id: target_user_id,
+            nickname: next_nickname.clone(),
+        },
+    );
+
+    crate::routes::audit_logs::record_audit_log(
+        &state.pool,
+        crate::routes::audit_logs::AuditLogEntry {
+            server_id,
+            actor_id: Some(auth_user.user_id),
+            action_type: "member.nickname_update",
+            target_type: "member",
+            target_id: Some(target_user_id.to_string()),
+            target_name: Some(target_label),
+            reason: None,
+            metadata: serde_json::json!({
+                "before": old_nickname,
+                "after": next_nickname,
+            }),
+        },
+    )
+    .await;
+
+    Ok(Json(MemberNicknameUpdateResponse {
+        server_id,
+        user_id: target_user_id,
+        nickname: next_nickname,
+    }))
+}
+
+pub async fn transfer_ownership(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(payload): Json<TransferServerOwnershipRequest>,
+) -> AppResult<Json<TransferServerOwnershipResponse>> {
+    let server = sqlx::query_as::<_, Server>(
+        "SELECT id, name, icon_url, owner_id, created_at, updated_at FROM servers WHERE id = $1",
+    )
+    .bind(server_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy máy chủ yêu cầu.".to_string()))?;
+
+    if server.owner_id != auth_user.user_id {
+        return Err(AppError::Forbidden(
+            "Chỉ chủ sở hữu hiện tại mới có quyền chuyển nhượng quyền sở hữu máy chủ.".to_string(),
+        ));
+    }
+
+    let old_owner_id = auth_user.user_id;
+    let new_owner_id = payload.new_owner_id;
+    if new_owner_id == old_owner_id {
+        return Err(AppError::BadRequest(
+            "Người nhận quyền sở hữu mới phải khác chủ sở hữu hiện tại.".to_string(),
+        ));
+    }
+
+    let (target_label_opt, caller_password_hash_opt) = tokio::try_join!(
+        sqlx::query_scalar::<_, String>(
+            r#"
+            SELECT COALESCE(NULLIF(BTRIM(u.display_name), ''), u.username)
+            FROM server_members sm
+            INNER JOIN users u ON u.id = sm.user_id
+            WHERE sm.server_id = $1 AND sm.user_id = $2
+            "#,
+        )
+        .bind(server_id)
+        .bind(new_owner_id)
+        .fetch_optional(&state.pool),
+        sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = $1")
+            .bind(old_owner_id)
+            .fetch_optional(&state.pool),
+    )?;
+
+    let target_label = target_label_opt.ok_or_else(|| {
+        AppError::NotFound("Thành viên nhận quyền sở hữu không tồn tại trong máy chủ này.".to_string())
+    })?;
+
+    let caller_password_hash = caller_password_hash_opt
+        .ok_or_else(|| AppError::Unauthorized("Không tìm thấy tài khoản xác thực.".to_string()))?;
+
+    if !caller_password_hash.trim().is_empty() {
+        let provided_pw = payload.password.as_deref().unwrap_or("");
+        if provided_pw.is_empty() {
+            return Err(AppError::Unauthorized(
+                "Vui lòng nhập mật khẩu hiện tại để xác nhận chuyển quyền sở hữu máy chủ."
+                    .to_string(),
+            ));
+        }
+        let valid = crate::auth::password::verify_password(
+            provided_pw.to_string(),
+            caller_password_hash,
+        )
+        .await?;
+        if !valid {
+            return Err(AppError::Unauthorized(
+                "Mật khẩu xác nhận không chính xác.".to_string(),
+            ));
+        }
+    }
+
+    let mut tx = state.pool.begin().await?;
+
+    let target_still_member = sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM server_members WHERE server_id = $1 AND user_id = $2 FOR KEY SHARE",
+    )
+    .bind(server_id)
+    .bind(new_owner_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if target_still_member.is_none() {
+        return Err(AppError::NotFound(
+            "Thành viên nhận quyền sở hữu không còn trong máy chủ này.".to_string(),
+        ));
+    }
+
+    let updated_server = sqlx::query_as::<_, Server>(
+        r#"
+        UPDATE servers
+        SET owner_id = $1,
+            updated_at = NOW()
+        WHERE id = $2 AND owner_id = $3
+        RETURNING id, name, icon_url, owner_id, created_at, updated_at
+        "#,
+    )
+    .bind(new_owner_id)
+    .bind(server_id)
+    .bind(old_owner_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| {
+        AppError::Forbidden(
+            "Quyền sở hữu máy chủ đã thay đổi, không thể hoàn tất chuyển nhượng.".to_string(),
+        )
+    })?;
+
+    sqlx::query(
+        r#"
+        UPDATE server_members
+        SET role = CASE WHEN user_id = $1 THEN 'owner' ELSE 'member' END,
+            timeout_until = CASE WHEN user_id = $1 THEN NULL ELSE timeout_until END
+        WHERE server_id = $2 AND user_id IN ($1, $3)
+        "#,
+    )
+    .bind(new_owner_id)
+    .bind(server_id)
+    .bind(old_owner_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (
+            server_id,
+            actor_id,
+            action_type,
+            target_type,
+            target_id,
+            target_name,
+            reason,
+            metadata
+        )
+        VALUES ($1, $2, 'server.ownership_transfer', 'member', $3, $4, NULL, $5)
+        "#,
+    )
+    .bind(server_id)
+    .bind(old_owner_id)
+    .bind(new_owner_id.to_string())
+    .bind(target_label)
+    .bind(serde_json::json!({
+        "old_owner_id": old_owner_id,
+        "new_owner_id": new_owner_id,
+        "server_name": updated_server.name,
+    }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let member_ids = get_server_member_ids(&state.pool, server_id).await?;
+    state.ws_hub.broadcast_to_users(
+        &member_ids,
+        &ServerWsEvent::ServerUpdated {
+            server_id,
+            server: updated_server,
+        },
+    );
+
+    Ok(Json(TransferServerOwnershipResponse {
+        server_id,
+        old_owner_id,
+        new_owner_id,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_nickname_handles_utf8_trim_clearing_and_rejects_long_or_control_chars() {
+        assert_eq!(normalize_nickname(None).unwrap(), None);
+        assert_eq!(normalize_nickname(Some(String::new())).unwrap(), None);
+        assert_eq!(normalize_nickname(Some("   ".to_string())).unwrap(), None);
+
+        assert_eq!(
+            normalize_nickname(Some("  Thủ Lĩnh Cáo 🦊  ".to_string())).unwrap(),
+            Some("Thủ Lĩnh Cáo 🦊".to_string())
+        );
+
+        let exact_32_vi = "Đ".repeat(32);
+        assert_eq!(
+            normalize_nickname(Some(format!(" {exact_32_vi} "))).unwrap(),
+            Some(exact_32_vi)
+        );
+
+        let exact_32_emoji = "🦊".repeat(32);
+        assert_eq!(
+            normalize_nickname(Some(exact_32_emoji.clone())).unwrap(),
+            Some(exact_32_emoji)
+        );
+
+        for too_long in ["Đ".repeat(33), "🦊".repeat(33)] {
+            assert!(matches!(
+                normalize_nickname(Some(too_long)),
+                Err(AppError::BadRequest(_))
+            ));
+        }
+
+        for with_control in [
+            "Cáo\nTuyết",
+            "Cáo\rTuyết",
+            "Cáo\tTuyết",
+            "Admin\0",
+            "\u{0007}Bell",
+            "Del\u{007F}",
+        ] {
+            assert!(
+                matches!(
+                    normalize_nickname(Some(with_control.to_string())),
+                    Err(AppError::BadRequest(_))
+                ),
+                "expected BadRequest for control char input: {with_control:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn member_nickname_updated_ws_event_matches_contract() {
+        let server_id = Uuid::nil();
+        let user_id = Uuid::nil();
+        let ev = ServerWsEvent::MemberNicknameUpdated {
+            server_id,
+            user_id,
+            nickname: Some("Biệt danh mới".to_string()),
+        };
+        let json = serde_json::to_value(&ev).expect("serialize member_nickname_updated");
+        assert_eq!(json["type"], "member_nickname_updated");
+        assert_eq!(json["server_id"], server_id.to_string());
+        assert_eq!(json["user_id"], user_id.to_string());
+        assert_eq!(json["nickname"], "Biệt danh mới");
+    }
 }

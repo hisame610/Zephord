@@ -233,6 +233,11 @@ pub enum ServerWsEvent {
         role_ids: Vec<Uuid>,
         role_color: Option<String>,
     },
+    MemberNicknameUpdated {
+        server_id: Uuid,
+        user_id: Uuid,
+        nickname: Option<String>,
+    },
     MemberJoined {
         server_id: Uuid,
         member: ServerMemberResponse,

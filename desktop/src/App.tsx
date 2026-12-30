@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   AlertTriangle,
+  Check,
   Loader2,
   LogOut,
   MonitorOff,
@@ -127,6 +128,7 @@ export function App() {
   const rolesByServer = useChatStore((s) => s.rolesByServer);
   const wsStatus = useChatStore((s) => s.wsStatus);
   const moderationNotice = useChatStore((s) => s.moderationNotice);
+  const actionNotice = useChatStore((s) => s.actionNotice);
   const pendingVoiceModeration = useChatStore((s) => s.pendingVoiceModeration);
   const inspectedMemberUserId = useChatStore((s) => s.inspectedMemberUserId);
   const profilePopout = useChatStore((s) => s.profilePopout);
@@ -139,6 +141,7 @@ export function App() {
   const loadServerSounds = useChatStore((s) => s.loadServerSounds);
   const markActiveChannelRead = useChatStore((s) => s.markActiveChannelRead);
   const clearModerationNotice = useChatStore((s) => s.clearModerationNotice);
+  const clearActionNotice = useChatStore((s) => s.clearActionNotice);
   const consumePendingVoiceModeration = useChatStore(
     (s) => s.consumePendingVoiceModeration,
   );
@@ -728,6 +731,21 @@ export function App() {
       <div className="relative z-10 flex h-full w-full flex-col overflow-hidden">
         <RolePreviewBanner />
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
+
+      {actionNotice && (
+        <div className="fixed bottom-5 left-1/2 z-50 flex max-w-md -translate-x-1/2 items-center gap-2.5 rounded-xl border border-emerald-500/35 bg-[#161122] px-4 py-2.5 text-xs font-medium text-[#E9E3F5] shadow-lg">
+          <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span className="flex-1">{actionNotice}</span>
+          <button
+            type="button"
+            onClick={clearActionNotice}
+            title="Đóng thông báo"
+            className="rounded p-0.5 text-[#9A8EC2] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {streamNotice && (
         <div className="fixed bottom-5 left-1/2 z-50 flex max-w-md -translate-x-1/2 items-center gap-2.5 rounded-xl border border-purple-500/35 bg-[#161122] px-4 py-2.5 text-xs font-medium text-[#E9E3F5] shadow-lg">
