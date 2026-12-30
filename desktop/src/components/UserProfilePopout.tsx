@@ -176,7 +176,10 @@ export function UserProfilePopout({
     if (!targetUserId) return null;
     return (
       friends.find((f) => f.peer.id === targetUserId)?.peer ??
-      dmChannels.find((c) => c.peer.id === targetUserId)?.peer ??
+      dmChannels.find((c) => c.peer?.id === targetUserId)?.peer ??
+      dmChannels
+        .flatMap((c) => c.members ?? [])
+        .find((m) => m.id === targetUserId) ??
       incomingRequests.find((r) => r.peer.id === targetUserId)?.peer ??
       outgoingRequests.find((r) => r.peer.id === targetUserId)?.peer ??
       null

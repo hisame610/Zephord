@@ -176,8 +176,6 @@ export function App() {
   const isHomeActive = useSocialStore((s) => s.isHomeActive);
   const activeHomeMode = useSocialStore((s) => s.activeHomeMode);
   const activeDmChannelId = useSocialStore((s) => s.activeDmChannelId);
-  const dmCallNotice = useSocialStore((s) => s.dmCallNotice);
-  const clearDmCallNotice = useSocialStore((s) => s.clearDmCallNotice);
   const selectDmChannel = useSocialStore((s) => s.selectDmChannel);
 
   const dmCallStatus = useDmCallStore((s) => s.status);
@@ -762,57 +760,31 @@ export function App() {
         </div>
       )}
 
-      {(dmCallNotice || dmCallToast) && (
+      {dmCallToast && (
         <div className="pointer-events-none fixed top-4 right-4 z-[9995] flex max-w-sm flex-col items-end gap-2">
-          {dmCallToast && (
-            <div className="pointer-events-auto flex w-full items-center gap-2.5 rounded-2xl border border-[#d946ef]/40 bg-[#160f26] px-4 py-3 text-xs font-medium text-[#ede9fe] shadow-2xl">
-              <button
-                type="button"
-                onClick={() => {
-                  if (token && dmCallToast.dmChannelId) {
-                    void selectDmChannel(token, dmCallToast.dmChannelId);
-                  }
-                  clearDmCallToast();
-                }}
-                className="flex-1 text-left hover:text-white"
-              >
-                {dmCallToast.message}
-              </button>
-              <button
-                type="button"
-                onClick={clearDmCallToast}
-                title="Đóng"
-                aria-label="Đóng"
-                className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-
-          {dmCallNotice && (
-            <div className="pointer-events-auto flex w-full items-center gap-2.5 rounded-2xl border border-[#d946ef]/40 bg-[#160f26] px-4 py-3 text-xs font-medium text-[#ede9fe] shadow-2xl">
-              <button
-                type="button"
-                onClick={() => {
-                  if (token) void selectDmChannel(token, dmCallNotice.dmChannelId);
-                  clearDmCallNotice();
-                }}
-                className="flex-1 text-left hover:text-white"
-              >
-                {dmCallNotice.message}
-              </button>
-              <button
-                type="button"
-                onClick={clearDmCallNotice}
-                title="Đóng"
-                aria-label="Đóng"
-                className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          )}
+          <div className="pointer-events-auto flex w-full items-center gap-2.5 rounded-2xl border border-[#d946ef]/40 bg-[#160f26] px-4 py-3 text-xs font-medium text-[#ede9fe] shadow-2xl">
+            <button
+              type="button"
+              onClick={() => {
+                if (token && dmCallToast.dmChannelId) {
+                  void selectDmChannel(token, dmCallToast.dmChannelId);
+                }
+                clearDmCallToast();
+              }}
+              className="flex-1 text-left hover:text-white"
+            >
+              {dmCallToast.message}
+            </button>
+            <button
+              type="button"
+              onClick={clearDmCallToast}
+              title="Đóng"
+              aria-label="Đóng"
+              className="rounded p-0.5 text-[#9a8ec2] hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       )}
 

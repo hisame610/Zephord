@@ -699,6 +699,21 @@ export type ServerWsEvent =
       channel: DmChannel;
     }
   | {
+      type: "dm_group_created";
+      channel: DmChannel;
+    }
+  | {
+      type: "dm_group_updated";
+      channel: DmChannel;
+    }
+  | {
+      type: "dm_group_member_removed";
+      dm_channel_id: string;
+      user_id: string;
+      new_owner_id: string | null;
+      removed_by: string;
+    }
+  | {
       type: "dm_message_created";
       dm_channel_id: string;
       message: DmMessage;
@@ -801,13 +816,6 @@ export type DmPeerLike = Partial<PublicUserProfile> & {
   avatar_url: string | null;
 };
 
-export interface DmCallParticipantSummary {
-  id: string;
-  username: string;
-  display_name: string | null;
-  avatar_url: string | null;
-}
-
 export interface ActiveDmCall {
   call_id: string;
   dm_channel_id: string;
@@ -820,7 +828,12 @@ export interface ActiveDmCall {
 
 export interface DmChannel {
   id: string;
-  peer: PublicUserProfile;
+  is_group: boolean;
+  name: string | null;
+  owner_id: string | null;
+  icon_url: string | null;
+  peer: PublicUserProfile | null;
+  members: PublicUserProfile[];
   last_message_at: string;
   last_message_preview: string | null;
   unread_count: number;
@@ -828,6 +841,14 @@ export interface DmChannel {
   is_blocked_by_peer: boolean;
   active_call: ActiveDmCall | null;
   created_at: string;
+}
+
+export interface RemoveGroupDmMemberResponse {
+  dm_channel_id: string;
+  user_id: string;
+  new_owner_id: string | null;
+  removed_by: string;
+  channel_deleted: boolean;
 }
 
 export interface DmMessageReplyPreview {

@@ -112,6 +112,19 @@ pub fn router() -> Router<AppState> {
             "/api/v1/dms",
             get(dms::list_dm_channels).post(dms::get_or_create_dm_channel),
         )
+        .route("/api/v1/dms/groups", post(dms::create_group_dm))
+        .route(
+            "/api/v1/dms/{dm_channel_id}/group",
+            patch(dms::update_group_dm),
+        )
+        .route(
+            "/api/v1/dms/{dm_channel_id}/members",
+            post(dms::add_group_dm_member),
+        )
+        .route(
+            "/api/v1/dms/{dm_channel_id}/members/{target_id}",
+            delete(dms::remove_group_dm_member),
+        )
         .route(
             "/api/v1/dms/{dm_channel_id}/messages",
             get(dms::get_dm_messages).post(dms::send_dm_message),

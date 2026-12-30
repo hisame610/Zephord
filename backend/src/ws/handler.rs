@@ -380,6 +380,11 @@ async fn broadcast_presence_update(state: &AppState, user_id: Uuid, online: bool
         FROM friendships
         WHERE status = 'accepted'
           AND (user_low_id = $1 OR user_high_id = $1)
+        UNION
+        SELECT DISTINCT dcm2.user_id
+        FROM dm_channel_members dcm1
+        INNER JOIN dm_channel_members dcm2 ON dcm2.dm_channel_id = dcm1.dm_channel_id
+        WHERE dcm1.user_id = $1 AND dcm2.user_id <> $1
         "#,
     )
     .bind(user_id)
@@ -444,6 +449,11 @@ pub async fn broadcast_activity_to_peers(
             FROM friendships
             WHERE status = 'accepted'
               AND (user_low_id = $1 OR user_high_id = $1)
+            UNION
+            SELECT DISTINCT dcm2.user_id AS peer_id
+            FROM dm_channel_members dcm1
+            INNER JOIN dm_channel_members dcm2 ON dcm2.dm_channel_id = dcm1.dm_channel_id
+            WHERE dcm1.user_id = $1 AND dcm2.user_id <> $1
         ) peers
         WHERE NOT EXISTS (
             SELECT 1

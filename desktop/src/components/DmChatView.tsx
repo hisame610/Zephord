@@ -50,12 +50,21 @@ import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
 import { useDmCallStore } from "../stores/useDmCallStore";
-import { toFullPublicProfile, useSocialStore } from "../stores/useSocialStore";
+import {
+  getDmChannelTitle,
+  toFullPublicProfile,
+  useSocialStore,
+  type DmTypingIndicator,
+} from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
-import type { Attachment, DmChannel, DmMessage } from "../types/api";
+import type {
+  Attachment,
+  DmChannel,
+  DmMessage,
+  SearchAuthorSummary,
+} from "../types/api";
 import { Avatar } from "./Avatar";
 import { ReactionEmoji } from "./CustomEmoji";
-import { DmCallStage } from "./DmCallStage";
 import {
   EmojiAutocompletePopup,
   findActiveEmojiColonMatch,
@@ -93,6 +102,10 @@ const MessageSearchPanel = lazy(() =>
   import("./MessageSearchPanel").then((m) => ({ default: m.MessageSearchPanel })),
 );
 const VoiceRecorderBar = lazy(() => import("./VoiceRecorderBar"));
+const GroupDmMembersPanel = lazy(() => import("./GroupDmMembersPanel"));
+const DmCallStage = lazy(() =>
+  import("./DmCallStage").then((m) => ({ default: m.DmCallStage })),
+);
 import { useResizablePanel } from "../hooks/useResizablePanels";
 import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
 import { ResizeHandle } from "./ResizeHandle";
@@ -100,6 +113,10 @@ import { UserProfileCard } from "./UserProfileCard";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 
 const EMPTY_DM_MESSAGES: DmMessage[] = [];
+const EMPTY_TYPING_USERS: DmTypingIndicator[] = [];
+const GROUP_PANE_KEY = "zephord_group_dm_members_width";
+const clampGroupPaneWidth = (v: number) =>
+  Math.round(Math.min(420, Math.max(200, v)));
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const MAX_FILES_PER_MESSAGE = 10;
 
@@ -130,6 +147,7 @@ interface DmMessageItemProps {
   peerDisplayName: string;
   senderDisplayName: string;
   senderAvatarUrl: string | null;
+  resolveUserName?: (userId: string) => string;
   isHighlighted: boolean;
   isGroupedWithPrev: boolean;
   isGroupedWithNext: boolean;
@@ -154,6 +172,7 @@ const DmMessageItem = memo(function DmMessageItem({
   peerDisplayName,
   senderDisplayName,
   senderAvatarUrl,
+  resolveUserName,
   isHighlighted,
   isGroupedWithPrev,
   isGroupedWithNext,
@@ -391,6 +410,7 @@ const DmMessageItem = memo(function DmMessageItem({
     const maxNames = 8;
     const resolveName = (uid: string) => {
       if (uid === currentUserId) return currentDisplayName;
+      if (resolveUserName) return resolveUserName(uid);
       return peerDisplayName;
     };
     const names = userIds.slice(0, maxNames).map(resolveName);
@@ -865,6 +885,7 @@ export function DmChatView() {
   const friends = useSocialStore((s) => s.friends);
   const incomingRequests = useSocialStore((s) => s.incomingRequests);
   const outgoingRequests = useSocialStore((s) => s.outgoingRequests);
+  const blockedUsers = useSocialStore((s) => s.blockedUsers);
   const setActiveHomeMode = useSocialStore((s) => s.setActiveHomeMode);
   const loadOlderDmMessages = useSocialStore((s) => s.loadOlderDmMessages);
   const loadNewerDmMessages = useSocialStore((s) => s.loadNewerDmMessages);
@@ -892,6 +913,7 @@ export function DmChatView() {
   const dmCallAcceptedAt = useDmCallStore((s) => s.acceptedAt);
   const dmCallStageCollapsed = useDmCallStore((s) => s.stageCollapsed);
   const dmCallStageSplit = useDmCallStore((s) => s.stageTheater);
+  const joinGroupCall = useDmCallStore((s) => s.joinGroupCall);
   const hasVoiceVideoTracks = useVoiceStore((s) => s.videoTracks.length > 0);
   const gamingMode = useGamingModeStore((s) => s.isActive);
   const isWindowBackgrounded = useGamingModeStore(
@@ -910,7 +932,12 @@ export function DmChatView() {
       const nowIso = dmCallStartedAt ?? new Date().toISOString();
       return {
         id: activeDmChannelId,
+        is_group: false,
+        name: null,
+        owner_id: null,
+        icon_url: null,
         peer: toFullPublicProfile(dmCallPeerUser),
+        members: [],
         last_message_at: nowIso,
         last_message_preview: null,
         unread_count: 0,
@@ -962,15 +989,24 @@ export function DmChatView() {
   const isLoadingMessages =
     activeDmChannelId !== null &&
     loadingDmMessagesChannelId === activeDmChannelId;
-  const typingUser = activeDmChannelId
-    ? (dmTypingByChannel[activeDmChannelId] ?? null)
-    : null;
+  const typingUsers = activeDmChannelId
+    ? (dmTypingByChannel[activeDmChannelId] ?? EMPTY_TYPING_USERS)
+    : EMPTY_TYPING_USERS;
   const dmPins = useSocialStore((s) =>
     activeDmChannelId ? s.dmPinsByChannel[activeDmChannelId] : undefined,
   );
   const loadDmPins = useSocialStore((s) => s.loadDmPins);
 
   const [showProfilePane, setShowProfilePane] = useState(true);
+  const [groupPaneWidth, setGroupPaneWidthState] = useState(() => {
+    try {
+      const raw = Number(window.localStorage.getItem(GROUP_PANE_KEY));
+      return raw > 0 ? clampGroupPaneWidth(raw) : 260;
+    } catch {
+      return 260;
+    }
+  });
+  const [renameGroupSignal, setRenameGroupSignal] = useState(0);
   const [showPinnedPopover, setShowPinnedPopover] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchFocusSignal, setSearchFocusSignal] = useState(0);
@@ -1017,19 +1053,111 @@ export function DmChatView() {
     width: profilePaneWidth,
     setWidth: setProfilePaneWidth,
     resetWidth: resetProfilePaneWidth,
-  } = useResizablePanel("dmProfilePane", profilePaneVisible);
+  } = useResizablePanel(
+    "dmProfilePane",
+    profilePaneVisible && !activeChannel?.is_group,
+  );
+
+  const handleResizeGroupPane = useCallback(
+    (nextWidth: number, persist: boolean) => {
+      const clamped = clampGroupPaneWidth(nextWidth);
+      setGroupPaneWidthState(clamped);
+      if (persist) {
+        try {
+          window.localStorage.setItem(GROUP_PANE_KEY, String(clamped));
+        } catch {
+          // Ignore
+        }
+      }
+    },
+    [],
+  );
+
+  const resetGroupPaneWidth = useCallback(
+    () => handleResizeGroupPane(260, true),
+    [handleResizeGroupPane],
+  );
+
+  const senderDirectory = useMemo(() => {
+    const map = new Map<
+      string,
+      { displayName: string; avatarUrl: string | null }
+    >();
+    const put = (
+      u:
+        | {
+            id?: string | null;
+            display_name?: string | null;
+            username?: string | null;
+            avatar_url?: string | null;
+          }
+        | null
+        | undefined,
+      overwrite = true,
+    ) => {
+      if (!u?.id) return;
+      const name = (u.display_name || "").trim() || (u.username || "").trim();
+      if (!name) return;
+      const prev = map.get(u.id);
+      if (prev && !overwrite) return;
+      map.set(u.id, {
+        displayName: name,
+        avatarUrl: u.avatar_url ?? prev?.avatarUrl ?? null,
+      });
+    };
+
+    const byMsgId = new Map<string, DmMessage>();
+    for (const m of messages) {
+      byMsgId.set(m.id, m);
+      put((m as DmMessage & { author?: SearchAuthorSummary | null }).author, false);
+    }
+    for (const m of messages) {
+      const rName = m.reply_to?.sender_display_name;
+      const orig = rName ? byMsgId.get(m.reply_to!.id) : undefined;
+      if (orig && rName) put({ id: orig.sender_id, display_name: rName }, false);
+    }
+    for (const ch of dmChannels) {
+      put(ch.peer, false);
+      for (const mem of ch.members ?? []) put(mem, false);
+    }
+    for (const b of blockedUsers) put(b.user, false);
+    for (const r of outgoingRequests) put(r.peer, false);
+    for (const r of incomingRequests) put(r.peer, false);
+    for (const f of friends) put(f.peer, true);
+    put(activeChannel?.peer, true);
+    for (const mem of activeChannel?.members ?? []) put(mem, true);
+    put(currentUser, true);
+    return map;
+  }, [
+    messages,
+    dmChannels,
+    blockedUsers,
+    outgoingRequests,
+    incomingRequests,
+    friends,
+    activeChannel,
+    currentUser,
+  ]);
+
+  const resolveDmSender = useCallback(
+    (userId: string) =>
+      senderDirectory.get(userId) ??
+      (!activeChannel?.is_group && activeChannel?.peer
+        ? {
+            displayName:
+              (activeChannel.peer.display_name || "").trim() ||
+              activeChannel.peer.username ||
+              "Người dùng",
+            avatarUrl: activeChannel.peer.avatar_url ?? null,
+          }
+        : { displayName: "Thành viên cũ", avatarUrl: null }),
+    [senderDirectory, activeChannel],
+  );
 
   const dmImages = useMemo<Array<LightboxImage & { id: string }>>(() => {
     const result: Array<LightboxImage & { id: string }> = [];
-    const selfName =
-      currentUser?.display_name || currentUser?.username || "Bạn";
-    const otherName =
-      activeChannel?.peer.display_name ||
-      activeChannel?.peer.username ||
-      "Người dùng";
     for (const msg of messages) {
-      const senderName =
-        msg.sender_id === currentUser?.id ? selfName : otherName;
+      const senderName = resolveDmSender(msg.sender_id).displayName;
       if (msg.attachments && msg.attachments.length > 0) {
         for (const att of msg.attachments) {
           if (att.content_type.toLowerCase().startsWith("image/")) {
@@ -1056,7 +1184,7 @@ export function DmChatView() {
       }
     }
     return result;
-  }, [messages, currentUser, activeChannel]);
+  }, [messages, resolveDmSender]);
 
   const handleOpenImage = useCallback(
     (att: Attachment) => {
@@ -1099,6 +1227,7 @@ export function DmChatView() {
     setComposerPicker(null);
     setShowSearch(false);
     setShowPinnedPopover(false);
+    setRenameGroupSignal(0);
     clearDmJumpNotice();
     if (token && activeDmChannelId) {
       void loadDmPins(token, activeDmChannelId);
@@ -1317,7 +1446,18 @@ export function DmChatView() {
         avatar_url: currentUser.avatar_url,
       });
     }
-    if (activeChannel.peer.id !== currentUser?.id) {
+    if (activeChannel.is_group) {
+      for (const m of activeChannel.members ?? []) {
+        if (m.id !== currentUser?.id) {
+          list.push({
+            id: m.id,
+            username: m.username,
+            display_name: m.display_name,
+            avatar_url: m.avatar_url,
+          });
+        }
+      }
+    } else if (activeChannel.peer && activeChannel.peer.id !== currentUser?.id) {
       list.push({
         id: activeChannel.peer.id,
         username: activeChannel.peer.username,
@@ -1602,14 +1742,18 @@ export function DmChatView() {
     );
   }
 
-  const peer = activeChannel.peer;
-  const peerName = (peer.display_name || "").trim() || peer.username;
+  const peer = activeChannel.is_group ? null : activeChannel.peer;
+  const channelTitle = getDmChannelTitle(activeChannel, currentUser?.id);
+  const peerName = peer
+    ? (peer.display_name || "").trim() || peer.username
+    : channelTitle;
   const myName =
     (currentUser?.display_name || "").trim() ||
     currentUser?.username ||
     "Bạn";
   const isBlocked =
-    activeChannel.is_blocked_by_me || activeChannel.is_blocked_by_peer;
+    !activeChannel.is_group &&
+    (activeChannel.is_blocked_by_me || activeChannel.is_blocked_by_peer);
 
   useEffect(() => {
     if (isBlocked) {
@@ -1626,11 +1770,15 @@ export function DmChatView() {
     dmCallStageSplit &&
     hasVoiceVideoTracks;
 
-  const friendRecord = friends.find((f) => f.peer.id === peer.id) ?? null;
-  const incomingReq =
-    incomingRequests.find((r) => r.peer.id === peer.id) ?? null;
-  const outgoingReq =
-    outgoingRequests.find((r) => r.peer.id === peer.id) ?? null;
+  const friendRecord = peer
+    ? (friends.find((f) => f.peer.id === peer.id) ?? null)
+    : null;
+  const incomingReq = peer
+    ? (incomingRequests.find((r) => r.peer.id === peer.id) ?? null)
+    : null;
+  const outgoingReq = peer
+    ? (outgoingRequests.find((r) => r.peer.id === peer.id) ?? null)
+    : null;
 
   const insertEmojiIntoDraft = (emoji: string) => {
     const el = textareaRef.current;
@@ -1653,84 +1801,141 @@ export function DmChatView() {
     <main className="relative flex min-w-0 flex-1 flex-col bg-[#313338]">
       {/* DM Header */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[#1e1f22] px-4">
-        <button
-          type="button"
-          onClick={(e) =>
-            openProfilePopout(peer.id, e.currentTarget.getBoundingClientRect())
-          }
-          className="flex min-w-0 items-center gap-2.5 text-left"
-        >
-          <Avatar
-            name={peerName}
-            avatarUrl={peer.avatar_url}
-            size="sm"
-            status={peer.status}
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-sm font-bold text-white">
-                {peerName}
-              </span>
-              <span className="hidden truncate text-xs text-[#9a8ec2] sm:inline">
-                @{peer.username}
-              </span>
+        {peer ? (
+          <button
+            type="button"
+            onClick={(e) =>
+              openProfilePopout(peer.id, e.currentTarget.getBoundingClientRect())
+            }
+            className="flex min-w-0 items-center gap-2.5 text-left"
+          >
+            <Avatar
+              name={peerName}
+              avatarUrl={peer.avatar_url}
+              size="sm"
+              status={peer.status}
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-sm font-bold text-white">
+                  {peerName}
+                </span>
+                <span className="hidden truncate text-xs text-[#9a8ec2] sm:inline">
+                  @{peer.username}
+                </span>
+              </div>
+            </div>
+          </button>
+        ) : (
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#8b3dff] to-[#d946ef] text-white shadow-sm">
+              <Users className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-sm font-bold text-white">
+                  {channelTitle}
+                </span>
+                <button
+                  type="button"
+                  title="Đổi tên nhóm"
+                  aria-label="Đổi tên nhóm"
+                  onClick={() => setRenameGroupSignal((n) => n + 1)}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-[#e879f9]"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="truncate text-[11px] text-[#9a8ec2]">
+                {activeChannel.members?.length ?? 0} thành viên
+              </div>
             </div>
           </div>
-        </button>
+        )}
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            disabled={isBlocked}
-            title={
-              isBlocked
-                ? "Không thể gọi khi đang có trạng thái chặn"
-                : isInThisDmCall
-                  ? "Đang trong cuộc gọi 1-1"
-                  : "Gọi thoại 1-1"
-            }
-            onClick={() => {
-              if (!token) return;
-              if (isInThisDmCall) {
-                if (dmCallStageCollapsed) {
-                  useDmCallStore.setState({ stageCollapsed: false });
+          {peer ? (
+            <>
+              <button
+                type="button"
+                disabled={isBlocked}
+                title={
+                  isBlocked
+                    ? "Không thể gọi khi đang có trạng thái chặn"
+                    : isInThisDmCall
+                      ? "Đang trong cuộc gọi 1-1"
+                      : "Gọi thoại 1-1"
                 }
-                return;
-              }
-              void startQuickDmCall(token, peer.id);
-            }}
-            className={`flex h-8 w-8 items-center justify-center rounded-lg transition disabled:cursor-not-allowed disabled:opacity-45 ${
-              isInThisDmCall
-                ? "bg-[#23a55a] text-white"
-                : "bg-[#251c38] text-[#c4b5fd] hover:bg-[#23a55a] hover:text-white"
-            }`}
-          >
-            <Phone className="h-4 w-4" />
-          </button>
+                onClick={() => {
+                  if (!token) return;
+                  if (isInThisDmCall) {
+                    if (dmCallStageCollapsed) {
+                      useDmCallStore.setState({ stageCollapsed: false });
+                    }
+                    return;
+                  }
+                  void startQuickDmCall(token, peer.id);
+                }}
+                className={`flex h-8 w-8 items-center justify-center rounded-lg transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                  isInThisDmCall
+                    ? "bg-[#23a55a] text-white"
+                    : "bg-[#251c38] text-[#c4b5fd] hover:bg-[#23a55a] hover:text-white"
+                }`}
+              >
+                <Phone className="h-4 w-4" />
+              </button>
 
-          <button
-            type="button"
-            disabled={isBlocked}
-            title={
-              isBlocked
-                ? "Không thể chia sẻ màn hình khi đang có trạng thái chặn"
-                : isInThisDmCall
-                  ? "Chia sẻ màn hình trong cuộc gọi"
-                  : "Gọi & Chia sẻ màn hình"
-            }
-            onClick={() => {
-              if (!token) return;
-              if (isInThisDmCall && dmCallStageCollapsed) {
-                useDmCallStore.setState({ stageCollapsed: false });
+              <button
+                type="button"
+                disabled={isBlocked}
+                title={
+                  isBlocked
+                    ? "Không thể chia sẻ màn hình khi đang có trạng thái chặn"
+                    : isInThisDmCall
+                      ? "Chia sẻ màn hình trong cuộc gọi"
+                      : "Gọi & Chia sẻ màn hình"
+                }
+                onClick={() => {
+                  if (!token) return;
+                  if (isInThisDmCall && dmCallStageCollapsed) {
+                    useDmCallStore.setState({ stageCollapsed: false });
+                  }
+                  void startQuickDmCall(token, peer.id, {
+                    withScreenShare: true,
+                  });
+                }}
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#251c38] text-[#c4b5fd] transition hover:bg-[#b545f0] hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <MonitorPlay className="h-4 w-4" />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              title={
+                isInThisDmCall
+                  ? "Đang trong phòng thoại nhóm"
+                  : "Gọi thoại nhóm"
               }
-              void startQuickDmCall(token, peer.id, {
-                withScreenShare: true,
-              });
-            }}
-            className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#251c38] text-[#c4b5fd] transition hover:bg-[#b545f0] hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <MonitorPlay className="h-4 w-4" />
-          </button>
+              onClick={() => {
+                if (!token) return;
+                if (isInThisDmCall) {
+                  if (dmCallStageCollapsed) {
+                    useDmCallStore.setState({ stageCollapsed: false });
+                  }
+                  return;
+                }
+                void joinGroupCall(token, activeChannel, currentUser?.id);
+              }}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                isInThisDmCall
+                  ? "bg-[#23a55a] text-white"
+                  : "bg-[#251c38] text-[#c4b5fd] hover:bg-[#23a55a] hover:text-white"
+              }`}
+            >
+              <Phone className="h-4 w-4" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -1777,9 +1982,13 @@ export function DmChatView() {
           <button
             type="button"
             title={
-              showProfilePane && !showSearch
-                ? "Ẩn cột hồ sơ bạn bè"
-                : "Hiện cột hồ sơ bạn bè"
+              activeChannel.is_group
+                ? showProfilePane && !showSearch
+                  ? "Ẩn danh sách thành viên"
+                  : "Hiện danh sách thành viên"
+                : showProfilePane && !showSearch
+                  ? "Ẩn cột hồ sơ bạn bè"
+                  : "Hiện cột hồ sơ bạn bè"
             }
             onClick={() => {
               if (showSearch) {
@@ -1795,7 +2004,11 @@ export function DmChatView() {
                 : "bg-[#251c38] text-[#c4b5fd] hover:bg-[#2e2246] hover:text-white"
             }`}
           >
-            <PanelRight className="h-4 w-4" />
+            {activeChannel.is_group ? (
+              <Users className="h-4 w-4" />
+            ) : (
+              <PanelRight className="h-4 w-4" />
+            )}
           </button>
         </div>
       </header>
@@ -1805,7 +2018,18 @@ export function DmChatView() {
           dmChannelId={activeChannel.id}
           isBlocked={isBlocked}
           peerDisplayName={peerName}
-          peerAvatarUrl={peer.avatar_url}
+          peerAvatarUrl={peer?.avatar_url ?? null}
+          resolveSender={
+            activeChannel.is_group
+              ? (senderId) => {
+                  const resolved = resolveDmSender(senderId);
+                  return {
+                    name: resolved.displayName,
+                    avatarUrl: resolved.avatarUrl,
+                  };
+                }
+              : undefined
+          }
           onClose={() => setShowPinnedPopover(false)}
         />
       )}
@@ -1838,10 +2062,12 @@ export function DmChatView() {
                   : "shrink-0"
               }
             >
-              <DmCallStage
-                dmChannel={activeChannel}
-                layoutMode={isSplitStage ? "side" : "full"}
-              />
+              <Suspense fallback={null}>
+                <DmCallStage
+                  dmChannel={activeChannel}
+                  layoutMode={isSplitStage ? "side" : "full"}
+                />
+              </Suspense>
             </div>
           )}
 
@@ -1856,7 +2082,9 @@ export function DmChatView() {
             <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#d946ef] bg-[#160f26]/90 text-center">
               <ImagePlus className="h-9 w-9 text-[#e879f9]" />
               <div className="text-sm font-bold text-white">
-                Thả ảnh hoặc tệp để gửi cho {peerName}
+                {activeChannel.is_group
+                  ? `Thả ảnh hoặc tệp để gửi vào ${channelTitle}`
+                  : `Thả ảnh hoặc tệp để gửi cho ${peerName}`}
               </div>
               <div className="text-xs text-[#c4b5fd]">
                 Tối đa 15MB/tệp · Tối đa 10 tệp cùng lúc
@@ -1890,19 +2118,42 @@ export function DmChatView() {
               </div>
             ) : messages.length === 0 ? (
               <div className="flex flex-col items-center gap-2 py-12 text-center">
-                <Avatar
-                  name={peerName}
-                  avatarUrl={peer.avatar_url}
-                  size="lg"
-                  status={peer.status}
-                />
-                <div className="text-base font-extrabold text-white">
-                  {peerName}
-                </div>
-                <p className="max-w-sm text-xs text-[#9a8ec2]">
-                  Đây là khởi đầu cuộc trò chuyện riêng tư giữa bạn và{" "}
-                  <strong className="text-[#ede9fe]">@{peer.username}</strong>.
-                </p>
+                {peer ? (
+                  <>
+                    <Avatar
+                      name={peerName}
+                      avatarUrl={peer.avatar_url}
+                      size="lg"
+                      status={peer.status}
+                    />
+                    <div className="text-base font-extrabold text-white">
+                      {peerName}
+                    </div>
+                    <p className="max-w-sm text-xs text-[#9a8ec2]">
+                      Đây là khởi đầu cuộc trò chuyện riêng tư giữa bạn và{" "}
+                      <strong className="text-[#ede9fe]">
+                        @{peer.username}
+                      </strong>
+                      .
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-[#8b3dff] to-[#d946ef] text-white">
+                      <Users className="h-7 w-7" />
+                    </div>
+                    <div className="text-base font-extrabold text-white">
+                      {channelTitle}
+                    </div>
+                    <p className="max-w-sm text-xs text-[#9a8ec2]">
+                      Đây là khởi đầu cuộc trò chuyện nhóm với{" "}
+                      <strong className="text-[#ede9fe]">
+                        {activeChannel.members?.length ?? 0} thành viên
+                      </strong>
+                      .
+                    </p>
+                  </>
+                )}
               </div>
             ) : (
               <div ref={scrollContentRef} className="space-y-1">
@@ -1950,6 +2201,13 @@ export function DmChatView() {
 
                   const isSelfMsg = msg.sender_id === currentUser?.id;
 
+                  const resolvedSender = isSelfMsg
+                    ? {
+                        displayName: myName,
+                        avatarUrl: currentUser?.avatar_url ?? null,
+                      }
+                    : resolveDmSender(msg.sender_id);
+
                   return (
                     <div key={msg.id}>
                       {dateDividerLabel && (
@@ -1964,17 +2222,16 @@ export function DmChatView() {
                       <DmMessageItem
                         message={msg}
                         dmChannelId={activeChannel.id}
-                      token={token}
-                      currentUserId={currentUser?.id ?? null}
-                      currentUsername={currentUser?.username ?? null}
-                      currentDisplayName={myName}
-                      peerDisplayName={peerName}
-                      senderDisplayName={isSelfMsg ? myName : peerName}
-                      senderAvatarUrl={
-                        isSelfMsg
-                          ? (currentUser?.avatar_url ?? null)
-                          : peer.avatar_url
-                      }
+                        token={token}
+                        currentUserId={currentUser?.id ?? null}
+                        currentUsername={currentUser?.username ?? null}
+                        currentDisplayName={myName}
+                        peerDisplayName={peerName}
+                        senderDisplayName={resolvedSender.displayName}
+                        senderAvatarUrl={resolvedSender.avatarUrl}
+                        resolveUserName={(uid) =>
+                          resolveDmSender(uid).displayName
+                        }
                       isHighlighted={highlightedMsgId === msg.id}
                       isGroupedWithPrev={isGroupedWithPrev}
                       isGroupedWithNext={isGroupedWithNext}
@@ -2022,9 +2279,25 @@ export function DmChatView() {
           </div>
 
           {/* Typing Indicator */}
-          {typingUser && (
-            <div className="px-5 pb-1 text-xs font-medium text-[#d8b4fe]">
-              {typingUser.display_name || typingUser.username} đang nhập tin nhắn...
+          {typingUsers.length > 0 && (
+            <div className="truncate px-5 pb-1 text-xs font-medium text-[#d8b4fe]">
+              {(() => {
+                const names = typingUsers.map(
+                  (u) =>
+                    (u.display_name || "").trim() ||
+                    senderDirectory.get(u.user_id)?.displayName ||
+                    u.username,
+                );
+                if (!activeChannel.is_group || names.length === 1) {
+                  return activeChannel.is_group
+                    ? `${names[0]} đang nhập...`
+                    : `${names[0]} đang nhập tin nhắn...`;
+                }
+                if (names.length <= 3) {
+                  return `${names.join(", ")} đang nhập...`;
+                }
+                return `${names[0]}, ${names[1]} và ${names.length - 2} người khác đang nhập...`;
+              })()}
             </div>
           )}
 
@@ -2054,7 +2327,7 @@ export function DmChatView() {
                       : "Không thể gửi tin nhắn cho người dùng này."}
                   </span>
                 </span>
-                {activeChannel.is_blocked_by_me && (
+                {peer && activeChannel.is_blocked_by_me && (
                   <button
                     type="button"
                     disabled={socialBusy}
@@ -2105,7 +2378,7 @@ export function DmChatView() {
                     <strong className="text-white">
                       {replyTo.sender_id === currentUser?.id
                         ? myName
-                        : peerName}
+                        : resolveDmSender(replyTo.sender_id).displayName}
                     </strong>
                     : {formatMessagePreviewText(
                         replyTo.content,
@@ -2238,7 +2511,11 @@ export function DmChatView() {
                   }
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
-                  placeholder={`Nhắn tin cho ${peerName}...`}
+                  placeholder={
+                    activeChannel.is_group
+                      ? `Nhắn tin trong ${channelTitle}...`
+                      : `Nhắn tin cho ${peerName}...`
+                  }
                   className="max-h-32 flex-1 resize-none bg-transparent py-1.5 text-sm text-white placeholder-[#8e82b5] outline-none"
                 />
 
@@ -2324,8 +2601,22 @@ export function DmChatView() {
           </div>
         </div>
 
+        {/* Right Group Members Column (Lazy-loaded) */}
+        {activeChannel.is_group && !suspendBackgroundUi && (
+          <Suspense fallback={null}>
+            <GroupDmMembersPanel
+              channel={activeChannel}
+              panelVisible={profilePaneVisible}
+              width={groupPaneWidth}
+              onResize={handleResizeGroupPane}
+              onResetWidth={resetGroupPaneWidth}
+              renameSignal={renameGroupSignal}
+            />
+          </Suspense>
+        )}
+
         {/* Right Friend Profile Sidebar */}
-        {profilePaneVisible && (
+        {!activeChannel.is_group && profilePaneVisible && peer && (
           <aside
             style={{ width: profilePaneWidth }}
             className="relative hidden shrink-0 border-l border-[#1e1f22] bg-[#161122] lg:flex lg:flex-col"

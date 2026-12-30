@@ -46,7 +46,12 @@ pub struct ActiveDmCallView {
 #[derive(Debug, Clone, Serialize)]
 pub struct DmChannelResponse {
     pub id: Uuid,
-    pub peer: PublicUserProfile,
+    pub is_group: bool,
+    pub name: Option<String>,
+    pub owner_id: Option<Uuid>,
+    pub icon_url: Option<String>,
+    pub peer: Option<PublicUserProfile>,
+    pub members: Vec<PublicUserProfile>,
     pub last_message_at: DateTime<Utc>,
     pub last_message_preview: Option<String>,
     pub unread_count: i64,
@@ -54,6 +59,15 @@ pub struct DmChannelResponse {
     pub is_blocked_by_peer: bool,
     pub active_call: Option<ActiveDmCallView>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoveGroupDmMemberResponse {
+    pub dm_channel_id: Uuid,
+    pub user_id: Uuid,
+    pub new_owner_id: Option<Uuid>,
+    pub removed_by: Uuid,
+    pub channel_deleted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

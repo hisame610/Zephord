@@ -19,16 +19,36 @@ import { useDmCallStore } from "./useDmCallStore";
 export type HomeMode = "friends" | "dm";
 export type FriendsTab = "online" | "all" | "pending" | "blocked" | "add";
 
+export function getDmChannelTitle(
+  channel: DmChannel,
+  currentUserId?: string | null,
+): string {
+  if (!channel.is_group) {
+    return (
+      channel.peer?.display_name?.trim() ||
+      channel.peer?.username ||
+      "Người dùng"
+    );
+  }
+  const customName = channel.name?.trim();
+  if (customName) return customName;
+
+  const others = (channel.members ?? []).filter(
+    (m) => !currentUserId || m.id !== currentUserId,
+  );
+  if (others.length === 0) return "Nhóm chat";
+  const names = others
+    .slice(0, 3)
+    .map((m) => m.display_name?.trim() || m.username)
+    .filter(Boolean);
+  if (names.length === 0) return "Nhóm chat";
+  return others.length > 3 ? `${names.join(", ")}...` : names.join(", ");
+}
+
 export interface DmTypingIndicator {
   user_id: string;
   username: string;
   display_name: string | null;
-}
-
-export interface DmCallNotice {
-  id: string;
-  message: string;
-  dmChannelId: string;
 }
 
 interface SocialState {
@@ -65,14 +85,12 @@ interface SocialState {
   dmPinsByChannel: Record<string, DmMessage[]>;
   loadingDmPinsByChannel: Record<string, boolean>;
   dmPinsErrorByChannel: Record<string, string | null>;
-  dmTypingByChannel: Record<string, DmTypingIndicator | null>;
-  dmCallNotice: DmCallNotice | null;
+  dmTypingByChannel: Record<string, DmTypingIndicator[]>;
 
   enterHome: (mode?: HomeMode) => void;
   exitHome: () => void;
   setActiveHomeMode: (mode: HomeMode) => void;
   setActiveFriendsTab: (tab: FriendsTab) => void;
-  clearDmCallNotice: () => void;
   setDmJumpNotice: (notice: string | null) => void;
   clearDmJumpNotice: () => void;
   clearDmScrollTarget: () => void;
@@ -92,6 +110,14 @@ interface SocialState {
   unblockUser: (token: string, targetUserId: string) => Promise<void>;
 
   openDmWithUser: (token: string, targetUserId: string) => Promise<DmChannel>;
+  upsertGroupDmChannel: (channel: DmChannel) => void;
+  applyGroupDmUpdate: (channel: DmChannel) => void;
+  applyGroupDmMemberRemoved: (
+    dmChannelId: string,
+    userId: string,
+    currentUserId: string | null,
+    newOwnerId: string | null,
+  ) => void;
   ensureDmChannel: (
     channelId: string,
     peerUser?: DmPeerLike | null,
@@ -191,6 +217,51 @@ interface SocialState {
 
 const typingTimers = new Map<string, number>();
 let dmJumpReqSeq = 0;
+
+function makeTypingTimerKey(dmChannelId: string, userId: string): string {
+  return `${dmChannelId}:${userId}`;
+}
+
+function clearTypingTimerForUser(dmChannelId: string, userId: string): void {
+  const key = makeTypingTimerKey(dmChannelId, userId);
+  const prev = typingTimers.get(key);
+  if (prev !== undefined) {
+    window.clearTimeout(prev);
+    typingTimers.delete(key);
+  }
+}
+
+function clearTypingTimersForChannel(dmChannelId: string): void {
+  const prefix = `${dmChannelId}:`;
+  for (const [key, timer] of typingTimers.entries()) {
+    if (key.startsWith(prefix)) {
+      window.clearTimeout(timer);
+      typingTimers.delete(key);
+    }
+  }
+}
+
+function omitChannelKey<T>(
+  record: Record<string, T>,
+  key: string,
+): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+function dedupeGroupMembers(members: PublicUserProfile[]): PublicUserProfile[] {
+  const seen = new Set<string>();
+  const out: PublicUserProfile[] = [];
+  for (const m of members) {
+    if (!seen.has(m.id)) {
+      seen.add(m.id);
+      out.push(m);
+    }
+  }
+  return out;
+}
 let dmScrollNonce = 0;
 const dmHistorySeq = new Map<string, number>();
 const dmLoadNewerCooldownUntil = new Map<string, number>();
@@ -380,7 +451,6 @@ export const useSocialStore = create<SocialState>((set, get) => ({
   loadingDmPinsByChannel: {},
   dmPinsErrorByChannel: {},
   dmTypingByChannel: {},
-  dmCallNotice: null,
 
   enterHome: (mode) => {
     dmJumpReqSeq += 1;
@@ -400,7 +470,6 @@ export const useSocialStore = create<SocialState>((set, get) => ({
 
   setActiveFriendsTab: (tab) => set({ activeFriendsTab: tab }),
 
-  clearDmCallNotice: () => set({ dmCallNotice: null }),
   setDmJumpNotice: (notice) => set({ dmJumpNotice: notice }),
   clearDmJumpNotice: () => set({ dmJumpNotice: null }),
   clearDmScrollTarget: () => set({ dmScrollTarget: null }),
@@ -518,7 +587,7 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         (b) => b.user.id !== targetUserId,
       ),
       dmChannels: state.dmChannels.map((dc) =>
-        dc.peer.id === targetUserId
+        dc.peer?.id === targetUserId
           ? { ...dc, is_blocked_by_me: false }
           : dc,
       ),
@@ -544,6 +613,107 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       void api.markDmRead(token, channel.id).catch(() => {});
     }
     return channel;
+  },
+
+  upsertGroupDmChannel: (channel) => {
+    const normalized: DmChannel = {
+      ...channel,
+      members: dedupeGroupMembers(channel.members ?? []),
+    };
+    set((state) => ({
+      dmChannels: [
+        normalized,
+        ...state.dmChannels.filter((c) => c.id !== normalized.id),
+      ],
+    }));
+  },
+
+  applyGroupDmUpdate: (channel) => {
+    const dedupedMembers = dedupeGroupMembers(channel.members ?? []);
+    set((state) => {
+      const exists = state.dmChannels.some((c) => c.id === channel.id);
+      if (!exists) {
+        return {
+          dmChannels: [
+            { ...channel, members: dedupedMembers },
+            ...state.dmChannels,
+          ],
+        };
+      }
+      return {
+        dmChannels: state.dmChannels.map((c) =>
+          c.id === channel.id
+            ? {
+                ...c,
+                name: channel.name,
+                owner_id: channel.owner_id,
+                icon_url: channel.icon_url,
+                members: dedupedMembers,
+                is_group: channel.is_group,
+              }
+            : c,
+        ),
+      };
+    });
+  },
+
+  applyGroupDmMemberRemoved: (
+    dmChannelId,
+    userId,
+    currentUserId,
+    newOwnerId,
+  ) => {
+    if (currentUserId && userId === currentUserId) {
+      clearTypingTimersForChannel(dmChannelId);
+      set((state) => {
+        const isClosingActive = state.activeDmChannelId === dmChannelId;
+        return {
+          dmChannels: state.dmChannels.filter((c) => c.id !== dmChannelId),
+          activeDmChannelId: isClosingActive ? null : state.activeDmChannelId,
+          activeHomeMode:
+            isClosingActive && state.activeHomeMode === "dm"
+              ? "friends"
+              : state.activeHomeMode,
+          dmMessagesByChannel: omitChannelKey(state.dmMessagesByChannel, dmChannelId),
+          dmLoadedByChannel: omitChannelKey(state.dmLoadedByChannel, dmChannelId),
+          dmHasMoreByChannel: omitChannelKey(state.dmHasMoreByChannel, dmChannelId),
+          hasNewerByChannel: omitChannelKey(state.hasNewerByChannel, dmChannelId),
+          loadingNewerByChannel: omitChannelKey(state.loadingNewerByChannel, dmChannelId),
+          detachedNewCountByChannel: omitChannelKey(state.detachedNewCountByChannel, dmChannelId),
+          dmPinsByChannel: omitChannelKey(state.dmPinsByChannel, dmChannelId),
+          loadingDmPinsByChannel: omitChannelKey(state.loadingDmPinsByChannel, dmChannelId),
+          dmPinsErrorByChannel: omitChannelKey(state.dmPinsErrorByChannel, dmChannelId),
+          dmTypingByChannel: omitChannelKey(state.dmTypingByChannel, dmChannelId),
+        };
+      });
+    } else {
+      clearTypingTimerForUser(dmChannelId, userId);
+      set((state) => {
+        const prevTyping = state.dmTypingByChannel[dmChannelId];
+        const nextChannelTyping = prevTyping
+          ? prevTyping.filter((t) => t.user_id !== userId)
+          : undefined;
+        return {
+          dmChannels: state.dmChannels.map((ch) =>
+            ch.id === dmChannelId
+              ? {
+                  ...ch,
+                  owner_id: newOwnerId ?? ch.owner_id,
+                  members: (ch.members ?? []).filter((m) => m.id !== userId),
+                }
+              : ch,
+          ),
+          ...(prevTyping
+            ? {
+                dmTypingByChannel: {
+                  ...state.dmTypingByChannel,
+                  [dmChannelId]: nextChannelTyping!,
+                },
+              }
+            : {}),
+        };
+      });
+    }
   },
 
   ensureDmChannel: (channelId, peerUser, options) => {
@@ -579,8 +749,12 @@ export const useSocialStore = create<SocialState>((set, get) => ({
             c.id === channelId
               ? {
                   ...c,
-                  ...(peerUser
-                    ? { peer: toFullPublicProfile({ ...c.peer, ...peerUser }) }
+                  ...(peerUser && !c.is_group
+                    ? {
+                        peer: toFullPublicProfile(
+                          c.peer ? { ...c.peer, ...peerUser } : peerUser,
+                        ),
+                      }
                     : {}),
                   ...(options?.activeCall
                     ? { active_call: options.activeCall }
@@ -597,7 +771,12 @@ export const useSocialStore = create<SocialState>((set, get) => ({
     if (resolvedPeer) {
       const placeholder: DmChannel = {
         id: channelId,
+        is_group: false,
+        name: null,
+        owner_id: null,
+        icon_url: null,
         peer: toFullPublicProfile(resolvedPeer),
+        members: [],
         last_message_at: nowIso,
         last_message_preview: null,
         unread_count: 0,
@@ -1324,11 +1503,19 @@ export const useSocialStore = create<SocialState>((set, get) => ({
           outgoingRequests: state.outgoingRequests.map((r) =>
             r.peer.id === event.user_id ? { ...r, peer: patchPeer(r.peer) } : r,
           ),
-          dmChannels: state.dmChannels.map((dc) =>
-            dc.peer.id === event.user_id
-              ? { ...dc, peer: patchPeer(dc.peer) }
-              : dc,
-          ),
+          dmChannels: state.dmChannels.map((dc) => {
+            const nextPeer =
+              dc.peer && dc.peer.id === event.user_id
+                ? patchPeer(dc.peer)
+                : dc.peer;
+            const hasMember = dc.members?.some((m) => m.id === event.user_id);
+            const nextMembers = hasMember
+              ? dc.members.map(patchPeer)
+              : dc.members;
+            return nextPeer !== dc.peer || nextMembers !== dc.members
+              ? { ...dc, peer: nextPeer, members: nextMembers }
+              : dc;
+          }),
         }));
         break;
       }
@@ -1350,11 +1537,23 @@ export const useSocialStore = create<SocialState>((set, get) => ({
               ? { ...r, peer: { ...r.peer, activity: event.activity } }
               : r,
           ),
-          dmChannels: state.dmChannels.map((dc) =>
-            dc.peer.id === event.user_id
-              ? { ...dc, peer: { ...dc.peer, activity: event.activity } }
-              : dc,
-          ),
+          dmChannels: state.dmChannels.map((dc) => {
+            const nextPeer =
+              dc.peer && dc.peer.id === event.user_id
+                ? { ...dc.peer, activity: event.activity }
+                : dc.peer;
+            const hasMember = dc.members?.some((m) => m.id === event.user_id);
+            const nextMembers = hasMember
+              ? dc.members.map((m) =>
+                  m.id === event.user_id
+                    ? { ...m, activity: event.activity }
+                    : m,
+                )
+              : dc.members;
+            return nextPeer !== dc.peer || nextMembers !== dc.members
+              ? { ...dc, peer: nextPeer, members: nextMembers }
+              : dc;
+          }),
         }));
         break;
       }
@@ -1381,11 +1580,19 @@ export const useSocialStore = create<SocialState>((set, get) => ({
               ? { ...b, user: patchProfile(b.user, event) }
               : b,
           ),
-          dmChannels: state.dmChannels.map((dc) =>
-            dc.peer.id === event.user_id
-              ? { ...dc, peer: patchProfile(dc.peer, event) }
-              : dc,
-          ),
+          dmChannels: state.dmChannels.map((dc) => {
+            const nextPeer =
+              dc.peer && dc.peer.id === event.user_id
+                ? patchProfile(dc.peer, event)
+                : dc.peer;
+            const hasMember = dc.members?.some((m) => m.id === event.user_id);
+            const nextMembers = hasMember
+              ? dc.members.map((m) => patchProfile(m, event))
+              : dc.members;
+            return nextPeer !== dc.peer || nextMembers !== dc.members
+              ? { ...dc, peer: nextPeer, members: nextMembers }
+              : dc;
+          }),
         }));
         break;
       }
@@ -1452,13 +1659,13 @@ export const useSocialStore = create<SocialState>((set, get) => ({
           dmChannels: state.dmChannels.map((dc) => {
             if (
               event.blocker_id === currentUserId &&
-              dc.peer.id === event.blocked_id
+              dc.peer?.id === event.blocked_id
             ) {
               return { ...dc, is_blocked_by_me: event.blocked };
             }
             if (
               event.blocked_id === currentUserId &&
-              dc.peer.id === event.blocker_id
+              dc.peer?.id === event.blocker_id
             ) {
               return { ...dc, is_blocked_by_peer: event.blocked };
             }
@@ -1472,6 +1679,26 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         get().ensureDmChannel(event.channel.id, event.channel.peer, {
           channelData: event.channel,
         });
+        break;
+      }
+
+      case "dm_group_created": {
+        get().upsertGroupDmChannel(event.channel);
+        break;
+      }
+
+      case "dm_group_updated": {
+        get().applyGroupDmUpdate(event.channel);
+        break;
+      }
+
+      case "dm_group_member_removed": {
+        get().applyGroupDmMemberRemoved(
+          event.dm_channel_id,
+          event.user_id,
+          currentUserId,
+          event.new_owner_id,
+        );
         break;
       }
 
@@ -1503,15 +1730,15 @@ export const useSocialStore = create<SocialState>((set, get) => ({
           get().ensureDmChannel(dm_channel_id, friendPeer, { token });
         }
 
-        const prevTimer = typingTimers.get(dm_channel_id);
-        if (prevTimer !== undefined) {
-          window.clearTimeout(prevTimer);
-          typingTimers.delete(dm_channel_id);
-        }
+        clearTypingTimerForUser(dm_channel_id, message.sender_id);
 
         set((prev) => {
           const isDetached = Boolean(prev.hasNewerByChannel[dm_channel_id]);
           const prevList = prev.dmMessagesByChannel[dm_channel_id];
+          const prevTyping = prev.dmTypingByChannel[dm_channel_id] ?? [];
+          const nextChannelTyping = prevTyping.filter(
+            (t) => t.user_id !== message.sender_id,
+          );
           const ch = prev.dmChannels.find((c) => c.id === dm_channel_id);
           const nextChannels = ch
             ? [
@@ -1538,7 +1765,7 @@ export const useSocialStore = create<SocialState>((set, get) => ({
               },
               dmTypingByChannel: {
                 ...prev.dmTypingByChannel,
-                [dm_channel_id]: null,
+                [dm_channel_id]: nextChannelTyping,
               },
             };
           }
@@ -1554,7 +1781,7 @@ export const useSocialStore = create<SocialState>((set, get) => ({
             dmChannels: nextChannels,
             dmTypingByChannel: {
               ...prev.dmTypingByChannel,
-              [dm_channel_id]: null,
+              [dm_channel_id]: nextChannelTyping,
             },
           };
         });
@@ -1562,12 +1789,18 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         if (isFromOther && !isViewingThisDm) {
           playNotificationPing();
           const peer =
-            existingChannel?.peer ??
+            (existingChannel?.peer?.id === message.sender_id
+              ? existingChannel.peer
+              : null) ??
+            existingChannel?.members?.find((m) => m.id === message.sender_id) ??
             state.friends.find((f) => f.peer.id === message.sender_id)?.peer;
           const senderName =
             peer?.display_name || peer?.username || "Người dùng";
+          const title = existingChannel?.is_group
+            ? `${senderName} (${getDmChannelTitle(existingChannel, currentUserId)})`
+            : `${senderName} (Tin nhắn riêng)`;
           void sendNativeNotification({
-            title: `${senderName} (Tin nhắn riêng)`,
+            title,
             body: buildMessagePreview(message),
           });
         }
@@ -1735,27 +1968,38 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       case "dm_typing": {
         if (event.user_id === currentUserId) break;
         const { dm_channel_id, user_id, username, display_name } = event;
-        const prevTimer = typingTimers.get(dm_channel_id);
-        if (prevTimer !== undefined) {
-          window.clearTimeout(prevTimer);
-        }
+        clearTypingTimerForUser(dm_channel_id, user_id);
+        const timerKey = makeTypingTimerKey(dm_channel_id, user_id);
         const timer = window.setTimeout(() => {
-          typingTimers.delete(dm_channel_id);
-          set((state) => ({
+          typingTimers.delete(timerKey);
+          set((state) => {
+            const list = state.dmTypingByChannel[dm_channel_id];
+            if (!list || list.length === 0) return state;
+            return {
+              dmTypingByChannel: {
+                ...state.dmTypingByChannel,
+                [dm_channel_id]: list.filter((u) => u.user_id !== user_id),
+              },
+            };
+          });
+        }, 4000);
+        typingTimers.set(timerKey, timer);
+
+        set((state) => {
+          const prev = state.dmTypingByChannel[dm_channel_id] ?? [];
+          const idx = prev.findIndex((u) => u.user_id === user_id);
+          const nextItem: DmTypingIndicator = { user_id, username, display_name };
+          const nextList =
+            idx >= 0
+              ? prev.map((u, i) => (i === idx ? nextItem : u))
+              : [...prev, nextItem];
+          return {
             dmTypingByChannel: {
               ...state.dmTypingByChannel,
-              [dm_channel_id]: null,
+              [dm_channel_id]: nextList,
             },
-          }));
-        }, 4000);
-        typingTimers.set(dm_channel_id, timer);
-
-        set((state) => ({
-          dmTypingByChannel: {
-            ...state.dmTypingByChannel,
-            [dm_channel_id]: { user_id, username, display_name },
-          },
-        }));
+          };
+        });
         break;
       }
 
@@ -1789,10 +2033,6 @@ export const useSocialStore = create<SocialState>((set, get) => ({
                 }
               : dc,
           ),
-          dmCallNotice:
-            state.dmCallNotice?.dmChannelId === event.dm_channel_id
-              ? null
-              : state.dmCallNotice,
         }));
         break;
       }
@@ -1804,10 +2044,6 @@ export const useSocialStore = create<SocialState>((set, get) => ({
           dmChannels: state.dmChannels.map((dc) =>
             dc.id === event.dm_channel_id ? { ...dc, active_call: null } : dc,
           ),
-          dmCallNotice:
-            state.dmCallNotice?.dmChannelId === event.dm_channel_id
-              ? null
-              : state.dmCallNotice,
         }));
         break;
       }
@@ -1859,8 +2095,14 @@ export const useSocialStore = create<SocialState>((set, get) => ({
         }
       }
 
+      for (const [key, timer] of typingTimers.entries()) {
+        if (!keepId || !key.startsWith(`${keepId}:`)) {
+          window.clearTimeout(timer);
+          typingTimers.delete(key);
+        }
+      }
       const nextDmTyping =
-        keepId && state.dmTypingByChannel[keepId]
+        keepId && state.dmTypingByChannel[keepId]?.length
           ? { [keepId]: state.dmTypingByChannel[keepId] }
           : {};
 
@@ -1912,7 +2154,6 @@ export const useSocialStore = create<SocialState>((set, get) => ({
       loadingDmPinsByChannel: {},
       dmPinsErrorByChannel: {},
       dmTypingByChannel: {},
-      dmCallNotice: null,
     });
   },
 }));

@@ -10,6 +10,8 @@ import {
   X,
 } from "lucide-react";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -19,7 +21,10 @@ import {
 import { createPortal } from "react-dom";
 import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
-import { useSocialStore } from "../stores/useSocialStore";
+import {
+  getDmChannelTitle,
+  useSocialStore,
+} from "../stores/useSocialStore";
 import type { DmChannel } from "../types/api";
 import { useResizablePanel } from "../hooks/useResizablePanels";
 import { Avatar } from "./Avatar";
@@ -27,6 +32,8 @@ import { GamingModePill } from "./GamingModePill";
 import { ResizeHandle } from "./ResizeHandle";
 import { UserPanel } from "./UserPanel";
 import { getEffectiveCustomStatus } from "./UserProfileCard";
+
+const CreateGroupDmModal = lazy(() => import("./CreateGroupDmModal"));
 
 interface HomeSidebarProps {
   onOpenGamingSettings: () => void;
@@ -41,6 +48,7 @@ interface DmRowContextMenuState {
 export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
   const { width, setWidth, resetWidth } = useResizablePanel("leftSidebar");
   const token = useAuthStore((s) => s.token);
+  const currentUserId = useAuthStore((s) => s.user?.id ?? null);
   const openProfilePopout = useChatStore((s) => s.openProfilePopout);
 
   const activeHomeMode = useSocialStore((s) => s.activeHomeMode);
@@ -55,6 +63,7 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
   const startQuickDmCall = useSocialStore((s) => s.startQuickDmCall);
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
   const [newDmPopoverRect, setNewDmPopoverRect] = useState<DOMRect | null>(
     null,
   );
@@ -75,15 +84,28 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
   const filteredDms = useMemo(() => {
     if (!normalizedSearch) return dmChannels;
     return dmChannels.filter((ch) => {
+      if (ch.is_group || !ch.peer) {
+        const title = getDmChannelTitle(ch, currentUserId).toLowerCase();
+        if (title.includes(normalizedSearch)) return true;
+        return (ch.members ?? []).some(
+          (m) =>
+            (m.display_name || "").toLowerCase().includes(normalizedSearch) ||
+            m.username.toLowerCase().includes(normalizedSearch),
+        );
+      }
       const name = (ch.peer.display_name || "").toLowerCase();
       const uname = ch.peer.username.toLowerCase();
       return name.includes(normalizedSearch) || uname.includes(normalizedSearch);
     });
-  }, [dmChannels, normalizedSearch]);
+  }, [dmChannels, normalizedSearch, currentUserId]);
 
   const matchingNewFriends = useMemo(() => {
     if (!normalizedSearch) return [];
-    const dmPeerIds = new Set(dmChannels.map((c) => c.peer.id));
+    const dmPeerIds = new Set(
+      dmChannels
+        .filter((c) => !c.is_group && c.peer)
+        .map((c) => c.peer!.id),
+    );
     return friends.filter((f) => {
       if (dmPeerIds.has(f.peer.id)) return false;
       const name = (f.peer.display_name || "").toLowerCase();
@@ -228,20 +250,33 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#9a8ec2]">
               TIN NHẮN RIÊNG
             </span>
-            <button
-              ref={newDmBtnRef}
-              type="button"
-              title="Tạo tin nhắn riêng mới"
-              onClick={() => {
-                setNewDmFilter("");
-                const rect =
-                  newDmBtnRef.current?.getBoundingClientRect() ?? null;
-                setNewDmPopoverRect((prev) => (prev ? null : rect));
-              }}
-              className="rounded p-0.5 text-[#9a8ec2] transition hover:bg-[#251c38] hover:text-white"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                title="Tạo nhóm chat mới"
+                onClick={() => {
+                  setNewDmPopoverRect(null);
+                  setShowCreateGroupModal(true);
+                }}
+                className="rounded p-0.5 text-[#9a8ec2] transition hover:bg-[#251c38] hover:text-white"
+              >
+                <Users className="h-3.5 w-3.5" />
+              </button>
+              <button
+                ref={newDmBtnRef}
+                type="button"
+                title="Tạo tin nhắn riêng mới"
+                onClick={() => {
+                  setNewDmFilter("");
+                  const rect =
+                    newDmBtnRef.current?.getBoundingClientRect() ?? null;
+                  setNewDmPopoverRect((prev) => (prev ? null : rect));
+                }}
+                className="rounded p-0.5 text-[#9a8ec2] transition hover:bg-[#251c38] hover:text-white"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           {filteredDms.length === 0 && matchingNewFriends.length === 0 ? (
@@ -255,24 +290,36 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
               {filteredDms.map((ch) => {
                 const isSelected =
                   activeHomeMode === "dm" && activeDmChannelId === ch.id;
-                const peerName =
-                  (ch.peer.display_name || "").trim() || ch.peer.username;
+                const isGroup = ch.is_group || !ch.peer;
+                const peer = ch.peer;
+                const rowTitle = isGroup
+                  ? getDmChannelTitle(ch, currentUserId)
+                  : (peer!.display_name || "").trim() || peer!.username;
                 const activeGameName =
-                  ch.peer.status !== "offline" && ch.peer.activity?.name
-                    ? ch.peer.activity.name
+                  !isGroup &&
+                  peer &&
+                  peer.status !== "offline" &&
+                  peer.activity?.name
+                    ? peer.activity.name
                     : null;
-                const customStatus = getEffectiveCustomStatus(
-                  ch.peer.custom_status_text,
-                  ch.peer.custom_status_emoji,
-                  ch.peer.custom_status_expires_at,
-                );
-                const subText = ch.last_message_preview
-                  ? ch.last_message_preview
-                  : customStatus
-                    ? [customStatus.emoji, customStatus.text]
-                        .filter(Boolean)
-                        .join(" ")
-                    : `@${ch.peer.username}`;
+                const customStatus =
+                  !isGroup && peer
+                    ? getEffectiveCustomStatus(
+                        peer.custom_status_text,
+                        peer.custom_status_emoji,
+                        peer.custom_status_expires_at,
+                      )
+                    : null;
+                const subText = isGroup
+                  ? ch.last_message_preview ||
+                    `${ch.members?.length ?? 0} thành viên`
+                  : ch.last_message_preview
+                    ? ch.last_message_preview
+                    : customStatus
+                      ? [customStatus.emoji, customStatus.text]
+                          .filter(Boolean)
+                          .join(" ")
+                      : `@${peer!.username}`;
 
                 return (
                   <button
@@ -297,13 +344,19 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
                         : "text-[#c4b5fd] hover:bg-[#251c38] hover:text-white"
                     }`}
                   >
-                    <Avatar
-                      name={peerName}
-                      avatarUrl={ch.peer.avatar_url}
-                      size="sm"
-                      status={ch.peer.status}
-                      ringOffsetClass="ring-offset-[#161122]"
-                    />
+                    {isGroup ? (
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#8b3dff] to-[#d946ef] text-white ring-2 ring-[#161122]">
+                        <Users className="h-4 w-4" />
+                      </div>
+                    ) : (
+                      <Avatar
+                        name={rowTitle}
+                        avatarUrl={peer!.avatar_url}
+                        size="sm"
+                        status={peer!.status}
+                        ringOffsetClass="ring-offset-[#161122]"
+                      />
+                    )}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1">
                         <span
@@ -313,7 +366,7 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
                               : "font-semibold"
                           }`}
                         >
-                          {peerName}
+                          {rowTitle}
                         </span>
                         {ch.active_call && (
                           <span className="h-2 w-2 shrink-0 rounded-full bg-[#23a55a]" />
@@ -510,39 +563,43 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
             }}
             className="z-[9999] space-y-0.5 rounded-xl border border-purple-500/30 bg-[#160f26] p-1.5 text-xs shadow-[0_18px_48px_rgba(0,0,0,0.78)]"
           >
-            <button
-              type="button"
-              onClick={() => {
-                const peerId = dmContextMenu.channel.peer.id;
-                const anchor = {
-                  top: dmContextMenu.y,
-                  left: dmContextMenu.x,
-                  right: dmContextMenu.x + 1,
-                  bottom: dmContextMenu.y + 1,
-                  width: 1,
-                  height: 1,
-                };
-                setDmContextMenu(null);
-                openProfilePopout(peerId, anchor);
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-[#ede9fe] transition hover:bg-[#251c38] hover:text-white"
-            >
-              <UserCircle2 className="h-3.5 w-3.5 text-[#c4b5fd]" />
-              <span>Xem hồ sơ</span>
-            </button>
+            {!dmContextMenu.channel.is_group && dmContextMenu.channel.peer && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const peerId = dmContextMenu.channel.peer!.id;
+                    const anchor = {
+                      top: dmContextMenu.y,
+                      left: dmContextMenu.x,
+                      right: dmContextMenu.x + 1,
+                      bottom: dmContextMenu.y + 1,
+                      width: 1,
+                      height: 1,
+                    };
+                    setDmContextMenu(null);
+                    openProfilePopout(peerId, anchor);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-[#ede9fe] transition hover:bg-[#251c38] hover:text-white"
+                >
+                  <UserCircle2 className="h-3.5 w-3.5 text-[#c4b5fd]" />
+                  <span>Xem hồ sơ</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                const peerId = dmContextMenu.channel.peer.id;
-                setDmContextMenu(null);
-                if (token) void startQuickDmCall(token, peerId);
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-[#ede9fe] transition hover:bg-[#251c38] hover:text-white"
-            >
-              <Phone className="h-3.5 w-3.5 text-[#23a55a]" />
-              <span>Gọi thoại nhanh</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const peerId = dmContextMenu.channel.peer!.id;
+                    setDmContextMenu(null);
+                    if (token) void startQuickDmCall(token, peerId);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-[#ede9fe] transition hover:bg-[#251c38] hover:text-white"
+                >
+                  <Phone className="h-3.5 w-3.5 text-[#23a55a]" />
+                  <span>Gọi thoại nhanh</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -559,6 +616,12 @@ export function HomeSidebar({ onOpenGamingSettings }: HomeSidebarProps) {
           </div>,
           document.body,
         )}
+
+      {showCreateGroupModal && (
+        <Suspense fallback={null}>
+          <CreateGroupDmModal onClose={() => setShowCreateGroupModal(false)} />
+        </Suspense>
+      )}
     </aside>
   );
 }

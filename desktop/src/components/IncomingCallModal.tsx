@@ -10,6 +10,7 @@ export function IncomingCallModal() {
   const token = useAuthStore((s) => s.token);
   const status = useDmCallStore((s) => s.status);
   const peerUser = useDmCallStore((s) => s.peerUser);
+  const incomingCall = useDmCallStore((s) => s.incomingCall);
   const acceptIncomingCall = useDmCallStore((s) => s.acceptIncomingCall);
   const declineIncomingCall = useDmCallStore((s) => s.declineIncomingCall);
   const gamingMode = useSettingsStore((s) => s.gamingMode);
@@ -18,11 +19,17 @@ export function IncomingCallModal() {
     null,
   );
 
-  if (status !== "incoming_ringing" || !peerUser) {
+  const activeIncomingPeer =
+    incomingCall?.peerUser ??
+    (status === "incoming_ringing" ? peerUser : null);
+
+  if (!activeIncomingPeer) {
     return null;
   }
 
-  const peerName = (peerUser.display_name || "").trim() || peerUser.username;
+  const peerName =
+    (activeIncomingPeer.display_name || "").trim() ||
+    activeIncomingPeer.username;
 
   const handleAccept = () => {
     if (!token || busyAction) return;
@@ -50,7 +57,7 @@ export function IncomingCallModal() {
           <div className="relative rounded-full ring-2 ring-[#b545f0] ring-offset-2 ring-offset-[#160f26]">
             <Avatar
               name={peerName}
-              avatarUrl={peerUser.avatar_url}
+              avatarUrl={activeIncomingPeer.avatar_url}
               size="lg"
             />
           </div>
@@ -61,7 +68,7 @@ export function IncomingCallModal() {
             {peerName}
           </div>
           <div className="truncate text-xs text-[#c4b5fd]">
-            @{peerUser.username}
+            @{activeIncomingPeer.username}
           </div>
           <div className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-medium text-[#e879f9]">
             <span className="h-1.5 w-1.5 rounded-full bg-[#e879f9]" />

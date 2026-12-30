@@ -81,11 +81,13 @@ export function UserPanel() {
   const voiceError = useVoiceStore((s) => s.error);
 
   const dmCallStatus = useDmCallStore((s) => s.status);
+  const isGroupCall = useDmCallStore((s) => s.isGroupCall);
   const dmCallChannelId = useDmCallStore((s) => s.dmChannelId);
   const dmCallPeerUser = useDmCallStore((s) => s.peerUser);
   const dmCallStartedAt = useDmCallStore((s) => s.startedAt);
   const dmCallAcceptedAt = useDmCallStore((s) => s.acceptedAt);
   const endDmCall = useDmCallStore((s) => s.endCall);
+  const leaveGroupCall = useDmCallStore((s) => s.leaveGroupCall);
 
   const isHomeActive = useSocialStore((s) => s.isHomeActive);
   const activeHomeMode = useSocialStore((s) => s.activeHomeMode);
@@ -227,15 +229,19 @@ export function UserPanel() {
               </div>
               <div className="truncate text-[11px] text-[#b4a7d6]">
                 {isViewingThisDm
-                  ? "Đang trong cuộc gọi 1-1"
+                  ? isGroupCall
+                    ? "Đang trong phòng thoại nhóm"
+                    : "Đang trong cuộc gọi 1-1"
                   : "Bấm để quay lại cuộc gọi"}
               </div>
             </button>
 
             <button
               type="button"
-              title="Kết thúc cuộc gọi"
-              onClick={() => void endDmCall(token)}
+              title={isGroupCall ? "Rời cuộc gọi nhóm" : "Kết thúc cuộc gọi"}
+              onClick={() =>
+                isGroupCall ? void leaveGroupCall() : void endDmCall(token)
+              }
               className="shrink-0 rounded-lg bg-rose-600/90 p-1.5 text-white transition hover:bg-rose-500"
             >
               <PhoneOff className="h-3.5 w-3.5" />

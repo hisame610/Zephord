@@ -299,6 +299,18 @@ pub enum ServerWsEvent {
     DmChannelCreated {
         channel: DmChannelResponse,
     },
+    DmGroupCreated {
+        channel: DmChannelResponse,
+    },
+    DmGroupUpdated {
+        channel: DmChannelResponse,
+    },
+    DmGroupMemberRemoved {
+        dm_channel_id: Uuid,
+        user_id: Uuid,
+        new_owner_id: Option<Uuid>,
+        removed_by: Uuid,
+    },
     DmMessageCreated {
         dm_channel_id: Uuid,
         message: DmMessageResponse,

@@ -163,6 +163,11 @@ fn spawn_profile_updated_broadcast(pool: PgPool, ws_hub: Arc<WsHub>, user: &User
             WHERE status = 'accepted'
               AND (user_low_id = $1 OR user_high_id = $1)
             UNION
+            SELECT DISTINCT dcm2.user_id
+            FROM dm_channel_members dcm1
+            INNER JOIN dm_channel_members dcm2 ON dcm2.dm_channel_id = dcm1.dm_channel_id
+            WHERE dcm1.user_id = $1
+            UNION
             SELECT $1::uuid
             "#,
         )
@@ -724,6 +729,35 @@ pub async fn delete_account(
             "Không tìm thấy tài khoản cần xóa.".to_string(),
         ));
     }
+
+    sqlx::query(
+        r#"
+        DELETE FROM dm_channels dc
+        WHERE dc.is_group = TRUE
+          AND NOT EXISTS (
+              SELECT 1 FROM dm_channel_members dcm WHERE dcm.dm_channel_id = dc.id
+          )
+        "#,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        UPDATE dm_channels dc
+        SET owner_id = (
+            SELECT dcm.user_id
+            FROM dm_channel_members dcm
+            WHERE dcm.dm_channel_id = dc.id
+            ORDER BY dcm.joined_at ASC, dcm.user_id ASC
+            LIMIT 1
+        )
+        WHERE dc.is_group = TRUE
+          AND dc.owner_id IS NULL
+        "#,
+    )
+    .execute(&mut *tx)
+    .await?;
 
     tx.commit().await?;
     state.invalidate_user_tokens_permanently(auth_user.user_id);

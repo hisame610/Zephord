@@ -10,6 +10,7 @@ import {
   Music,
   Phone,
   PhoneOff,
+  Users,
   Video,
   VideoOff,
   VolumeX,
@@ -22,6 +23,7 @@ import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useDmCallStore } from "../stores/useDmCallStore";
+import { getDmChannelTitle } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type { DmChannel, ServerSound } from "../types/api";
 import { Avatar } from "./Avatar";
@@ -44,6 +46,7 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
   const currentUser = useAuthStore((s) => s.user);
 
   const status = useDmCallStore((s) => s.status);
+  const isGroupCallState = useDmCallStore((s) => s.isGroupCall);
   const dmChannelId = useDmCallStore((s) => s.dmChannelId);
   const peerUser = useDmCallStore((s) => s.peerUser);
   const startedAt = useDmCallStore((s) => s.startedAt);
@@ -52,6 +55,7 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
   const pendingScreenShare = useDmCallStore((s) => s.pendingScreenShare);
   const dmSoundToast = useDmCallStore((s) => s.dmSoundToast);
   const endCall = useDmCallStore((s) => s.endCall);
+  const leaveGroupCall = useDmCallStore((s) => s.leaveGroupCall);
   const toggleStageCollapsed = useDmCallStore((s) => s.toggleStageCollapsed);
   const consumePendingScreenShare = useDmCallStore(
     (s) => s.consumePendingScreenShare,
@@ -183,16 +187,47 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
     }
   }, [isThisDmCall]);
 
-  if (!isThisDmCall || !currentUser) return null;
+  const isGroupCall = isGroupCallState || dmChannel.is_group;
+  const peer = isGroupCall ? null : (peerUser ?? dmChannel.peer);
+  if (!isThisDmCall || !currentUser || (!isGroupCall && !peer)) return null;
 
-  const peer = peerUser ?? dmChannel.peer;
-  const peerName = (peer.display_name || "").trim() || peer.username;
+  const groupTitle = isGroupCall
+    ? getDmChannelTitle(dmChannel, currentUser.id)
+    : "";
+  const peerName = peer
+    ? (peer.display_name || "").trim() || peer.username
+    : groupTitle;
   const myName =
     (currentUser.display_name || "").trim() || currentUser.username || "Bạn";
 
   const localParticipant = participants.find((p) => p.isLocal) ?? null;
   const remoteParticipant = participants.find((p) => !p.isLocal) ?? null;
-  const isPeerLocallyMuted = Boolean(localMutedUsers[peer.id]);
+  const isPeerLocallyMuted = peer ? Boolean(localMutedUsers[peer.id]) : false;
+
+  const groupParticipantCards = isGroupCall
+    ? participants.length > 0
+      ? participants
+      : [
+          {
+            identity: currentUser.id,
+            name: myName,
+            isLocal: true,
+            isSpeaking: false,
+            isMuted,
+            isScreenSharing,
+            isCameraOn,
+            volume: 100,
+          },
+        ]
+    : [];
+
+  const handleHangup = () => {
+    if (isGroupCall) {
+      void leaveGroupCall();
+    } else {
+      void endCall(token);
+    }
+  };
 
   const handlePlayDmSound = (sound: ServerSound) => {
     const myDisplayName = myName;
@@ -217,7 +252,7 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
     });
   };
 
-  if (status === "outgoing_ringing") {
+  if (!isGroupCall && peer && status === "outgoing_ringing") {
     return (
       <section className="shrink-0 border-b border-purple-500/20 bg-[#120c20] px-4 py-5">
         <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 text-center">
@@ -308,11 +343,23 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
                 : "bg-amber-400"
             }`}
           />
+          {isGroupCall && (
+            <Users className="h-3.5 w-3.5 shrink-0 text-[#e879f9]" />
+          )}
           <span className="truncate font-bold text-white">
-            {connectionState === "connected"
-              ? `Đang gọi thoại 1-1 với ${peerName}`
-              : `Đang kết nối âm thanh với ${peerName}...`}
+            {isGroupCall
+              ? connectionState === "connected"
+                ? `Phòng thoại nhóm: ${groupTitle}`
+                : `Đang kết nối phòng thoại: ${groupTitle}...`
+              : connectionState === "connected"
+                ? `Đang gọi thoại 1-1 với ${peerName}`
+                : `Đang kết nối âm thanh với ${peerName}...`}
           </span>
+          {isGroupCall && (
+            <span className="hidden rounded-md bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#d8b4fe] sm:inline">
+              {groupParticipantCards.length} người
+            </span>
+          )}
           <span className="rounded-md bg-[#251c38] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#e9d5ff]">
             {durationText}
           </span>
@@ -364,8 +411,8 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
               </button>
               <button
                 type="button"
-                onClick={() => void endCall(token)}
-                title="Kết thúc cuộc gọi"
+                onClick={handleHangup}
+                title={isGroupCall ? "Rời cuộc gọi" : "Kết thúc cuộc gọi"}
                 className="rounded-lg bg-rose-600 p-1.5 text-white transition hover:bg-rose-500"
               >
                 <PhoneOff className="h-3.5 w-3.5" />
@@ -497,126 +544,154 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
             </div>
           )}
 
-          {/* 2 Symmetric Participant Cards */}
+          {/* Participant Cards */}
           <div
-            className={`mx-auto grid w-full max-w-2xl grid-cols-2 gap-3 ${
-              primaryVideoItem ? "max-w-lg" : ""
+            className={`mx-auto grid w-full gap-2.5 ${
+              isGroupCall
+                ? groupParticipantCards.length >= 3
+                  ? "max-w-4xl grid-cols-2 sm:grid-cols-3 lg:grid-cols-4"
+                  : "max-w-2xl grid-cols-1 sm:grid-cols-2"
+                : `max-w-2xl grid-cols-2 gap-3 ${primaryVideoItem ? "max-w-lg" : ""}`
             }`}
           >
-            {/* Self Card */}
-            <div
-              data-zephord-context="voice-participant"
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                openVoiceContextMenu({
-                  userId: currentUser.id,
-                  displayName: myName,
-                  avatarUrl: currentUser.avatar_url,
-                  isLocal: true,
-                  x: e.clientX,
-                  y: e.clientY,
-                });
-              }}
-              className={`flex items-center gap-3 rounded-2xl border bg-[#1b142c] transition ${
-                primaryVideoItem ? "px-3 py-2" : "px-4 py-3.5"
-              } ${
-                localParticipant?.isSpeaking && !isMuted
-                  ? "zp-speaking-ring border-[#23a55a] ring-1 ring-[#23a55a]/50"
-                  : "border-purple-500/20"
-              }`}
-            >
+            {(isGroupCall
+              ? groupParticipantCards.map((p) => {
+                  const member = dmChannel.members?.find((m) => m.id === p.identity);
+                  const cardName = p.isLocal
+                    ? myName
+                    : (member?.display_name || "").trim() ||
+                      member?.username ||
+                      p.name ||
+                      "Thành viên";
+                  const cardAvatar = p.isLocal
+                    ? currentUser.avatar_url
+                    : (member?.avatar_url ?? null);
+                  const muted = p.isLocal ? isMuted : p.isMuted;
+                  return {
+                    id: p.identity,
+                    name: cardName,
+                    avatarUrl: cardAvatar,
+                    isLocal: p.isLocal,
+                    speaking: p.isSpeaking && !muted,
+                    muted,
+                    deafened: p.isLocal && isDeafened,
+                    locallyMuted: !p.isLocal && Boolean(localMutedUsers[p.identity]),
+                    sharing: p.isScreenSharing,
+                    sub: p.isLocal
+                      ? connectionState === "connected"
+                        ? "Bạn"
+                        : "Đang kết nối..."
+                      : "Trong phòng",
+                  };
+                })
+              : [
+                  {
+                    id: currentUser.id,
+                    name: myName,
+                    avatarUrl: currentUser.avatar_url,
+                    isLocal: true,
+                    speaking: Boolean(localParticipant?.isSpeaking && !isMuted),
+                    muted: isMuted,
+                    deafened: isDeafened,
+                    locallyMuted: false,
+                    sharing: false,
+                    sub: "Bạn",
+                  },
+                  ...(peer
+                    ? [
+                        {
+                          id: peer.id,
+                          name: peerName,
+                          avatarUrl: peer.avatar_url,
+                          isLocal: false,
+                          speaking: Boolean(remoteParticipant?.isSpeaking),
+                          muted: Boolean(remoteParticipant?.isMuted),
+                          deafened: false,
+                          locallyMuted: isPeerLocallyMuted,
+                          sharing: false,
+                          sub: remoteParticipant
+                            ? "Đã kết nối"
+                            : connectionState === "connected"
+                              ? "Đang vào phòng..."
+                              : "Đang kết nối",
+                        },
+                      ]
+                    : []),
+                ]
+            ).map((card) => (
               <div
-                className={`rounded-full transition ${
-                  localParticipant?.isSpeaking && !isMuted
-                    ? "zp-speaking-ring ring-2 ring-[#23a55a] ring-offset-2 ring-offset-[#1b142c]"
-                    : ""
+                key={card.id}
+                data-zephord-context="voice-participant"
+                title={
+                  card.isLocal
+                    ? undefined
+                    : "Chuột phải để chỉnh âm lượng (0%–200%) & tắt tiếng riêng"
+                }
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openVoiceContextMenu({
+                    userId: card.id,
+                    displayName: card.name,
+                    avatarUrl: card.avatarUrl,
+                    isLocal: card.isLocal,
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }}
+                className={`flex min-w-0 items-center gap-3 rounded-2xl border transition ${
+                  primaryVideoItem ? "px-3 py-2" : isGroupCall ? "px-3.5 py-3" : "px-4 py-3.5"
+                } ${
+                  card.speaking
+                    ? isGroupCall
+                      ? "border-[#d946ef] bg-[#221638] ring-1 ring-[#e879f9]/70 shadow-[0_0_16px_rgba(217,70,239,0.28)]"
+                      : "zp-speaking-ring border-[#23a55a] bg-[#1b142c] ring-1 ring-[#23a55a]/50"
+                    : "border-purple-500/20 bg-[#1b142c] hover:border-purple-500/40"
                 }`}
               >
-                <Avatar
-                  name={myName}
-                  avatarUrl={currentUser.avatar_url}
-                  size={primaryVideoItem ? "sm" : "lg"}
-                />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-bold text-white">
-                  {myName}
+                <div
+                  className={`shrink-0 rounded-full transition ${
+                    card.speaking
+                      ? isGroupCall
+                        ? "ring-2 ring-[#e879f9] ring-offset-2 ring-offset-[#1b142c]"
+                        : "zp-speaking-ring ring-2 ring-[#23a55a] ring-offset-2 ring-offset-[#1b142c]"
+                      : ""
+                  }`}
+                >
+                  <Avatar
+                    name={card.name}
+                    avatarUrl={card.avatarUrl}
+                    size={primaryVideoItem ? "sm" : isGroupCall ? "md" : "lg"}
+                  />
                 </div>
-                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#9a8ec2]">
-                  <span>Bạn</span>
-                  {isMuted && <MicOff className="h-3 w-3 text-rose-400" />}
-                  {isDeafened && (
-                    <HeadphoneOff className="h-3 w-3 text-rose-400" />
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Peer Card */}
-            <div
-              data-zephord-context="voice-participant"
-              title="Chuột phải để chỉnh âm lượng (0%–200%) & tắt tiếng riêng"
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                openVoiceContextMenu({
-                  userId: peer.id,
-                  displayName: peerName,
-                  avatarUrl: peer.avatar_url,
-                  isLocal: false,
-                  x: e.clientX,
-                  y: e.clientY,
-                });
-              }}
-              className={`flex items-center gap-3 rounded-2xl border bg-[#1b142c] transition ${
-                primaryVideoItem ? "px-3 py-2" : "px-4 py-3.5"
-              } ${
-                remoteParticipant?.isSpeaking
-                  ? "zp-speaking-ring border-[#23a55a] ring-1 ring-[#23a55a]/50"
-                  : "border-purple-500/20 hover:border-purple-500/40"
-              }`}
-            >
-              <div
-                className={`rounded-full transition ${
-                  remoteParticipant?.isSpeaking
-                    ? "zp-speaking-ring ring-2 ring-[#23a55a] ring-offset-2 ring-offset-[#1b142c]"
-                    : ""
-                }`}
-              >
-                <Avatar
-                  name={peerName}
-                  avatarUrl={peer.avatar_url}
-                  size={primaryVideoItem ? "sm" : "lg"}
-                />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-bold text-white">
-                  {peerName}
-                </div>
-                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#9a8ec2]">
-                  <span>
-                    {remoteParticipant
-                      ? "Đã kết nối"
-                      : connectionState === "connected"
-                        ? "Đang vào phòng..."
-                        : "Đang kết nối"}
-                  </span>
-                  {remoteParticipant?.isMuted && (
-                    <MicOff
-                      className="h-3 w-3 text-rose-400"
-                      aria-label="Đối phương đang tắt mic"
-                    />
-                  )}
-                  {isPeerLocallyMuted && (
-                    <VolumeX
-                      className="h-3 w-3 text-pink-400"
-                      aria-label="Bạn đã tắt tiếng người này"
-                    />
-                  )}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-bold text-white">
+                    {card.name}
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#9a8ec2]">
+                    <span className="truncate">{card.sub}</span>
+                    {card.muted && (
+                      <MicOff className="h-3 w-3 shrink-0 text-rose-400" />
+                    )}
+                    {card.deafened && (
+                      <HeadphoneOff className="h-3 w-3 shrink-0 text-rose-400" />
+                    )}
+                    {card.locallyMuted && (
+                      <VolumeX
+                        className="h-3 w-3 shrink-0 text-pink-400"
+                        aria-label="Bạn đã tắt tiếng người này"
+                      />
+                    )}
+                    {card.sharing && (
+                      <MonitorPlay
+                        className="h-3 w-3 shrink-0 text-[#e879f9]"
+                        aria-label="Đang chia sẻ màn hình"
+                      />
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
+            ))}
           </div>
 
           {/* Bottom Control Bar */}
@@ -733,12 +808,12 @@ export function DmCallStage({ dmChannel, layoutMode }: DmCallStageProps) {
 
             <button
               type="button"
-              onClick={() => void endCall(token)}
-              title="Kết thúc cuộc gọi"
+              onClick={handleHangup}
+              title={isGroupCall ? "Rời cuộc gọi nhóm" : "Kết thúc cuộc gọi"}
               className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-rose-500"
             >
               <PhoneOff className="h-4 w-4" />
-              <span>Kết thúc</span>
+              <span>{isGroupCall ? "Rời cuộc gọi" : "Kết thúc"}</span>
             </button>
 
             {showSoundboard && soundServerId && (

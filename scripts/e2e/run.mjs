@@ -15,6 +15,7 @@ import {
 import { runSuite8GameActivity } from "./suites/game_activity.mjs";
 import { runSuite9Polls } from "./suites/polls.mjs";
 import { runSuite10ServerAdmin } from "./suites/server_admin.mjs";
+import { runSuite11GroupDms } from "./suites/group_dms.mjs";
 
 async function cleanupResources({ userA, userB, cleanupCtx }) {
   console.log("\n[DỌN DẸP] Đang dọn tài nguyên test trong khối finally...");
@@ -70,6 +71,20 @@ async function cleanupResources({ userA, userB, cleanupCtx }) {
       }
     }
     console.log(`  - Đã xóa sạch ${deletedCount} tin nhắn/thẻ cuộc gọi test trong DM.`);
+  }
+
+  if (cleanupCtx.groupDmIds?.size > 0) {
+    for (const gid of [...cleanupCtx.groupDmIds]) {
+      for (const session of [userA, userB]) {
+        if (session?.token) {
+          try {
+            await session.api("DELETE", `/api/v1/dms/${gid}/members/@me`);
+          } catch {}
+        }
+      }
+      cleanupCtx.groupDmIds.delete(gid);
+    }
+    console.log("  - Đã dọn sạch các kênh Group DM test còn sót.");
   }
 
   if (cleanupCtx.needUnblockUserB && userA?.token && userB?.user?.id) {
@@ -188,6 +203,7 @@ async function main() {
     tempServer: null,
     tempServerOwnerSession: null,
     dmChannelId: null,
+    groupDmIds: new Set(),
     hasPendingDmCall: false,
     userADmMessageIds: new Set(),
     originalUserAStatus: null,
@@ -303,6 +319,14 @@ async function main() {
       reporter,
       cleanupCtx,
       serverCtx,
+    });
+
+    await runSuite11GroupDms({
+      userA,
+      userB,
+      reporter,
+      cleanupCtx,
+      dmChannelId,
     });
   } finally {
     await cleanupResources({ userA, userB, cleanupCtx });

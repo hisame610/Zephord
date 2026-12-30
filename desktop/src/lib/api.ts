@@ -33,6 +33,7 @@ import type {
   QrInitResponse,
   QrScanResponse,
   QrStatusResponse,
+  RemoveGroupDmMemberResponse,
   Role,
   SearchHasFilter,
   ServerBan,
@@ -1280,6 +1281,64 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify({ target_user_id: targetUserId }),
+      },
+      token,
+    );
+  },
+
+  createGroupDm(
+    token: string,
+    payload: { member_ids: string[]; name?: string | null },
+  ): Promise<DmChannel> {
+    return request<DmChannel>(
+      "/api/v1/dms/groups",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  updateGroupDm(
+    token: string,
+    dmChannelId: string,
+    payload: { name: string | null },
+  ): Promise<DmChannel> {
+    return request<DmChannel>(
+      `/api/v1/dms/${dmChannelId}/group`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  addGroupDmMember(
+    token: string,
+    dmChannelId: string,
+    userId: string,
+  ): Promise<DmChannel> {
+    return request<DmChannel>(
+      `/api/v1/dms/${dmChannelId}/members`,
+      {
+        method: "POST",
+        body: JSON.stringify({ user_id: userId }),
+      },
+      token,
+    );
+  },
+
+  removeGroupDmMember(
+    token: string,
+    dmChannelId: string,
+    targetId: string,
+  ): Promise<RemoveGroupDmMemberResponse> {
+    return request<RemoveGroupDmMemberResponse>(
+      `/api/v1/dms/${dmChannelId}/members/${targetId}`,
+      {
+        method: "DELETE",
       },
       token,
     );

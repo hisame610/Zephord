@@ -11,6 +11,7 @@ import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
 import { useDmCallStore } from "../stores/useDmCallStore";
+import { useSocialStore } from "../stores/useSocialStore";
 import { useVoiceStore } from "../stores/voiceStore";
 
 /**
@@ -82,6 +83,13 @@ export function useVoiceOverlaySync(enabled: boolean): void {
 
         if (isDm) {
           const peer = dmCall.peerUser;
+          const isGroup = dmCall.isGroupCall || peer === null;
+          const dmChannel =
+            isGroup && dmCall.dmChannelId
+              ? useSocialStore
+                  .getState()
+                  .dmChannels.find((c) => c.id === dmCall.dmChannelId)
+              : undefined;
           channelName =
             peer?.display_name?.trim() ||
             peer?.username?.trim() ||
@@ -93,6 +101,10 @@ export function useVoiceOverlaySync(enabled: boolean): void {
             const isMuted = isSelf
               ? voice.isMuted || voice.serverMuted || p.isMuted
               : p.isMuted;
+            const groupMember =
+              !isSelf && dmChannel
+                ? dmChannel.members.find((m) => m.id === p.identity)
+                : undefined;
             return {
               id: p.identity,
               display_name:
@@ -102,7 +114,7 @@ export function useVoiceOverlaySync(enabled: boolean): void {
                   : peer?.display_name || peer?.username || "Đối phương"),
               avatar_url: isSelf
                 ? (authUser?.avatar_url ?? null)
-                : (peer?.avatar_url ?? null),
+                : (groupMember?.avatar_url ?? peer?.avatar_url ?? null),
               is_speaking: !isMuted && p.isSpeaking,
               is_muted: isMuted,
               is_deafened: isSelf

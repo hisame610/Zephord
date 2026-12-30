@@ -27,6 +27,10 @@ interface PinnedMessagesPopoverProps {
   isBlocked?: boolean;
   peerDisplayName?: string;
   peerAvatarUrl?: string | null;
+  resolveSender?: (senderId: string) => {
+    name: string;
+    avatarUrl: string | null;
+  };
   onClose: () => void;
   onJumpToMessage?: (messageId: string) => void;
 }
@@ -52,6 +56,7 @@ export function PinnedMessagesPopover({
   isBlocked = false,
   peerDisplayName = "Người dùng",
   peerAvatarUrl = null,
+  resolveSender,
   onClose,
   onJumpToMessage,
 }: PinnedMessagesPopoverProps) {
@@ -227,16 +232,24 @@ export function PinnedMessagesPopover({
         ) : (
           pins.map((msg) => {
             const isDmMsg = isDmMode;
+            const resolvedDmSender =
+              isDmMsg && resolveSender
+                ? resolveSender((msg as DmMessage).sender_id)
+                : null;
             const authorName = isDmMsg
-              ? (msg as DmMessage).sender_id === currentUserId
-                ? currentDisplayName
-                : peerDisplayName
+              ? resolvedDmSender
+                ? resolvedDmSender.name
+                : (msg as DmMessage).sender_id === currentUserId
+                  ? currentDisplayName
+                  : peerDisplayName
               : (msg as Message).author.display_name ||
                 (msg as Message).author.username;
             const authorAvatar = isDmMsg
-              ? (msg as DmMessage).sender_id === currentUserId
-                ? currentAvatarUrl
-                : peerAvatarUrl
+              ? resolvedDmSender
+                ? resolvedDmSender.avatarUrl
+                : (msg as DmMessage).sender_id === currentUserId
+                  ? currentAvatarUrl
+                  : peerAvatarUrl
               : (msg as Message).author.avatar_url;
             return (
               <div
