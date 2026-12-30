@@ -711,6 +711,8 @@ function purgeServerFromChatState(
     ? pickDefaultTextChannel(fallbackServer ?? undefined)
     : state.activeChannelId;
 
+  useEmojiStore.getState().removeServerEmojis(serverId);
+
   return {
     servers: remainingServers,
     categoriesByServer: restCategories,
@@ -1155,6 +1157,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       notifStore.syncChannelToServer(servers);
       void notifStore.fetchReadStates(token);
       void notifStore.fetchInbox(token);
+
+      const loadedEmojiServers = useEmojiStore.getState().loadedServerIds;
+      for (const srv of servers) {
+        if (!loadedEmojiServers[srv.id]) {
+          void useEmojiStore.getState().fetchServerEmojis(srv.id, token);
+        }
+      }
 
       if (validServer) {
         void get().loadServerMembers(token, validServer.id);
@@ -2247,6 +2256,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     void get().loadServerCategories(token, server.id);
     void get().loadServerMembers(token, server.id);
     void get().loadServerRoles(token, server.id);
+    void useEmojiStore.getState().fetchServerEmojis(server.id, token);
     if (nextChannelId) {
       await get().selectChannel(token, nextChannelId);
     }
@@ -2365,6 +2375,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     void get().loadServerCategories(token, server.id);
     void get().loadServerMembers(token, server.id);
     void get().loadServerRoles(token, server.id);
+    void useEmojiStore.getState().fetchServerEmojis(server.id, token);
     if (nextChannelId) {
       await get().selectChannel(token, nextChannelId);
     }
@@ -4892,14 +4903,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
         break;
       }
 
+      case "server_emoji_created": {
+        useEmojiStore
+          .getState()
+          .onEmojiCreated(event.server_id, event.emoji);
+        break;
+      }
+
       case "server_emoji_updated": {
-        const { currentToken } = get();
-        if (currentToken) {
-          void useEmojiStore
+        if ("emoji" in event && event.emoji) {
+          useEmojiStore
             .getState()
-            .fetchServerEmojis(event.server_id, currentToken);
-          void useEmojiStore.getState().fetchMyEmojis(currentToken);
+            .onEmojiUpdated(event.server_id, event.emoji);
+        } else {
+          const { currentToken } = get();
+          if (currentToken) {
+            void useEmojiStore
+              .getState()
+              .fetchServerEmojis(event.server_id, currentToken);
+            void useEmojiStore.getState().fetchMyEmojis(currentToken);
+          }
         }
+        break;
+      }
+
+      case "server_emoji_deleted": {
+        useEmojiStore
+          .getState()
+          .onEmojiDeleted(event.server_id, event.emoji_id);
         break;
       }
 

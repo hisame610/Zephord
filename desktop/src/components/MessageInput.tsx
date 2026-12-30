@@ -55,6 +55,7 @@ import type {
   ServerMember,
 } from "../types/api";
 import { Avatar } from "./Avatar";
+import { InlineEmojiText } from "./CustomEmoji";
 import {
   EmojiAutocompletePopup,
   findActiveEmojiColonMatch,
@@ -236,6 +237,9 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
     } | null>(null);
     const [mentionIndex, setMentionIndex] = useState(0);
     const [emojiIndex, setEmojiIndex] = useState(0);
+    const [dismissedEmojiMatch, setDismissedEmojiMatch] = useState<string | null>(
+      null,
+    );
     const [composerPicker, setComposerPicker] = useState<{
       tab: EmojiGifTab;
       rect: DOMRect;
@@ -463,10 +467,22 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
       () => findActiveEmojiColonMatch(draft, cursorPos),
       [draft, cursorPos],
     );
+    const emojiMatchKey = activeEmojiMatch
+      ? `${activeEmojiMatch.colonIndex}:${activeEmojiMatch.query}`
+      : null;
+    const isEmojiAutocompleteOpen = Boolean(
+      activeEmojiMatch && emojiMatchKey !== dismissedEmojiMatch,
+    );
     const emojiOptions = useEmojiAutocompleteOptions(
-      activeEmojiMatch ? activeEmojiMatch.query : null,
+      isEmojiAutocompleteOpen && activeEmojiMatch
+        ? activeEmojiMatch.query
+        : null,
       serverId,
     );
+
+    useEffect(() => {
+      setDismissedEmojiMatch(null);
+    }, [draft, cursorPos]);
 
     useEffect(() => {
       setEmojiIndex(0);
@@ -742,7 +758,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
         }
       }
 
-      if (emojiOptions.length > 0 && activeEmojiMatch) {
+      if (emojiOptions.length > 0 && isEmojiAutocompleteOpen) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setEmojiIndex((prev) => (prev + 1) % emojiOptions.length);
@@ -763,7 +779,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
         }
         if (e.key === "Escape") {
           e.preventDefault();
-          setCursorPos(0);
+          setDismissedEmojiMatch(emojiMatchKey);
           return;
         }
       }
@@ -879,7 +895,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
           )}
 
         {emojiOptions.length > 0 &&
-          activeEmojiMatch &&
+          isEmojiAutocompleteOpen &&
           !(mentionOptions.length > 0 && activeMentionMatch) && (
             <div className="absolute bottom-full left-4 right-4 z-30">
               <EmojiAutocompletePopup
@@ -987,11 +1003,13 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
               </strong>
               <span className="truncate text-[#949ba4]">
                 —{" "}
-                {formatMessagePreviewText(
-                  replyTo.content,
-                  replyTo.attachments,
-                  replyTo.poll,
-                )}
+                <InlineEmojiText
+                  text={formatMessagePreviewText(
+                    replyTo.content,
+                    replyTo.attachments,
+                    replyTo.poll,
+                  )}
+                />
               </span>
             </div>
             <button

@@ -28,8 +28,8 @@ use crate::{
             spawn_server_broadcast,
         },
         uploads::{
-            spawn_delete_supabase_object_if_owned, upload_object_to_supabase,
-            validate_project_storage_url, validate_strict_image_bytes,
+            spawn_delete_supabase_object_if_owned, spawn_delete_supabase_objects_batch_best_effort,
+            upload_object_to_supabase, validate_project_storage_url, validate_strict_image_bytes,
         },
     },
     state::AppState,
@@ -916,12 +916,24 @@ pub async fn delete_server(
     .fetch_all(&mut *tx)
     .await?;
 
+    let emoji_storage_paths = sqlx::query_scalar::<_, String>(
+        "SELECT storage_path FROM server_emojis WHERE server_id = $1 AND storage_path IS NOT NULL LIMIT 50",
+    )
+    .bind(server_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
     sqlx::query("DELETE FROM servers WHERE id = $1")
         .bind(server_id)
         .execute(&mut *tx)
         .await?;
 
     tx.commit().await?;
+
+    if !emoji_storage_paths.is_empty() {
+        let emoji_prefix = format!("emojis/{server_id}/");
+        spawn_delete_supabase_objects_batch_best_effort(&state, emoji_storage_paths, &emoji_prefix);
+    }
 
     if let Some(ref prev_icon) = server.icon_url {
         let icon_prefix = format!("server-icons/{server_id}/");

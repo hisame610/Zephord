@@ -326,7 +326,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/v1/servers/{server_id}/emojis/{emoji_id}",
-            delete(emojis::delete_server_emoji),
+            patch(emojis::update_server_emoji).delete(emojis::delete_server_emoji),
         )
         .route("/api/v1/gifs/trending", get(gifs::trending_gifs))
         .route("/api/v1/gifs/search", get(gifs::search_gifs))

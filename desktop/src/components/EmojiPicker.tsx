@@ -19,7 +19,9 @@ import { useAuthStore } from "../stores/authStore";
 import { useChatStore } from "../stores/chatStore";
 import {
   EMPTY_SERVER_EMOJIS,
+  formatCustomEmojiReactionToken,
   formatCustomEmojiToken,
+  isEmojiAnimated,
   parseCustomEmojiToken,
   useEmojiStore,
 } from "../stores/emojiStore";
@@ -524,6 +526,10 @@ export function EmojiGifPicker({
   const emojisById = useEmojiStore((s) => s.emojisById);
   const emojisByServer = useEmojiStore((s) => s.emojisByServer);
   const emojiIdsByServer = useEmojiStore((s) => s.emojiIdsByServer);
+  const loadedServerIds = useEmojiStore((s) => s.loadedServerIds);
+  const hasFetchedMyEmojis = useEmojiStore((s) => s.hasFetchedMyEmojis);
+  const fetchServerEmojis = useEmojiStore((s) => s.fetchServerEmojis);
+  const fetchMyEmojis = useEmojiStore((s) => s.fetchMyEmojis);
   const serverMetaById = useEmojiStore((s) => s.serverMetaById);
 
   const activeServerId = useChatStore((s) => s.activeServerId);
@@ -531,6 +537,23 @@ export function EmojiGifPicker({
   const currentUserId = useAuthStore((s) => s.user?.id);
 
   const resolvedServerId = serverIdProp !== undefined ? serverIdProp : activeServerId;
+  const isServerReactionMode = mode === "reaction" && Boolean(resolvedServerId);
+
+  useEffect(() => {
+    if (resolvedServerId) {
+      if (!loadedServerIds[resolvedServerId]) {
+        void fetchServerEmojis(resolvedServerId);
+      }
+    } else if (!hasFetchedMyEmojis) {
+      void fetchMyEmojis();
+    }
+  }, [
+    resolvedServerId,
+    loadedServerIds,
+    hasFetchedMyEmojis,
+    fetchServerEmojis,
+    fetchMyEmojis,
+  ]);
   const rolePreview = useChatStore((s) => s.rolePreview);
   const currentServerRoles = useChatStore((s) =>
     resolvedServerId
@@ -564,18 +587,29 @@ export function EmojiGifPicker({
       emojis: ServerEmoji[];
     }> = [];
     for (const [serverId, ids] of Object.entries(emojiIdsByServer)) {
+      if (isServerReactionMode && serverId !== resolvedServerId) continue;
       const emojis = ids
         .map((id) => emojisById[id])
         .filter((e): e is ServerEmoji => Boolean(e));
       if (emojis.length === 0) continue;
       sections.push({
         serverId,
-        serverName: serverMetaById[serverId]?.name ?? "Máy chủ",
+        serverName:
+          (serverId === resolvedServerId ? currentServer?.name : undefined) ??
+          serverMetaById[serverId]?.name ??
+          "Máy chủ",
         emojis,
       });
     }
     return sections;
-  }, [emojiIdsByServer, emojisById, serverMetaById]);
+  }, [
+    emojiIdsByServer,
+    emojisById,
+    serverMetaById,
+    isServerReactionMode,
+    resolvedServerId,
+    currentServer?.name,
+  ]);
 
   const matchingCustomEmojis = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -595,15 +629,17 @@ export function EmojiGifPicker({
       }
     }
 
-    for (const section of serverSections) {
-      for (const emoji of section.emojis) {
-        if (seenIds.has(emoji.id)) continue;
-        if (
-          emoji.name.toLowerCase().includes(q) ||
-          section.serverName.toLowerCase().includes(q)
-        ) {
-          results.push({ emoji, serverName: section.serverName });
-          seenIds.add(emoji.id);
+    if (!isServerReactionMode) {
+      for (const section of serverSections) {
+        for (const emoji of section.emojis) {
+          if (seenIds.has(emoji.id)) continue;
+          if (
+            emoji.name.toLowerCase().includes(q) ||
+            section.serverName.toLowerCase().includes(q)
+          ) {
+            results.push({ emoji, serverName: section.serverName });
+            seenIds.add(emoji.id);
+          }
         }
       }
     }
@@ -611,6 +647,7 @@ export function EmojiGifPicker({
   }, [
     searchQuery,
     resolvedServerId,
+    isServerReactionMode,
     currentServerEmojis,
     currentServer?.name,
     serverMetaById,
@@ -627,7 +664,13 @@ export function EmojiGifPicker({
     if (activeTab === "recent") {
       return recentList.filter((item) => {
         const parsed = parseCustomEmojiToken(item);
-        return parsed ? Boolean(emojisById[parsed.id]) : true;
+        if (!parsed) return true;
+        const found = emojisById[parsed.id];
+        if (!found) return false;
+        if (isServerReactionMode && found.server_id !== resolvedServerId) {
+          return false;
+        }
+        return true;
       });
     }
     if (activeTab === "custom") {
@@ -635,19 +678,37 @@ export function EmojiGifPicker({
     }
     const category = EMOJI_CATEGORIES.find((c) => c.id === activeTab);
     return (category ?? EMOJI_CATEGORIES[0]).items.map((item) => item.emoji);
-  }, [searchQuery, activeTab, recentList, emojisById]);
+  }, [
+    searchQuery,
+    activeTab,
+    recentList,
+    emojisById,
+    isServerReactionMode,
+    resolvedServerId,
+  ]);
 
   const handlePick = (emoji: string) => {
+    const parsed = parseCustomEmojiToken(emoji);
+    if (parsed) {
+      const liveEmoji = emojisById[parsed.id];
+      const resolvedToken = liveEmoji ? formatCustomEmojiToken(liveEmoji) : emoji;
+      saveRecentEmoji(resolvedToken);
+      setRecentList((prev) =>
+        [
+          resolvedToken,
+          ...prev.filter((e) => e !== emoji && e !== resolvedToken),
+        ].slice(0, 24),
+      );
+      if (mode === "reaction") {
+        onSelect(formatCustomEmojiReactionToken(parsed.id));
+      } else {
+        onSelect(`${resolvedToken} `);
+      }
+      onClose();
+      return;
+    }
     saveRecentEmoji(emoji);
     setRecentList((prev) => [emoji, ...prev.filter((e) => e !== emoji)].slice(0, 24));
-    if (mode === "reaction") {
-      const parsed = parseCustomEmojiToken(emoji);
-      if (parsed) {
-        onSelect(`custom:${parsed.id}`);
-        onClose();
-        return;
-      }
-    }
     onSelect(emoji);
     onClose();
   };
@@ -658,7 +719,11 @@ export function EmojiGifPicker({
     setRecentList((prev) =>
       [tokenValue, ...prev.filter((e) => e !== tokenValue)].slice(0, 24),
     );
-    onSelect(mode === "reaction" ? `custom:${emoji.id}` : tokenValue);
+    onSelect(
+      mode === "reaction"
+        ? formatCustomEmojiReactionToken(emoji.id)
+        : `${tokenValue} `,
+    );
     onClose();
   };
 
@@ -819,14 +884,19 @@ export function EmojiGifPicker({
                             type="button"
                             title={`:${emoji.name}: (${serverName})`}
                             onClick={() => handlePickCustomEmoji(emoji)}
-                            className="flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-[#2e2246]"
+                            className="relative flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-[#2e2246]"
                           >
                             <img
                               src={emoji.image_url}
                               alt={`:${emoji.name}:`}
+                              loading="lazy"
+                              decoding="async"
                               className="h-6 w-6 object-contain"
                               draggable={false}
                             />
+                            {isEmojiAnimated(emoji) && (
+                              <span className="pointer-events-none absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full bg-[#e879f9]" />
+                            )}
                           </button>
                         ))}
                       </div>
@@ -888,14 +958,19 @@ export function EmojiGifPicker({
                             type="button"
                             title={`:${emoji.name}:`}
                             onClick={() => handlePickCustomEmoji(emoji)}
-                            className="flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-[#2e2246]"
+                            className="relative flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-[#2e2246]"
                           >
                             <img
                               src={emoji.image_url}
                               alt={`:${emoji.name}:`}
+                              loading="lazy"
+                              decoding="async"
                               className="h-6 w-6 object-contain"
                               draggable={false}
                             />
+                            {isEmojiAnimated(emoji) && (
+                              <span className="pointer-events-none absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full bg-[#e879f9]" />
+                            )}
                           </button>
                         ))}
                       </div>
@@ -931,14 +1006,19 @@ export function EmojiGifPicker({
                             type="button"
                             title={`:${emoji.name}:`}
                             onClick={() => handlePickCustomEmoji(emoji)}
-                            className="flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-[#2e2246]"
+                            className="relative flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-[#2e2246]"
                           >
                             <img
                               src={emoji.image_url}
                               alt={`:${emoji.name}:`}
+                              loading="lazy"
+                              decoding="async"
                               className="h-6 w-6 object-contain"
                               draggable={false}
                             />
+                            {isEmojiAnimated(emoji) && (
+                              <span className="pointer-events-none absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full bg-[#e879f9]" />
+                            )}
                           </button>
                         ))}
                       </div>

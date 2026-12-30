@@ -42,10 +42,15 @@ import type {
 } from "../types/api";
 import { Avatar } from "./Avatar";
 import { AuditLogPanel } from "./AuditLogPanel";
-import { ServerEmojisPanel } from "./ServerEmojisPanel";
 import { ZephordColorPicker } from "./ui/ZephordColorPicker";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 import { ZephordSelect } from "./ui/ZephordSelect";
+
+const ServerEmojisPanel = lazy(() =>
+  import("./ServerEmojisPanel").then((m) => ({
+    default: m.ServerEmojisPanel,
+  })),
+);
 
 const TransferOwnershipModal = lazy(() =>
   import("./TransferOwnershipModal").then((m) => ({
@@ -1942,7 +1947,9 @@ export function ServerSettingsModal({
               </div>
             </div>
           ) : activeTab === "emojis" ? (
-            <ServerEmojisPanel serverId={server.id} canManage={canManageEmojis} />
+            <Suspense fallback={null}>
+              <ServerEmojisPanel serverId={server.id} canManage={canManageEmojis} />
+            </Suspense>
           ) : activeTab === "invites" ? (
             <div className="flex-1 overflow-y-auto p-6">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

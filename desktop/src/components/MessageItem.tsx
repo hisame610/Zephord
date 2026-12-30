@@ -18,7 +18,7 @@ import { hasMentionForUser } from "../lib/mentions";
 import { getMemberDisplayName, useChatStore } from "../stores/chatStore";
 import type { Attachment, Message } from "../types/api";
 import { Avatar } from "./Avatar";
-import { ReactionEmoji } from "./CustomEmoji";
+import { InlineEmojiText, ReactionEmoji } from "./CustomEmoji";
 import { QUICK_EMOJIS } from "../lib/quickEmojis";
 
 const EmojiGifPicker = lazy(() =>
@@ -421,7 +421,7 @@ export const MessageItem = memo(function MessageItem({
                 @{replyAuthorName}
               </span>
               <span className="truncate opacity-80">
-                {replyPreviewText}
+                <InlineEmojiText text={replyPreviewText} />
               </span>
             </button>
           )}

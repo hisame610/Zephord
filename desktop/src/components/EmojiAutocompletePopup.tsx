@@ -1,5 +1,10 @@
 import { useMemo } from "react";
-import { formatCustomEmojiToken, useEmojiStore } from "../stores/emojiStore";
+import { useChatStore } from "../stores/chatStore";
+import {
+  formatCustomEmojiToken,
+  isEmojiAnimated,
+  useEmojiStore,
+} from "../stores/emojiStore";
 
 export interface EmojiColonMatch {
   colonIndex: number;
@@ -20,7 +25,7 @@ export function findActiveEmojiColonMatch(
   cursorPos: number,
 ): EmojiColonMatch | null {
   const before = text.slice(0, cursorPos);
-  const match = /(?:^|\s):([a-zA-Z0-9_]{1,32})$/.exec(before);
+  const match = /(?:^|\s):([a-zA-Z0-9_]{2,32})$/.exec(before);
   if (!match) return null;
   const query = match[1];
   const colonIndex = before.length - query.length - 1;
@@ -34,17 +39,20 @@ export function useEmojiAutocompleteOptions(
   const emojisById = useEmojiStore((s) => s.emojisById);
   const emojiIdsByServer = useEmojiStore((s) => s.emojiIdsByServer);
   const serverMetaById = useEmojiStore((s) => s.serverMetaById);
+  const servers = useChatStore((s) => s.servers);
 
   return useMemo(() => {
     if (query === null) return [];
     const q = query.toLowerCase();
+    const serverNameById = new Map(servers.map((s) => [s.id, s.name]));
     const matches: Array<{
       option: EmojiAutocompleteOption;
       score: number;
     }> = [];
 
     for (const [serverId, ids] of Object.entries(emojiIdsByServer)) {
-      const serverName = serverMetaById[serverId]?.name ?? "Máy chủ";
+      const serverName =
+        serverNameById.get(serverId) ?? serverMetaById[serverId]?.name ?? "Máy chủ";
       const isPreferred = Boolean(preferredServerId && serverId === preferredServerId);
 
       for (const id of ids) {
@@ -65,7 +73,7 @@ export function useEmojiAutocompleteOptions(
             id: emoji.id,
             name: emoji.name,
             imageUrl: emoji.image_url,
-            isAnimated: emoji.is_animated,
+            isAnimated: isEmojiAnimated(emoji),
             token: formatCustomEmojiToken(emoji),
             serverName,
           },
@@ -79,7 +87,7 @@ export function useEmojiAutocompleteOptions(
     });
 
     return matches.slice(0, 8).map((m) => m.option);
-  }, [query, preferredServerId, emojisById, emojiIdsByServer, serverMetaById]);
+  }, [query, preferredServerId, emojisById, emojiIdsByServer, serverMetaById, servers]);
 }
 
 interface EmojiAutocompletePopupProps {
@@ -124,6 +132,8 @@ export function EmojiAutocompletePopup({
                 <img
                   src={opt.imageUrl}
                   alt={`:${opt.name}:`}
+                  loading="lazy"
+                  decoding="async"
                   className="h-6 w-6 shrink-0 object-contain"
                   draggable={false}
                 />

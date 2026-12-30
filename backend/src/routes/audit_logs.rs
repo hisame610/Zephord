@@ -121,25 +121,30 @@ pub async fn list_audit_logs(
         .filter(|s| !s.is_empty() && *s != "all")
         .map(str::to_lowercase);
 
-    let (prefix1, prefix2): (Option<String>, Option<String>) = match filter_key.as_deref() {
-        None => (None, None),
-        Some("server") => (Some("server.%".to_string()), None),
-        Some("channel") => (
-            Some("channel.%".to_string()),
-            Some("category.%".to_string()),
-        ),
-        Some("role") => (Some("role.%".to_string()), None),
-        Some("member") => (Some("member.%".to_string()), None),
-        Some("resource") => (
-            Some("emoji.%".to_string()),
-            Some("sound.%".to_string()),
-        ),
-        Some("invite") => (Some("invite.%".to_string()), None),
-        Some(other) => {
-            let clean = other.trim_end_matches('.');
-            (Some(format!("{clean}.%")), None)
-        }
-    };
+    let (prefix1, prefix2, prefix3): (Option<String>, Option<String>, Option<String>) =
+        match filter_key.as_deref() {
+            None => (None, None, None),
+            Some("server") => (Some("server.%".to_string()), None, None),
+            Some("channel") => (
+                Some("channel.%".to_string()),
+                Some("category.%".to_string()),
+                None,
+            ),
+            Some("role") => (Some("role.%".to_string()), None, None),
+            Some("member") => (Some("member.%".to_string()), None, None),
+            Some("resource") => (
+                Some("emoji.%".to_string()),
+                Some("sound.%".to_string()),
+                Some("server.emoji_%".to_string()),
+            ),
+            Some("invite") => (Some("invite.%".to_string()), None, None),
+            Some(other) => {
+                let clean = other.trim_end_matches('.');
+                (Some(format!("{clean}.%")), None, None)
+            }
+        };
+
+    let exclude_server_emoji = filter_key.as_deref() == Some("server");
 
     let (before_ts, before_id): (Option<DateTime<Utc>>, Option<Uuid>) =
         if let Some(raw_before) = query
@@ -203,7 +208,9 @@ pub async fn list_audit_logs(
               $2::TEXT IS NULL
               OR a.action_type LIKE $2
               OR ($3::TEXT IS NOT NULL AND a.action_type LIKE $3)
+              OR ($7::TEXT IS NOT NULL AND a.action_type LIKE $7)
           )
+          AND (NOT $8::BOOL OR a.action_type NOT LIKE 'server.emoji_%')
           AND (
               $4::TIMESTAMPTZ IS NULL
               OR (
@@ -225,6 +232,8 @@ pub async fn list_audit_logs(
     .bind(before_ts)
     .bind(before_id)
     .bind(fetch_limit)
+    .bind(prefix3)
+    .bind(exclude_server_emoji)
     .fetch_all(&state.pool)
     .await?;
 

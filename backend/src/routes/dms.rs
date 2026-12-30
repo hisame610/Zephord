@@ -26,6 +26,9 @@ use crate::{
     },
     routes::{
         channels::{split_around_limits, validate_single_message_cursor},
+        emojis::{
+            ensure_member_can_use_custom_emoji_in_dm, parse_reaction_emoji, ParsedReactionEmoji,
+        },
         friends::{check_block_relationship, ordered_pair, to_public_profile},
         permissions::{group_reactions_for_user, ReactionRow},
         search::{
@@ -2510,12 +2513,8 @@ pub async fn toggle_dm_reaction(
     let channel = load_dm_channel_for_member(&state.pool, dm_channel_id, me).await?;
     ensure_dm_can_interact(&state.pool, &channel, me).await?;
 
-    let emoji = payload.emoji.trim().to_string();
-    if emoji.is_empty() || emoji.chars().count() > 128 {
-        return Err(AppError::BadRequest(
-            "Biểu tượng cảm xúc không hợp lệ.".to_string(),
-        ));
-    }
+    let parsed_emoji = parse_reaction_emoji(&payload.emoji)?;
+    let emoji_token = parsed_emoji.as_token().to_string();
 
     let msg_exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM dm_messages WHERE id = $1 AND dm_channel_id = $2)",
@@ -2538,11 +2537,15 @@ pub async fn toggle_dm_reaction(
     )
     .bind(message_id)
     .bind(me)
-    .bind(&emoji)
+    .bind(&emoji_token)
     .fetch_optional(&state.pool)
     .await?;
 
     if deleted.is_none() {
+        if let ParsedReactionEmoji::Custom { emoji_id, .. } = parsed_emoji {
+            ensure_member_can_use_custom_emoji_in_dm(&state.pool, me, emoji_id).await?;
+        }
+
         sqlx::query(
             r#"
             INSERT INTO dm_reactions (dm_message_id, user_id, emoji)
@@ -2552,7 +2555,7 @@ pub async fn toggle_dm_reaction(
         )
         .bind(message_id)
         .bind(me)
-        .bind(&emoji)
+        .bind(&emoji_token)
         .execute(&state.pool)
         .await?;
     }

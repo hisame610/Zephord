@@ -252,6 +252,7 @@ export interface ServerEmoji {
   server_id: string;
   name: string;
   image_url: string;
+  animated: boolean;
   is_animated: boolean;
   uploaded_by: string | null;
   created_at: string;
@@ -651,8 +652,19 @@ export type ServerWsEvent =
       server_id: string;
     }
   | {
+      type: "server_emoji_created";
+      server_id: string;
+      emoji: ServerEmoji;
+    }
+  | {
       type: "server_emoji_updated";
       server_id: string;
+      emoji?: ServerEmoji;
+    }
+  | {
+      type: "server_emoji_deleted";
+      server_id: string;
+      emoji_id: string;
     }
   | {
       type: "sound_played";

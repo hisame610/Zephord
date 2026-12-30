@@ -64,7 +64,7 @@ import type {
   SearchAuthorSummary,
 } from "../types/api";
 import { Avatar } from "./Avatar";
-import { ReactionEmoji } from "./CustomEmoji";
+import { InlineEmojiText, ReactionEmoji } from "./CustomEmoji";
 import {
   EmojiAutocompletePopup,
   findActiveEmojiColonMatch,
@@ -497,7 +497,7 @@ const DmMessageItem = memo(function DmMessageItem({
                 @{msg.reply_to.sender_display_name}
               </span>
               <span className="truncate opacity-80">
-                {replyPreviewText}
+                <InlineEmojiText text={replyPreviewText} />
               </span>
             </button>
           )}
@@ -1013,6 +1013,9 @@ export function DmChatView() {
   const [draft, setDraft] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
   const [emojiIndex, setEmojiIndex] = useState(0);
+  const [dismissedEmojiMatch, setDismissedEmojiMatch] = useState<string | null>(
+    null,
+  );
   const [replyTo, setReplyTo] = useState<DmMessage | null>(null);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<PendingUploadItem[]>([]);
@@ -1605,9 +1608,21 @@ export function DmChatView() {
     () => findActiveEmojiColonMatch(draft, cursorPos),
     [draft, cursorPos],
   );
-  const emojiOptions = useEmojiAutocompleteOptions(
-    activeEmojiMatch ? activeEmojiMatch.query : null,
+  const emojiMatchKey = activeEmojiMatch
+    ? `${activeEmojiMatch.colonIndex}:${activeEmojiMatch.query}`
+    : null;
+  const isEmojiAutocompleteOpen = Boolean(
+    activeEmojiMatch && emojiMatchKey !== dismissedEmojiMatch,
   );
+  const emojiOptions = useEmojiAutocompleteOptions(
+    isEmojiAutocompleteOpen && activeEmojiMatch
+      ? activeEmojiMatch.query
+      : null,
+  );
+
+  useEffect(() => {
+    setDismissedEmojiMatch(null);
+  }, [draft, cursorPos]);
 
   useEffect(() => {
     setEmojiIndex(0);
@@ -1629,7 +1644,7 @@ export function DmChatView() {
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (emojiOptions.length > 0 && activeEmojiMatch) {
+    if (emojiOptions.length > 0 && isEmojiAutocompleteOpen) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setEmojiIndex((prev) => (prev + 1) % emojiOptions.length);
@@ -1650,7 +1665,7 @@ export function DmChatView() {
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        setCursorPos(0);
+        setDismissedEmojiMatch(emojiMatchKey);
         return;
       }
     }
@@ -2380,10 +2395,12 @@ export function DmChatView() {
                         ? myName
                         : resolveDmSender(replyTo.sender_id).displayName}
                     </strong>
-                    : {formatMessagePreviewText(
-                        replyTo.content,
-                        replyTo.attachments,
-                      )}
+                    : <InlineEmojiText
+                        text={formatMessagePreviewText(
+                          replyTo.content,
+                          replyTo.attachments,
+                        )}
+                      />
                   </span>
                   <button
                     type="button"
@@ -2444,7 +2461,7 @@ export function DmChatView() {
               )}
 
               <div className="relative">
-                {emojiOptions.length > 0 && activeEmojiMatch && (
+                {emojiOptions.length > 0 && isEmojiAutocompleteOpen && (
                   <div className="absolute bottom-full left-0 right-0 z-30">
                     <EmojiAutocompletePopup
                       options={emojiOptions}

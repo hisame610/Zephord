@@ -13,6 +13,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   EMPTY_SERVER_EMOJIS,
+  isEmojiAnimated,
   useEmojiStore,
 } from "../stores/emojiStore";
 import type { ServerEmoji } from "../types/api";
@@ -35,7 +36,7 @@ const COMBINED_CUSTOM_OR_SHORTCODE_REGEX =
 
 function isEmojiOnlyJumbo(
   raw: string,
-  serverEmojiByName: Map<string, ServerEmoji>,
+  emojiByLowerName: Map<string, ServerEmoji>,
 ): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
@@ -48,7 +49,7 @@ function isEmojiOnlyJumbo(
         customCount += 1;
         return "";
       }
-      if (shortName && serverEmojiByName.has(shortName)) {
+      if (shortName && emojiByLowerName.has(shortName.toLowerCase())) {
         customCount += 1;
         return "";
       }
@@ -79,11 +80,13 @@ function isEmojiOnlyJumbo(
 
 function preprocessRichTokensOutsideCode(
   raw: string,
-  serverEmojiByName: Map<string, ServerEmoji>,
+  emojiByLowerName: Map<string, ServerEmoji>,
 ): string {
-  // Split out fenced code blocks and inline code spans so __, <:name:id>, and :name: inside code stay literal
-  const codeSegments = raw.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
-  return codeSegments
+  // Split out fenced code blocks, inline code spans, and URLs so __, <:name:id>, and :name: inside them stay literal
+  const protectedSegments = raw.split(
+    /(```[\s\S]*?```|`[^`\n]+`|https?:\/\/[^\s<>`]+)/g,
+  );
+  return protectedSegments
     .map((segment, idx) => {
       if (idx % 2 === 1) return segment;
       return segment
@@ -100,9 +103,9 @@ function preprocessRichTokensOutsideCode(
               return `${EMOJI_START}${animated}:${name}:${id}${EMOJI_END}`;
             }
             if (shortName) {
-              const matched = serverEmojiByName.get(shortName);
+              const matched = emojiByLowerName.get(shortName.toLowerCase());
               if (matched) {
-                return `${EMOJI_START}${matched.is_animated ? "a" : ""}:${matched.name}:${matched.id}${EMOJI_END}`;
+                return `${EMOJI_START}${isEmojiAnimated(matched) ? "a" : ""}:${matched.name}:${matched.id}${EMOJI_END}`;
               }
             }
             return full;
@@ -117,10 +120,10 @@ function preprocessRichTokensOutsideCode(
 }
 
 function SpoilerSpan({
-  text,
+  children,
   isSelf,
 }: {
-  text: string;
+  children: ReactNode;
   isSelf?: boolean;
 }) {
   const [revealed, setRevealed] = useState(false);
@@ -141,7 +144,7 @@ function SpoilerSpan({
           : "cursor-pointer select-none bg-[#0f0b16] text-transparent hover:bg-[#161122]"
       }`}
     >
-      <span className={revealed ? "" : "blur-[3px]"}>{text}</span>
+      <span className={revealed ? "" : "blur-[3px]"}>{children}</span>
     </button>
   );
 }
@@ -278,12 +281,11 @@ function formatTextWithRichTokens(
       token.endsWith("||") &&
       token.length > 4
     ) {
+      const inner = token.slice(2, -2);
       parts.push(
-        <SpoilerSpan
-          key={`${matchIndex}-sp`}
-          text={token.slice(2, -2)}
-          isSelf={isSelf}
-        />,
+        <SpoilerSpan key={`${matchIndex}-sp`} isSelf={isSelf}>
+          {formatTextWithRichTokens(inner, currentUsername, isSelf, isJumbo)}
+        </SpoilerSpan>,
       );
     } else if (token.startsWith("@")) {
       const target = token.slice(1).toLowerCase();
@@ -359,30 +361,33 @@ export const MessageContent = memo(function MessageContent({
   isSelf = false,
   serverId = null,
 }: MessageContentProps) {
+  const emojisById = useEmojiStore((s) => s.emojisById);
   const serverEmojis = useEmojiStore(
     (s) =>
       (serverId ? s.emojisByServer[serverId] : undefined) ??
       EMPTY_SERVER_EMOJIS,
   );
 
-  const serverEmojiByName = useMemo(() => {
+  const emojiByLowerName = useMemo(() => {
     const map = new Map<string, ServerEmoji>();
-    for (const emoji of serverEmojis) {
-      if (!map.has(emoji.name)) {
-        map.set(emoji.name, emoji);
+    const source = serverId ? serverEmojis : Object.values(emojisById);
+    for (const emoji of source) {
+      const key = emoji.name.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, emoji);
       }
     }
     return map;
-  }, [serverEmojis]);
+  }, [serverId, serverEmojis, emojisById]);
 
   const isJumbo = useMemo(
-    () => isEmojiOnlyJumbo(content, serverEmojiByName),
-    [content, serverEmojiByName],
+    () => isEmojiOnlyJumbo(content, emojiByLowerName),
+    [content, emojiByLowerName],
   );
 
   const preparedContent = useMemo(
-    () => preprocessRichTokensOutsideCode(content, serverEmojiByName),
-    [content, serverEmojiByName],
+    () => preprocessRichTokensOutsideCode(content, emojiByLowerName),
+    [content, emojiByLowerName],
   );
 
   const components = useMemo(
@@ -425,6 +430,30 @@ export const MessageContent = memo(function MessageContent({
       li: ({ children }: ComponentPropsWithoutRef<"li">) => (
         <li>{decorateChildren(children, currentUsername, isSelf)}</li>
       ),
+      h1: ({ children }: ComponentPropsWithoutRef<"h1">) => (
+        <h1>{decorateChildren(children, currentUsername, isSelf)}</h1>
+      ),
+      h2: ({ children }: ComponentPropsWithoutRef<"h2">) => (
+        <h2>{decorateChildren(children, currentUsername, isSelf)}</h2>
+      ),
+      h3: ({ children }: ComponentPropsWithoutRef<"h3">) => (
+        <h3>{decorateChildren(children, currentUsername, isSelf)}</h3>
+      ),
+      h4: ({ children }: ComponentPropsWithoutRef<"h4">) => (
+        <h4>{decorateChildren(children, currentUsername, isSelf)}</h4>
+      ),
+      h5: ({ children }: ComponentPropsWithoutRef<"h5">) => (
+        <h5>{decorateChildren(children, currentUsername, isSelf)}</h5>
+      ),
+      h6: ({ children }: ComponentPropsWithoutRef<"h6">) => (
+        <h6>{decorateChildren(children, currentUsername, isSelf)}</h6>
+      ),
+      td: ({ children }: ComponentPropsWithoutRef<"td">) => (
+        <td>{decorateChildren(children, currentUsername, isSelf)}</td>
+      ),
+      th: ({ children }: ComponentPropsWithoutRef<"th">) => (
+        <th>{decorateChildren(children, currentUsername, isSelf)}</th>
+      ),
       a: ({ href, children }: ComponentPropsWithoutRef<"a">) => (
         <a
           href={href}
@@ -434,7 +463,7 @@ export const MessageContent = memo(function MessageContent({
             isSelf ? "text-white hover:text-white/85" : "text-[#e879f9] hover:text-[#f0abfc]"
           }`}
         >
-          {children}
+          {decorateChildren(children, currentUsername, isSelf)}
         </a>
       ),
       pre: MarkdownPre,

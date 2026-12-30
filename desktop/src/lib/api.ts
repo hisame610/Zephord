@@ -1171,12 +1171,20 @@ export const api = {
     return request<MyServerEmoji[]>("/api/v1/emojis/mine", {}, token);
   },
 
-  listServerEmojis(token: string, serverId: string): Promise<ServerEmoji[]> {
+  getMyEmojis(token: string): Promise<MyServerEmoji[]> {
+    return this.listMyEmojis(token);
+  },
+
+  getServerEmojis(token: string, serverId: string): Promise<ServerEmoji[]> {
     return request<ServerEmoji[]>(
       `/api/v1/servers/${serverId}/emojis`,
       {},
       token,
     );
+  },
+
+  listServerEmojis(token: string, serverId: string): Promise<ServerEmoji[]> {
+    return this.getServerEmojis(token, serverId);
   },
 
   uploadServerEmoji(
@@ -1193,6 +1201,22 @@ export const api = {
       {
         method: "POST",
         body: formData,
+      },
+      token,
+    );
+  },
+
+  updateServerEmoji(
+    token: string,
+    serverId: string,
+    emojiId: string,
+    name: string,
+  ): Promise<ServerEmoji> {
+    return request<ServerEmoji>(
+      `/api/v1/servers/${serverId}/emojis/${emojiId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ name: name.trim() }),
       },
       token,
     );

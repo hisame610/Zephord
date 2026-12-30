@@ -111,7 +111,9 @@ function localDateBoundaryIso(
 }
 
 function buildSnippet(content: string, query: string): string {
-  const normalized = content.trim();
+  const normalized = content
+    .replace(/<a?:([a-zA-Z0-9_]{2,32}):[0-9a-fA-F-]{36}>/g, ":$1:")
+    .trim();
   if (!normalized) return "";
   const maxLen = 180;
   if (normalized.length <= maxLen) return normalized;

@@ -33,6 +33,36 @@ const BLOCKED_EXTENSIONS: &[&str] = &[
     "hta", "lnk", "js", "jse", "vbe", "wsf", "wsh", "com", "pif", "reg",
 ];
 
+pub fn is_animated_webp(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return false;
+    }
+    let mut offset = 12usize;
+    while let Some(header) = bytes.get(offset..offset + 8) {
+        let fourcc = &header[0..4];
+        let chunk_len =
+            u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let payload_start = offset + 8;
+        if fourcc == b"ANIM" || fourcc == b"ANMF" {
+            return true;
+        }
+        if fourcc == b"VP8X"
+            && chunk_len >= 1
+            && bytes
+                .get(payload_start)
+                .is_some_and(|flags| (flags & 0x02) != 0)
+        {
+            return true;
+        }
+        let padded_len = chunk_len.saturating_add(chunk_len & 1);
+        match payload_start.checked_add(padded_len) {
+            Some(next) if next > offset => offset = next,
+            _ => break,
+        }
+    }
+    false
+}
+
 pub fn detect_image_magic(bytes: &[u8]) -> Option<(&'static str, &'static str, bool)> {
     if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
         return Some(("image/png", "png", false));
@@ -44,11 +74,71 @@ pub fn detect_image_magic(bytes: &[u8]) -> Option<(&'static str, &'static str, b
         return Some(("image/gif", "gif", true));
     }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        let is_animated =
-            bytes.len() >= 21 && &bytes[12..16] == b"VP8X" && (bytes[20] & 0x02) != 0;
-        return Some(("image/webp", "webp", is_animated));
+        return Some(("image/webp", "webp", is_animated_webp(bytes)));
     }
     None
+}
+
+pub fn detect_emoji_image_magic(bytes: &[u8]) -> Option<(&'static str, &'static str, bool)> {
+    if looks_like_html_or_svg_payload(bytes) {
+        return None;
+    }
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some(("image/png", "png", false));
+    }
+    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        return Some(("image/gif", "gif", true));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(("image/webp", "webp", is_animated_webp(bytes)));
+    }
+    None
+}
+
+pub fn validate_emoji_image_bytes(
+    bytes: &[u8],
+) -> AppResult<(&'static str, &'static str, bool)> {
+    detect_emoji_image_magic(bytes).ok_or_else(|| {
+        AppError::BadRequest(
+            "Ảnh emoji không hợp lệ. Chỉ chấp nhận tệp ảnh thật định dạng PNG, WebP hoặc GIF."
+                .to_string(),
+        )
+    })
+}
+
+pub async fn acquire_upload_slot(
+    state: &AppState,
+    user_id: Uuid,
+) -> AppResult<tokio::sync::SemaphorePermit<'static>> {
+    state.check_upload_rate_limit(
+        user_id,
+        20,
+        std::time::Duration::from_secs(60),
+    )?;
+    UPLOAD_SEMAPHORE
+        .acquire()
+        .await
+        .map_err(|_| AppError::Internal(anyhow!("Upload semaphore closed")))
+}
+
+pub async fn read_multipart_field_bounded(
+    mut field: axum::extract::multipart::Field<'_>,
+    max_bytes: usize,
+    exceed_msg_vi: &str,
+    read_err_prefix_vi: &str,
+) -> AppResult<axum::body::Bytes> {
+    let mut buf = Vec::with_capacity(max_bytes.min(32 * 1024));
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|err| AppError::BadRequest(format!("{read_err_prefix_vi}: {err}")))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AppError::BadRequest(exceed_msg_vi.to_string()));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(axum::body::Bytes::from(buf))
 }
 
 pub fn detect_audio_magic(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
@@ -368,15 +458,128 @@ pub fn validate_project_storage_url(
     Ok(trimmed.to_string())
 }
 
-pub fn spawn_delete_supabase_object_if_owned(
+async fn delete_supabase_object_http(
+    client: &reqwest::Client,
+    supabase_url: &str,
+    service_key: &str,
+    bucket: &str,
+    object_path: &str,
+) {
+    let delete_url = format!(
+        "{}/storage/v1/object/{}/{}",
+        supabase_url.trim_end_matches('/'),
+        bucket,
+        object_path
+    );
+    match client
+        .delete(&delete_url)
+        .header("apikey", service_key)
+        .header("Authorization", format!("Bearer {service_key}"))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 404 => {}
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            tracing::warn!(
+                object_path = %object_path,
+                status = %status,
+                body = %body,
+                "Không thể xóa tệp đơn lẻ trên Supabase Storage"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                object_path = %object_path,
+                error = %err,
+                "Lỗi kết nối khi xóa tệp đơn lẻ trên Supabase Storage"
+            );
+        }
+    }
+}
+
+pub fn spawn_delete_supabase_object_by_path(
     state: &AppState,
-    file_url: &str,
+    raw_object_path: &str,
     allowed_prefixes: &[&str],
 ) {
     let (Some(supabase_url), Some(service_key)) = (
         state.config.supabase_url.as_deref(),
         state.config.supabase_service_key.as_deref(),
     ) else {
+        return;
+    };
+
+    let object_path = raw_object_path.trim().split(['?', '#']).next().unwrap_or("");
+    if object_path.is_empty() || object_path.contains("..") {
+        return;
+    }
+    if !allowed_prefixes
+        .iter()
+        .any(|prefix| object_path.starts_with(prefix))
+    {
+        return;
+    }
+
+    let client = state.http_client.clone();
+    let base_url = supabase_url.to_string();
+    let key = service_key.to_string();
+    let bucket = state.config.supabase_bucket.clone();
+    let owned_path = object_path.to_string();
+
+    tokio::spawn(async move {
+        delete_supabase_object_http(&client, &base_url, &key, &bucket, &owned_path).await;
+    });
+}
+
+pub fn spawn_delete_supabase_objects_batch_best_effort(
+    state: &AppState,
+    raw_paths: Vec<String>,
+    allowed_prefix: &str,
+) {
+    let (Some(supabase_url), Some(service_key)) = (
+        state.config.supabase_url.as_deref(),
+        state.config.supabase_service_key.as_deref(),
+    ) else {
+        return;
+    };
+
+    let valid_paths: Vec<String> = raw_paths
+        .into_iter()
+        .filter_map(|raw| {
+            let clean = raw.trim().split(['?', '#']).next().unwrap_or("").to_string();
+            if clean.is_empty() || clean.contains("..") || !clean.starts_with(allowed_prefix) {
+                None
+            } else {
+                Some(clean)
+            }
+        })
+        .take(50)
+        .collect();
+
+    if valid_paths.is_empty() {
+        return;
+    }
+
+    let client = state.http_client.clone();
+    let base_url = supabase_url.to_string();
+    let key = service_key.to_string();
+    let bucket = state.config.supabase_bucket.clone();
+
+    tokio::spawn(async move {
+        for path in valid_paths {
+            delete_supabase_object_http(&client, &base_url, &key, &bucket, &path).await;
+        }
+    });
+}
+
+pub fn spawn_delete_supabase_object_if_owned(
+    state: &AppState,
+    file_url: &str,
+    allowed_prefixes: &[&str],
+) {
+    let Some(supabase_url) = state.config.supabase_url.as_deref() else {
         return;
     };
 
@@ -390,55 +593,7 @@ pub fn spawn_delete_supabase_object_if_owned(
     let Some(raw_object_path) = file_url.trim().strip_prefix(&public_prefix) else {
         return;
     };
-    let object_path = raw_object_path.split(['?', '#']).next().unwrap_or("");
-    if object_path.is_empty() || object_path.contains("..") {
-        return;
-    }
-    if !allowed_prefixes
-        .iter()
-        .any(|prefix| object_path.starts_with(prefix))
-    {
-        return;
-    }
-
-    let delete_url = format!(
-        "{}/storage/v1/object/{}/{}",
-        supabase_url.trim_end_matches('/'),
-        bucket,
-        object_path
-    );
-    let client = state.http_client.clone();
-    let key = service_key.to_string();
-    let path_for_log = object_path.to_string();
-
-    tokio::spawn(async move {
-        match client
-            .delete(&delete_url)
-            .header("apikey", &key)
-            .header("Authorization", format!("Bearer {key}"))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 404 => {}
-            Ok(resp) => {
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                tracing::warn!(
-                    object_path = %path_for_log,
-                    status = %status,
-                    body = %body,
-                    "Không thể xóa tệp đơn lẻ trên Supabase Storage"
-                );
-            }
-            Err(err) => {
-                tracing::warn!(
-                    object_path = %path_for_log,
-                    error = %err,
-                    "Lỗi kết nối khi xóa tệp đơn lẻ trên Supabase Storage"
-                );
-            }
-        }
-    });
+    spawn_delete_supabase_object_by_path(state, raw_object_path, allowed_prefixes);
 }
 
 fn sanitize_filename(raw: &str) -> String {
@@ -530,15 +685,7 @@ pub async fn upload_file(
     auth_user: AuthUser,
     mut multipart: Multipart,
 ) -> AppResult<(StatusCode, Json<Attachment>)> {
-    state.check_upload_rate_limit(
-        auth_user.user_id,
-        20,
-        std::time::Duration::from_secs(60),
-    )?;
-    let _permit = UPLOAD_SEMAPHORE
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal(anyhow!("Upload semaphore closed")))?;
+    let _permit = acquire_upload_slot(&state, auth_user.user_id).await?;
 
     let mut file_data: Option<(String, String, axum::body::Bytes)> = None;
 

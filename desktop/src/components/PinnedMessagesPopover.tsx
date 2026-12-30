@@ -69,6 +69,7 @@ export function PinnedMessagesPopover({
   );
   const currentAvatarUrl = useAuthStore((s) => s.user?.avatar_url ?? null);
 
+  const activeServerId = useChatStore((s) => s.activeServerId);
   const activeServer = useChatStore((s) =>
     s.activeServerId
       ? (s.servers.find((srv) => srv.id === s.activeServerId) ?? null)
@@ -310,6 +311,7 @@ export function PinnedMessagesPopover({
                     <MessageContent
                       content={msg.content}
                       currentUsername={currentUsername}
+                      serverId={isDmMode ? null : activeServerId}
                     />
                   )
                 )}

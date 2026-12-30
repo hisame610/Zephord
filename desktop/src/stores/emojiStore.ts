@@ -13,10 +13,38 @@ export const CUSTOM_EMOJI_TOKEN_REGEX =
 export const CUSTOM_EMOJI_GLOBAL_REGEX =
   /<(a?):([a-zA-Z0-9_]{2,32}):([0-9a-fA-F-]{36})>/g;
 
+export const CUSTOM_EMOJI_REACTION_TOKEN_REGEX =
+  /^ce:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+export function formatCustomEmojiReactionToken(emojiId: string): string {
+  return `ce:${emojiId.trim().toLowerCase()}`;
+}
+
+export function parseCustomEmojiReactionToken(raw: string): string | null {
+  const match = CUSTOM_EMOJI_REACTION_TOKEN_REGEX.exec(raw.trim());
+  return match ? match[1].toLowerCase() : null;
+}
+
+export function isEmojiAnimated(
+  emoji: Pick<ServerEmoji, "animated" | "is_animated"> | null | undefined,
+): boolean {
+  if (!emoji) return false;
+  return emoji.animated ?? emoji.is_animated ?? false;
+}
+
+function normalizeServerEmoji(raw: ServerEmoji): ServerEmoji {
+  const animated = raw.animated ?? raw.is_animated ?? false;
+  return {
+    ...raw,
+    animated,
+    is_animated: animated,
+  };
+}
+
 export function formatCustomEmojiToken(
-  emoji: Pick<ServerEmoji, "id" | "name" | "is_animated">,
+  emoji: Pick<ServerEmoji, "id" | "name" | "animated" | "is_animated">,
 ): string {
-  return `<${emoji.is_animated ? "a" : ""}:${emoji.name}:${emoji.id}>`;
+  return `<${isEmojiAnimated(emoji) ? "a" : ""}:${emoji.name}:${emoji.id}>`;
 }
 
 export function parseCustomEmojiToken(
@@ -38,10 +66,10 @@ export interface ServerEmojiMeta {
 
 interface EmojiState {
   emojisById: Record<string, ServerEmoji>;
-  emojiById: Record<string, ServerEmoji>;
   emojisByServer: Record<string, ServerEmoji[]>;
   emojiIdsByServer: Record<string, string[]>;
   loadedServerIds: Record<string, boolean>;
+  hasFetchedMyEmojis: boolean;
   serverMetaById: Record<string, ServerEmojiMeta>;
   isLoading: boolean;
   error: string | null;
@@ -56,16 +84,29 @@ interface EmojiState {
     name: string,
     file: File,
   ) => Promise<ServerEmoji>;
+  renameEmoji: (
+    token: string | null | undefined,
+    serverId: string,
+    emojiId: string,
+    name: string,
+  ) => Promise<ServerEmoji>;
   deleteServerEmoji: (serverId: string, emojiId: string) => Promise<void>;
+  upsertEmoji: (serverId: string, emoji: ServerEmoji) => void;
+  onEmojiCreated: (serverId: string, emoji: ServerEmoji) => void;
+  onEmojiUpdated: (serverId: string, emoji: ServerEmoji) => void;
+  onEmojiDeleted: (serverId: string, emojiId: string) => void;
+  removeServerEmojis: (serverId: string) => void;
+  getEmojiById: (id: string) => ServerEmoji | undefined;
+  getEmojiByName: (serverId: string, name: string) => ServerEmoji | undefined;
   clear: () => void;
 }
 
-export const useEmojiStore = create<EmojiState>((set) => ({
+export const useEmojiStore = create<EmojiState>((set, get) => ({
   emojisById: {},
-  emojiById: {},
   emojisByServer: {},
   emojiIdsByServer: {},
   loadedServerIds: {},
+  hasFetchedMyEmojis: false,
   serverMetaById: {},
   isLoading: false,
   error: null,
@@ -75,10 +116,10 @@ export const useEmojiStore = create<EmojiState>((set) => ({
     if (!token) {
       set({
         emojisById: {},
-        emojiById: {},
         emojisByServer: {},
         emojiIdsByServer: {},
         loadedServerIds: {},
+        hasFetchedMyEmojis: false,
         serverMetaById: {},
         isLoading: false,
         error: null,
@@ -96,15 +137,16 @@ export const useEmojiStore = create<EmojiState>((set) => ({
       const serverMetaById: Record<string, ServerEmojiMeta> = {};
 
       for (const item of items) {
-        const emoji: ServerEmoji = {
+        const emoji = normalizeServerEmoji({
           id: item.id,
           server_id: item.server_id,
           name: item.name,
           image_url: item.image_url,
-          is_animated: item.is_animated,
+          animated: item.animated ?? item.is_animated ?? false,
+          is_animated: item.is_animated ?? item.animated ?? false,
           uploaded_by: item.uploaded_by,
           created_at: item.created_at,
-        };
+        });
         emojisById[item.id] = emoji;
 
         if (!emojisByServer[item.server_id]) {
@@ -128,10 +170,10 @@ export const useEmojiStore = create<EmojiState>((set) => ({
 
       set({
         emojisById,
-        emojiById: emojisById,
         emojisByServer,
         emojiIdsByServer,
         loadedServerIds,
+        hasFetchedMyEmojis: true,
         serverMetaById,
         isLoading: false,
         error: null,
@@ -152,7 +194,8 @@ export const useEmojiStore = create<EmojiState>((set) => ({
     if (!token || !serverId) return;
 
     try {
-      const items = await api.listServerEmojis(token, serverId);
+      const rawItems = await api.getServerEmojis(token, serverId);
+      const items = rawItems.map(normalizeServerEmoji);
       set((state) => {
         const nextById = { ...state.emojisById };
         const prevIds = state.emojiIdsByServer[serverId] ?? [];
@@ -166,7 +209,6 @@ export const useEmojiStore = create<EmojiState>((set) => ({
         }
         return {
           emojisById: nextById,
-          emojiById: nextById,
           emojisByServer: {
             ...state.emojisByServer,
             [serverId]: items,
@@ -192,38 +234,24 @@ export const useEmojiStore = create<EmojiState>((set) => ({
       throw new Error("Bạn chưa đăng nhập.");
     }
 
-    const created = await api.uploadServerEmoji(token, serverId, name, file);
-    set((state) => {
-      const prevIds = state.emojiIdsByServer[serverId] ?? [];
-      const nextIds = prevIds.includes(created.id)
-        ? prevIds
-        : [created.id, ...prevIds];
-      const prevList = state.emojisByServer[serverId] ?? [];
-      const nextList = prevList.some((e) => e.id === created.id)
-        ? prevList
-        : [created, ...prevList];
-      const nextById = {
-        ...state.emojisById,
-        [created.id]: created,
-      };
-      return {
-        emojisById: nextById,
-        emojiById: nextById,
-        emojisByServer: {
-          ...state.emojisByServer,
-          [serverId]: nextList,
-        },
-        emojiIdsByServer: {
-          ...state.emojiIdsByServer,
-          [serverId]: nextIds,
-        },
-        loadedServerIds: {
-          ...state.loadedServerIds,
-          [serverId]: true,
-        },
-      };
-    });
+    const created = normalizeServerEmoji(
+      await api.uploadServerEmoji(token, serverId, name, file),
+    );
+    get().upsertEmoji(serverId, created);
     return created;
+  },
+
+  renameEmoji: async (tokenOverride, serverId, emojiId, name) => {
+    const token = tokenOverride ?? useAuthStore.getState().token;
+    if (!token) {
+      throw new Error("Bạn chưa đăng nhập.");
+    }
+
+    const updated = normalizeServerEmoji(
+      await api.updateServerEmoji(token, serverId, emojiId, name),
+    );
+    get().onEmojiUpdated(serverId, updated);
+    return updated;
   },
 
   deleteServerEmoji: async (serverId, emojiId) => {
@@ -233,37 +261,130 @@ export const useEmojiStore = create<EmojiState>((set) => ({
     }
 
     await api.deleteServerEmoji(token, serverId, emojiId);
+    get().onEmojiDeleted(serverId, emojiId);
+  },
+
+  upsertEmoji: (serverId, rawEmoji) => {
+    const emoji = normalizeServerEmoji(rawEmoji);
+    const targetServerId = serverId || emoji.server_id;
     set((state) => {
-      const nextById = { ...state.emojisById };
-      delete nextById[emojiId];
+      const prevIds = state.emojiIdsByServer[targetServerId] ?? [];
+      const nextIds = prevIds.includes(emoji.id)
+        ? prevIds
+        : [emoji.id, ...prevIds];
 
-      const prevIds = state.emojiIdsByServer[serverId] ?? [];
-      const nextIds = prevIds.filter((id) => id !== emojiId);
-      const prevList = state.emojisByServer[serverId] ?? [];
-      const nextList = prevList.filter((e) => e.id !== emojiId);
+      const prevList = state.emojisByServer[targetServerId] ?? [];
+      const existsInList = prevList.some((e) => e.id === emoji.id);
+      const nextList = existsInList
+        ? prevList.map((e) => (e.id === emoji.id ? emoji : e))
+        : [emoji, ...prevList];
 
+      const nextById = {
+        ...state.emojisById,
+        [emoji.id]: emoji,
+      };
       return {
         emojisById: nextById,
-        emojiById: nextById,
         emojisByServer: {
           ...state.emojisByServer,
-          [serverId]: nextList,
+          [targetServerId]: nextList,
         },
         emojiIdsByServer: {
           ...state.emojiIdsByServer,
-          [serverId]: nextIds,
+          [targetServerId]: nextIds,
+        },
+        loadedServerIds: {
+          ...state.loadedServerIds,
+          [targetServerId]: true,
         },
       };
     });
   },
 
+  onEmojiCreated: (serverId, emoji) => {
+    get().upsertEmoji(serverId, emoji);
+  },
+
+  onEmojiUpdated: (serverId, emoji) => {
+    get().upsertEmoji(serverId, emoji);
+  },
+
+  onEmojiDeleted: (serverId, emojiId) => {
+    set((state) => {
+      const existing = state.emojisById[emojiId];
+      const targetServerId = serverId || existing?.server_id || "";
+      const nextById = { ...state.emojisById };
+      delete nextById[emojiId];
+
+      if (!targetServerId) {
+        return {
+          emojisById: nextById,
+        };
+      }
+
+      const prevIds = state.emojiIdsByServer[targetServerId] ?? [];
+      const nextIds = prevIds.filter((id) => id !== emojiId);
+      const prevList = state.emojisByServer[targetServerId] ?? [];
+      const nextList = prevList.filter((e) => e.id !== emojiId);
+
+      return {
+        emojisById: nextById,
+        emojisByServer: {
+          ...state.emojisByServer,
+          [targetServerId]: nextList,
+        },
+        emojiIdsByServer: {
+          ...state.emojiIdsByServer,
+          [targetServerId]: nextIds,
+        },
+      };
+    });
+  },
+
+  removeServerEmojis: (serverId) => {
+    if (!serverId) return;
+    set((state) => {
+      const nextById = { ...state.emojisById };
+      const prevIds = state.emojiIdsByServer[serverId] ?? [];
+      for (const id of prevIds) {
+        delete nextById[id];
+      }
+      for (const [id, emoji] of Object.entries(nextById)) {
+        if (emoji.server_id === serverId) {
+          delete nextById[id];
+        }
+      }
+      const { [serverId]: _removedList, ...nextByServer } = state.emojisByServer;
+      const { [serverId]: _removedIds, ...nextIdsByServer } = state.emojiIdsByServer;
+      const { [serverId]: _removedLoaded, ...nextLoaded } = state.loadedServerIds;
+      const { [serverId]: _removedMeta, ...nextMeta } = state.serverMetaById;
+      return {
+        emojisById: nextById,
+        emojisByServer: nextByServer,
+        emojiIdsByServer: nextIdsByServer,
+        loadedServerIds: nextLoaded,
+        serverMetaById: nextMeta,
+      };
+    });
+  },
+
+  getEmojiById: (id) => get().emojisById[id],
+
+  getEmojiByName: (serverId, name) => {
+    const lower = name.trim().toLowerCase();
+    if (!lower) return undefined;
+    const list = get().emojisByServer[serverId];
+    if (!list) return undefined;
+    return list.find((e) => e.name.toLowerCase() === lower);
+  },
+
   clear: () => {
     set({
       emojisById: {},
-      emojiById: {},
       emojisByServer: {},
       emojiIdsByServer: {},
       loadedServerIds: {},
+      hasFetchedMyEmojis: false,
       serverMetaById: {},
       isLoading: false,
       error: null,

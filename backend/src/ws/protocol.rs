@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::models::{
     channel::{CategoryPositionItem, CategoryResponse, Channel, ChannelReorderItem},
     dm::{DmChannelResponse, DmMessageResponse, FriendshipItemResponse},
+    emoji::ServerEmojiResponse,
     message::{MessageReactionSummary, MessageResponse},
     notification::NotificationActor,
     poll::PollOptionCount,
@@ -260,8 +261,17 @@ pub enum ServerWsEvent {
     SoundboardUpdated {
         server_id: Uuid,
     },
+    ServerEmojiCreated {
+        server_id: Uuid,
+        emoji: ServerEmojiResponse,
+    },
     ServerEmojiUpdated {
         server_id: Uuid,
+        emoji: ServerEmojiResponse,
+    },
+    ServerEmojiDeleted {
+        server_id: Uuid,
+        emoji_id: Uuid,
     },
     SoundPlayed {
         server_id: Uuid,

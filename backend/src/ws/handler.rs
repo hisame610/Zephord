@@ -26,6 +26,7 @@ use crate::{
     },
     routes::{
         dms::end_dm_calls_for_user,
+        emojis::{ensure_server_custom_emoji_exists, parse_reaction_emoji, ParsedReactionEmoji},
         permissions::{
             fetch_message_response, fetch_reactions_rows, get_channel_viewer_ids,
             get_viewable_channel_ids_for_user, group_reactions_for_user,
@@ -1011,12 +1012,8 @@ async fn handle_client_event(
             emoji,
             client_temp_id: _,
         } => {
-            let emoji = emoji.trim().to_string();
-            if emoji.is_empty() || emoji.chars().count() > 128 {
-                return Err(AppError::BadRequest(
-                    "Emoji không hợp lệ.".to_string(),
-                ));
-            }
+            let parsed_emoji = parse_reaction_emoji(&emoji)?;
+            let emoji_token = parsed_emoji.as_token().to_string();
 
             let ((channel, ctx, ch_perms), message_exists) = tokio::try_join!(
                 load_channel_perm_context(&state.pool, channel_id, user_id),
@@ -1044,40 +1041,39 @@ async fn handle_client_event(
                 ));
             }
 
-            if has_permission(ch_perms, perm::ADD_REACTIONS) {
+            let deleted = sqlx::query(
+                "DELETE FROM message_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3",
+            )
+            .bind(message_id)
+            .bind(user_id)
+            .bind(&emoji_token)
+            .execute(&state.pool)
+            .await?;
+
+            if deleted.rows_affected() == 0 {
+                if !has_permission(ch_perms, perm::ADD_REACTIONS) {
+                    return Err(AppError::Forbidden(
+                        "Bạn không có quyền thả cảm xúc trong kênh này.".to_string(),
+                    ));
+                }
+
+                if let ParsedReactionEmoji::Custom { emoji_id, .. } = parsed_emoji {
+                    ensure_server_custom_emoji_exists(&state.pool, channel.server_id, emoji_id)
+                        .await?;
+                }
+
                 sqlx::query(
                     r#"
-                    WITH deleted AS (
-                        DELETE FROM message_reactions
-                        WHERE message_id = $1 AND user_id = $2 AND emoji = $3
-                        RETURNING message_id
-                    )
                     INSERT INTO message_reactions (message_id, user_id, emoji)
-                    SELECT $1, $2, $3
-                    WHERE NOT EXISTS (SELECT 1 FROM deleted)
+                    VALUES ($1, $2, $3)
                     ON CONFLICT (message_id, user_id, emoji) DO NOTHING
                     "#,
                 )
                 .bind(message_id)
                 .bind(user_id)
-                .bind(&emoji)
+                .bind(&emoji_token)
                 .execute(&state.pool)
                 .await?;
-            } else {
-                let deleted = sqlx::query(
-                    "DELETE FROM message_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3",
-                )
-                .bind(message_id)
-                .bind(user_id)
-                .bind(&emoji)
-                .execute(&state.pool)
-                .await?;
-
-                if deleted.rows_affected() == 0 {
-                    return Err(AppError::Forbidden(
-                        "Bạn không có quyền thả cảm xúc trong kênh này.".to_string(),
-                    ));
-                }
             }
 
             let message_ids = [message_id];

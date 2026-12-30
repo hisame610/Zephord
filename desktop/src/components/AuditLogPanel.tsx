@@ -60,6 +60,12 @@ function formatDurationVietnamese(seconds: number): string {
 }
 
 function getActionBadge(actionType: string) {
+  if (actionType.startsWith("server.emoji_") || actionType.startsWith("emoji.")) {
+    return {
+      icon: Smile,
+      className: "border-pink-500/35 bg-pink-500/15 text-pink-300",
+    };
+  }
   if (actionType === "server.ownership_transfer") {
     return {
       icon: Crown,
@@ -106,12 +112,6 @@ function getActionBadge(actionType: string) {
     return {
       icon: UserCheck,
       className: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
-    };
-  }
-  if (actionType.startsWith("emoji.")) {
-    return {
-      icon: Smile,
-      className: "border-pink-500/35 bg-pink-500/15 text-pink-300",
     };
   }
   if (actionType.startsWith("sound.")) {
@@ -280,13 +280,29 @@ function renderActionDescription(log: AuditLogItem) {
           <span className="font-semibold text-white">@{target}</span>
         </>
       );
-    case "emoji.create":
+    case "server.emoji_create":
+    case "emoji.create": {
+      const isAnim =
+        log.metadata?.animated === true || log.metadata?.is_animated === true;
       return (
         <>
-          đã thêm emoji{" "}
+          đã tải lên emoji{" "}
+          <span className="font-semibold text-white">:{target}:</span>
+          {isAnim ? (
+            <span className="ml-1 text-xs text-[#f0abfc]">(động)</span>
+          ) : null}
+        </>
+      );
+    }
+    case "server.emoji_update":
+    case "emoji.update":
+      return (
+        <>
+          đã đổi tên emoji{" "}
           <span className="font-semibold text-white">:{target}:</span>
         </>
       );
+    case "server.emoji_delete":
     case "emoji.delete":
       return (
         <>
@@ -478,9 +494,27 @@ function buildMetadataDetails(
     ) {
       details.push("Chuyển phòng thoại");
     }
-  } else if (log.action_type === "emoji.create") {
-    if (m.is_animated === true) {
+  } else if (
+    log.action_type === "server.emoji_create" ||
+    log.action_type === "emoji.create"
+  ) {
+    if (m.animated === true || m.is_animated === true) {
       details.push("Emoji động (GIF)");
+    }
+  } else if (
+    log.action_type === "server.emoji_update" ||
+    log.action_type === "emoji.update"
+  ) {
+    const oldName =
+      typeof m.old_name === "string" && m.old_name.trim()
+        ? m.old_name.trim()
+        : null;
+    const newName =
+      typeof m.new_name === "string" && m.new_name.trim()
+        ? m.new_name.trim()
+        : null;
+    if (oldName && newName) {
+      details.push(`:${oldName}: → :${newName}:`);
     }
   } else if (log.action_type === "sound.create") {
     if (typeof m.emoji === "string" && m.emoji.trim()) {
