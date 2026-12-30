@@ -6,6 +6,7 @@ param(
   [switch]$AllowDirty
 )
 
+[System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = "BelowNormal"
 $ErrorActionPreference = "Stop"
 
 function Invoke-NativeExitCode {
@@ -17,7 +18,8 @@ function Invoke-NativeExitCode {
   try {
     & $Command *> $null
     return $LASTEXITCODE
-  } finally {
+  }
+  finally {
     $ErrorActionPreference = $prevPref
   }
 }
@@ -73,11 +75,13 @@ if ($gitCmd) {
           Write-Host "Da huy dong goi phat hanh. Hay commit/stash thay doi hoac truyen -AllowDirty." -ForegroundColor Yellow
           exit 1
         }
-      } else {
+      }
+      else {
         Write-Warning "Tiep tuc dong goi voi working tree chua sach (khong tuong tac hoac co co -AllowDirty)."
       }
     }
-  } finally {
+  }
+  finally {
     Pop-Location
   }
 }
@@ -133,7 +137,8 @@ try {
   if ($LASTEXITCODE -ne 0) {
     throw "Lenh 'npm run tauri build' that bai voi ma thoat $LASTEXITCODE."
   }
-} finally {
+}
+finally {
   Pop-Location
 }
 
@@ -143,8 +148,8 @@ if (-not (Test-Path -LiteralPath $NsisDir)) {
 }
 
 $ExeFile = Get-ChildItem -LiteralPath $NsisDir -Filter "*-setup.exe" -File |
-  Sort-Object LastWriteTime -Descending |
-  Select-Object -First 1
+Sort-Object LastWriteTime -Descending |
+Select-Object -First 1
 
 if (-not $ExeFile) {
   throw "Khong tim thay file *-setup.exe trong $NsisDir"
@@ -233,7 +238,8 @@ if ($viewExit -eq 0) {
   if ($LASTEXITCODE -ne 0) {
     throw "gh release edit that bai voi ma thoat $LASTEXITCODE."
   }
-} else {
+}
+else {
   Write-Host "  -> Dang tao Release moi $Tag tren $ReleaseRepo..." -ForegroundColor Cyan
   gh release create $Tag $ExeDestPath $LatestJsonOutPath --repo $ReleaseRepo --title "Zephord $Tag" --notes $Notes --latest
   if ($LASTEXITCODE -ne 0) {
