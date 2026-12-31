@@ -766,6 +766,17 @@ pub async fn delete_channel(
         get_channel_viewer_ids(&state.pool, existing.server_id, channel_id).await?;
 
     let mut tx = state.pool.begin().await?;
+    let purged_event_ids = if existing.is_private {
+        sqlx::query_scalar::<_, Uuid>(
+            "DELETE FROM server_events WHERE channel_id = $1 AND server_id = $2 RETURNING id",
+        )
+        .bind(channel_id)
+        .bind(existing.server_id)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        Vec::new()
+    };
     let deleted = sqlx::query("DELETE FROM channels WHERE id = $1")
         .bind(channel_id)
         .execute(&mut *tx)
@@ -795,6 +806,15 @@ pub async fn delete_channel(
     }
 
     if !viewer_ids_before_delete.is_empty() {
+        for event_id in &purged_event_ids {
+            state.ws_hub.broadcast_to_users(
+                &viewer_ids_before_delete,
+                &ServerWsEvent::ServerEventDeleted {
+                    server_id: existing.server_id,
+                    event_id: *event_id,
+                },
+            );
+        }
         state.ws_hub.broadcast_to_users(
             &viewer_ids_before_delete,
             &ServerWsEvent::ChannelDeleted {

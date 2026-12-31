@@ -6,6 +6,7 @@ use crate::models::{
     channel::{CategoryPositionItem, CategoryResponse, Channel, ChannelReorderItem},
     dm::{DmChannelResponse, DmMessageResponse, FriendshipItemResponse},
     emoji::ServerEmojiResponse,
+    event::ServerEventResponse,
     message::{MessageReactionSummary, MessageResponse},
     notification::NotificationActor,
     poll::PollOptionCount,
@@ -312,6 +313,25 @@ pub enum ServerWsEvent {
     ServerEmojiDeleted {
         server_id: Uuid,
         emoji_id: Uuid,
+    },
+    ServerEventCreated {
+        server_id: Uuid,
+        event: ServerEventResponse,
+    },
+    ServerEventUpdated {
+        server_id: Uuid,
+        event: ServerEventResponse,
+    },
+    ServerEventDeleted {
+        server_id: Uuid,
+        event_id: Uuid,
+    },
+    ServerEventRsvpUpdated {
+        server_id: Uuid,
+        event_id: Uuid,
+        user_id: Uuid,
+        rsvped: bool,
+        rsvp_count: i64,
     },
     SoundPlayed {
         server_id: Uuid,

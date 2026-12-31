@@ -20,7 +20,6 @@ import type {
   ServerMember,
 } from "../types/api";
 import type { LightboxImage } from "./ImageLightbox";
-import { InboxPopover } from "./InboxPopover";
 import { formatDateDivider, isSameLocalDay } from "../lib/dateFormat";
 import {
   JumpToPresentPill,
@@ -30,8 +29,6 @@ import {
 import { MembersSidebar } from "./MembersSidebar";
 import { MessageInput, type MessageInputHandle } from "./MessageInput";
 import { MessageItem } from "./MessageItem";
-import { PinnedMessagesPopover } from "./PinnedMessagesPopover";
-import { VoiceStage } from "./VoiceStage";
 
 const ImageLightbox = lazy(() =>
   import("./ImageLightbox").then((m) => ({ default: m.ImageLightbox })),
@@ -42,6 +39,17 @@ const MessageSearchPanel = lazy(() =>
 const CreateThreadModal = lazy(() => import("./CreateThreadModal"));
 const ThreadsListPopover = lazy(() => import("./ThreadsListPopover"));
 const ThreadPanel = lazy(() => import("./ThreadPanel"));
+const VoiceStage = lazy(() =>
+  import("./VoiceStage").then((m) => ({ default: m.VoiceStage })),
+);
+const PinnedMessagesPopover = lazy(() =>
+  import("./PinnedMessagesPopover").then((m) => ({
+    default: m.PinnedMessagesPopover,
+  })),
+);
+const InboxPopover = lazy(() =>
+  import("./InboxPopover").then((m) => ({ default: m.InboxPopover })),
+);
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
@@ -729,14 +737,18 @@ export function ChatArea() {
       </header>
 
       {showInbox && !suspendBackgroundUi && (
-        <InboxPopover onClose={() => setShowInbox(false)} />
+        <Suspense fallback={null}>
+          <InboxPopover onClose={() => setShowInbox(false)} />
+        </Suspense>
       )}
 
       {showPins && activeChannelId && !suspendBackgroundUi && (
-        <PinnedMessagesPopover
-          channelId={activeChannelId}
-          onClose={() => setShowPins(false)}
-        />
+        <Suspense fallback={null}>
+          <PinnedMessagesPopover
+            channelId={activeChannelId}
+            onClose={() => setShowPins(false)}
+          />
+        </Suspense>
       )}
 
       {showThreads && activeChannelId && !suspendBackgroundUi && (
@@ -974,20 +986,22 @@ export function ChatArea() {
         return (
           <div className="relative flex min-h-0 flex-1 overflow-hidden">
             {stageMounted && (
-              <VoiceStage
-                layoutMode={stageLayout}
-                minimized={!showVoiceStage}
-                onToggleLayout={() =>
-                  setStageLayout((prev) => (prev === "side" ? "full" : "side"))
-                }
-                onOpenVoiceChat={handleOpenVoiceChat}
-                isVoiceChatActive={
-                  Boolean(voiceActiveChannelId) &&
-                  activeChannelId === voiceActiveChannelId
-                }
-                onHideStage={() => setShowVoiceStage(false)}
-                onExpandStage={() => setShowVoiceStage(true)}
-              />
+              <Suspense fallback={<div className="flex-1 bg-[#0f0a1a]" />}>
+                <VoiceStage
+                  layoutMode={stageLayout}
+                  minimized={!showVoiceStage}
+                  onToggleLayout={() =>
+                    setStageLayout((prev) => (prev === "side" ? "full" : "side"))
+                  }
+                  onOpenVoiceChat={handleOpenVoiceChat}
+                  isVoiceChatActive={
+                    Boolean(voiceActiveChannelId) &&
+                    activeChannelId === voiceActiveChannelId
+                  }
+                  onHideStage={() => setShowVoiceStage(false)}
+                  onExpandStage={() => setShowVoiceStage(true)}
+                />
+              </Suspense>
             )}
 
             <div

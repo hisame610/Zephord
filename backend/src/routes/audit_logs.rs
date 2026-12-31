@@ -145,6 +145,7 @@ pub async fn list_audit_logs(
                     Some("thread.%".to_string()),
                 ),
                 Some("thread") => (Some("thread.%".to_string()), None, None),
+                Some("event") => (Some("event.%".to_string()), None, None),
                 Some("role") => (Some("role.%".to_string()), None, None),
                 Some("member") => (Some("member.%".to_string()), None, None),
                 Some("resource") => (

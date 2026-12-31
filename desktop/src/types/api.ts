@@ -754,6 +754,29 @@ export type ServerWsEvent =
       emoji_id: string;
     }
   | {
+      type: "server_event_created";
+      server_id: string;
+      event: ServerEventResponse;
+    }
+  | {
+      type: "server_event_updated";
+      server_id: string;
+      event: ServerEventResponse;
+    }
+  | {
+      type: "server_event_deleted";
+      server_id: string;
+      event_id: string;
+    }
+  | {
+      type: "server_event_rsvp_updated";
+      server_id: string;
+      event_id: string;
+      user_id: string;
+      rsvped: boolean;
+      rsvp_count: number;
+    }
+  | {
       type: "sound_played";
       server_id: string;
       channel_id: string;
@@ -1104,6 +1127,55 @@ export interface GifSearchResponse {
   items: GifItem[];
 }
 
+export type ServerEventStatus =
+  | "scheduled"
+  | "active"
+  | "completed"
+  | "cancelled";
+
+export interface ServerEventResponse {
+  id: string;
+  server_id: string;
+  channel_id: string | null;
+  channel_name: string | null;
+  channel_kind: "voice" | "text" | null;
+  creator_id: string | null;
+  creator_username: string | null;
+  creator_display_name: string | null;
+  creator_nickname: string | null;
+  creator_avatar_url: string | null;
+  title: string;
+  description: string | null;
+  location: string | null;
+  starts_at: string;
+  ends_at: string | null;
+  status: ServerEventStatus;
+  rsvp_count: number;
+  user_rsvped: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServerEventRsvpUser {
+  user_id: string;
+  username: string;
+  display_name: string | null;
+  nickname: string | null;
+  avatar_url: string | null;
+  created_at: string;
+}
+
+export interface ServerEventRsvpStatusResponse {
+  event_id: string;
+  rsvp_count: number;
+  user_rsvped: boolean;
+}
+
+export interface DeleteServerEventResponse {
+  deleted: boolean;
+  id: string;
+}
+
 export type AuditLogCategory =
   | "all"
   | "server"
@@ -1112,7 +1184,8 @@ export type AuditLogCategory =
   | "role"
   | "member"
   | "resource"
-  | "invite";
+  | "invite"
+  | "event";
 
 export interface AuditLogItem {
   id: string;

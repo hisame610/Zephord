@@ -39,6 +39,7 @@ import type {
 } from "../types/api";
 import { useDmCallStore } from "./useDmCallStore";
 import { useEmojiStore } from "./emojiStore";
+import { useEventStore } from "./eventStore";
 import { useGamingModeStore } from "./gamingModeStore";
 import { useNotificationStore } from "./notificationStore";
 import { useSettingsStore } from "./settingsStore";
@@ -670,6 +671,7 @@ function purgeServerFromChatState(
   serverId: string,
 ): Partial<ChatState> {
   useThreadStore.getState().purgeServerThreads(serverId);
+  useEventStore.getState().purgeServerEvents(serverId);
   const removedServer = state.servers.find((s) => s.id === serverId);
   const channelIds = new Set(removedServer?.channels.map((c) => c.id) ?? []);
   const remainingServers = state.servers.filter((s) => s.id !== serverId);
@@ -972,6 +974,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     loadNewerCooldownUntil.clear();
     pendingPresentOptimistic.clear();
     useThreadStore.getState().reset();
+    useEventStore.getState().reset();
     set({
       currentToken: null,
       currentUser: null,
@@ -1098,6 +1101,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }),
 
   flushInactiveChannelCaches: () => {
+    useEventStore.getState().flushInactiveEventRsvps();
     let flushedCount = 0;
     set((state) => {
       const keepId = state.activeChannelId;
@@ -1353,16 +1357,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
           visibleChannelIds.add(ch.id);
         }
       }
-      const removedChannelIds: string[] = [];
+      const removedChannels: { serverId: string; channelId: string }[] = [];
       for (const srv of prev.servers) {
         for (const ch of srv.channels) {
           if (!visibleChannelIds.has(ch.id)) {
-            removedChannelIds.push(ch.id);
+            removedChannels.push({ serverId: srv.id, channelId: ch.id });
           }
         }
       }
-      for (const chId of removedChannelIds) {
+      for (const { serverId: srvId, channelId: chId } of removedChannels) {
         useThreadStore.getState().purgeChannelThreads(chId);
+        useEventStore.getState().purgeChannelEvents(srvId, chId);
       }
 
       set((state) => {
@@ -1406,6 +1411,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       if (validServer) {
         void get().loadServerCategories(token, validServer.id);
+        if (removedChannels.some((r) => r.serverId === validServer.id)) {
+          void useEventStore
+            .getState()
+            .fetchServerEvents(validServer.id, "upcoming", token);
+        }
       }
 
       if (!isHomeActive) {
@@ -1656,6 +1666,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     void get().loadServerCategories(token, serverId);
     if (!useEmojiStore.getState().loadedServerIds[serverId]) {
       void useEmojiStore.getState().fetchServerEmojis(serverId, token);
+    }
+    if (!useEventStore.getState().loadedUpcomingByServer[serverId]) {
+      void useEventStore.getState().fetchServerEvents(serverId, "upcoming", token);
     }
     if (defaultChannelId) {
       await get().selectChannel(token, defaultChannelId);
@@ -2614,12 +2627,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     let nextChannelToSelect: string | null = null;
+    let deletedServerId: string | null = null;
+    let deletedChannelPrivate = false;
     set((state) => {
       const wasActive = state.activeChannelId === channelId;
       let targetServerId: string | null = null;
       const nextServers = state.servers.map((srv) => {
-        if (!srv.channels.some((c) => c.id === channelId)) return srv;
+        const existingCh = srv.channels.find((c) => c.id === channelId);
+        if (!existingCh) return srv;
         targetServerId = srv.id;
+        deletedServerId = srv.id;
+        const serverRoles = state.rolesByServer[srv.id];
+        const serverOverwrites = state.overwritesByServer[srv.id];
+        const everyoneRole = serverRoles?.find((r) => r.is_default);
+        deletedChannelPrivate =
+          serverOverwrites !== undefined && everyoneRole
+            ? serverOverwrites.some(
+                (o) =>
+                  o.channel_id === channelId &&
+                  o.role_id === everyoneRole.id &&
+                  (o.deny_bits & PERM.VIEW_CHANNEL) !== 0,
+              )
+            : Boolean(existingCh.is_private);
         return {
           ...srv,
           channels: srv.channels.filter((c) => c.id !== channelId),
@@ -2678,6 +2707,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
 
     useThreadStore.getState().purgeChannelThreads(channelId);
+    if (deletedServerId) {
+      if (deletedChannelPrivate) {
+        useEventStore
+          .getState()
+          .purgeChannelEvents(deletedServerId, channelId);
+      } else {
+        useEventStore
+          .getState()
+          .detachDeletedChannel(deletedServerId, channelId);
+      }
+    }
     useNotificationStore.getState().syncChannelToServer(get().servers);
     if (nextChannelToSelect) {
       await get().selectChannel(token, nextChannelToSelect);
@@ -4620,11 +4660,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
 
         let nextChannelToSelect: string | null = null;
+        let deletedChannelPrivate = false;
         set((state) => {
           const targetServer = state.servers.find(
             (s) => s.id === event.server_id,
           );
           if (!targetServer) return state;
+
+          const existingCh = targetServer.channels.find(
+            (c) => c.id === event.channel_id,
+          );
+          const serverRoles = state.rolesByServer[event.server_id];
+          const serverOverwrites = state.overwritesByServer[event.server_id];
+          const everyoneRole = serverRoles?.find((r) => r.is_default);
+          deletedChannelPrivate =
+            serverOverwrites !== undefined && everyoneRole
+              ? serverOverwrites.some(
+                  (o) =>
+                    o.channel_id === event.channel_id &&
+                    o.role_id === everyoneRole.id &&
+                    (o.deny_bits & PERM.VIEW_CHANNEL) !== 0,
+                )
+              : Boolean(existingCh?.is_private);
 
           const wasActive = state.activeChannelId === event.channel_id;
           const nextServers = state.servers.map((srv) =>
@@ -4692,6 +4749,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
             overwritesByServer: nextOverwrites,
           };
         });
+
+        if (deletedChannelPrivate) {
+          useEventStore
+            .getState()
+            .purgeChannelEvents(event.server_id, event.channel_id);
+        } else {
+          useEventStore
+            .getState()
+            .detachDeletedChannel(event.server_id, event.channel_id);
+        }
 
         const { currentToken } = get();
         if (currentToken && nextChannelToSelect) {
@@ -5116,6 +5183,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
         useEmojiStore
           .getState()
           .onEmojiDeleted(event.server_id, event.emoji_id);
+        break;
+      }
+
+      case "server_event_created": {
+        useEventStore
+          .getState()
+          .onEventCreated(event.server_id, event.event);
+        break;
+      }
+
+      case "server_event_updated": {
+        useEventStore
+          .getState()
+          .onEventUpdated(event.server_id, event.event);
+        break;
+      }
+
+      case "server_event_deleted": {
+        useEventStore
+          .getState()
+          .removeEvent(event.server_id, event.event_id);
+        break;
+      }
+
+      case "server_event_rsvp_updated": {
+        useEventStore
+          .getState()
+          .onEventRsvpUpdated(event, get().currentUser?.id ?? null);
         break;
       }
 

@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import {
   Bell,
   BellOff,
+  Calendar,
   CheckCheck,
   ChevronDown,
   ChevronRight,
@@ -47,6 +48,7 @@ import {
   type VoiceContextMenuState,
 } from "../stores/chatStore";
 import { useNotificationStore } from "../stores/notificationStore";
+import { useEventStore } from "../stores/eventStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
@@ -57,6 +59,7 @@ import type {
   ChannelReorderItem,
   Role,
   ServerMember,
+  ServerEventResponse,
   VoiceParticipantState,
   VoicePresenceState,
 } from "../types/api";
@@ -73,6 +76,7 @@ const EditChannelModal = lazy(() =>
   import("./EditChannelModal").then((m) => ({ default: m.EditChannelModal })),
 );
 const EditNicknameModal = lazy(() => import("./EditNicknameModal"));
+const ServerEventsModal = lazy(() => import("./ServerEventsModal"));
 
 interface ChannelSidebarProps {
   onOpenCreateChannel: (kind: ChannelKind, categoryId?: string | null) => void;
@@ -86,6 +90,7 @@ const EMPTY_CATEGORIES: ChannelCategory[] = [];
 const EMPTY_ROLES: Role[] = [];
 const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
+const EMPTY_SERVER_EVENTS: ServerEventResponse[] = [];
 const EMPTY_VOICE_PRESENCE: VoicePresenceState[] = [];
 const EMPTY_WATCHED_IDS: string[] = [];
 const EMPTY_VOICE_PARTICIPANTS: VoiceParticipantState[] = [];
@@ -742,6 +747,26 @@ export function ChannelSidebar({
   const mentionsByChannel = useNotificationStore((s) => s.mentionsByChannel);
   const mutedChannelIds = useNotificationStore((s) => s.mutedChannelIds);
   const markChannelRead = useNotificationStore((s) => s.markChannelRead);
+  const serverEvents = useEventStore((s) =>
+    activeServerId
+      ? (s.eventsByServer[activeServerId] ?? EMPTY_SERVER_EVENTS)
+      : EMPTY_SERVER_EVENTS,
+  );
+  const hasLoadedUpcomingEvents = useEventStore((s) =>
+    Boolean(activeServerId && s.loadedUpcomingByServer[activeServerId]),
+  );
+  const { activeEventCount, scheduledEventCount } = useMemo(() => {
+    let activeCount = 0;
+    let scheduledCount = 0;
+    for (const ev of serverEvents) {
+      if (ev.status === "active") activeCount += 1;
+      else if (ev.status === "scheduled") scheduledCount += 1;
+    }
+    return {
+      activeEventCount: activeCount,
+      scheduledEventCount: scheduledCount,
+    };
+  }, [serverEvents]);
 
   const [channelContextMenu, setChannelContextMenu] = useState<{
     channel: Channel;
@@ -758,6 +783,7 @@ export function ChannelSidebar({
   const [leavingServer, setLeavingServer] = useState(false);
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
   const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
+  const [eventsModalOpen, setEventsModalOpen] = useState(false);
   const [deletingContextChannel, setDeletingContextChannel] =
     useState<Channel | null>(null);
   const [deletingChannelLoading, setDeletingChannelLoading] = useState(false);
@@ -810,6 +836,7 @@ export function ChannelSidebar({
   useEffect(() => {
     setServerMenuOpen(false);
     setConfirmLeaveOpen(false);
+    setEventsModalOpen(false);
     setEditingChannel(null);
     setDeletingContextChannel(null);
     setCategoryContextMenu(null);
@@ -817,6 +844,14 @@ export function ChannelSidebar({
     setDeletingCategory(null);
     clearDragState();
   }, [activeServerId, clearDragState]);
+
+  useEffect(() => {
+    if (!token || !activeServerId || hasLoadedUpcomingEvents) return;
+    void useEventStore
+      .getState()
+      .fetchServerEvents(activeServerId, "upcoming", token)
+      .catch(() => {});
+  }, [token, activeServerId, hasLoadedUpcomingEvents]);
 
   useEffect(() => {
     const handleClickCapture = (e: MouseEvent) => {
@@ -1109,6 +1144,27 @@ export function ChannelSidebar({
   const handleOpenEditChannel = useCallback((channel: Channel) => {
     setEditingChannel(channel);
   }, []);
+
+  const handleSelectEventVoiceChannel = useCallback(
+    (channelId: string) => {
+      if (!activeServer || (!isOwner && selfTimedOut)) return;
+      const ch = activeServer.channels.find(
+        (c) => c.id === channelId && c.kind === "voice",
+      );
+      if (!ch) return;
+      const effChannelPerms = channelPermMap.get(ch.id) ?? ch.my_permissions;
+      if (!isOwner && !hasPermission(effChannelPerms, PERM.CONNECT_VOICE)) {
+        return;
+      }
+      handleJoinVoice(ch, {
+        canSpeak: isOwner || hasPermission(effChannelPerms, PERM.SPEAK_VOICE),
+        canStream: isOwner || hasPermission(effChannelPerms, PERM.STREAM_VIDEO),
+        canUseSoundboard:
+          isOwner || hasPermission(effChannelPerms, PERM.USE_SOUNDBOARD),
+      });
+    },
+    [activeServer, selfTimedOut, channelPermMap, isOwner, handleJoinVoice],
+  );
 
   const handleConfirmLeaveServer = async () => {
     if (!token || !activeServer) return;
@@ -1833,6 +1889,31 @@ export function ChannelSidebar({
         )}
       </div>
 
+      {activeServer && (
+        <div className="shrink-0 border-b border-white/10 px-2 py-1.5">
+          <button
+            type="button"
+            onClick={() => setEventsModalOpen(true)}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-[#d4cbe8] transition hover:bg-[#2a1d44]/70 hover:text-white"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Calendar className="h-3.5 w-3.5 shrink-0 text-[#e879f9]" />
+              <span className="truncate">Sự kiện</span>
+            </span>
+            {activeEventCount > 0 ? (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                <span>Đang diễn ra</span>
+              </span>
+            ) : scheduledEventCount > 0 ? (
+              <span className="shrink-0 rounded-full border border-purple-400/30 bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#e879f9]">
+                {scheduledEventCount} sự kiện
+              </span>
+            ) : null}
+          </button>
+        </div>
+      )}
+
       <div
         ref={scrollContainerRef}
         className={`flex-1 overflow-y-auto px-2 py-3 ${
@@ -2216,6 +2297,18 @@ export function ChannelSidebar({
             }
             currentNickname={myMember?.nickname ?? null}
             onClose={() => setNicknameModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {eventsModalOpen && activeServer && (
+        <Suspense fallback={null}>
+          <ServerEventsModal
+            open={eventsModalOpen}
+            serverId={activeServer.id}
+            serverName={activeServer.name}
+            onClose={() => setEventsModalOpen(false)}
+            onSelectVoiceChannel={handleSelectEventVoiceChannel}
           />
         </Suspense>
       )}

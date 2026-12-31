@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Ban,
+  Calendar,
   ClipboardList,
   Crown,
   Folder,
@@ -37,6 +38,7 @@ const FILTER_OPTIONS: { id: AuditLogCategory; label: string }[] = [
   { id: "member", label: "Thành viên" },
   { id: "resource", label: "Emoji & Âm thanh" },
   { id: "invite", label: "Lời mời" },
+  { id: "event", label: "Sự kiện" },
 ];
 
 function formatAuditTimestamp(iso: string): string {
@@ -126,6 +128,12 @@ function getActionBadge(actionType: string) {
     return {
       icon: Volume2,
       className: "border-fuchsia-500/35 bg-fuchsia-500/15 text-fuchsia-300",
+    };
+  }
+  if (actionType.startsWith("event.")) {
+    return {
+      icon: Calendar,
+      className: "border-pink-500/35 bg-pink-500/15 text-[#e879f9]",
     };
   }
   return {
@@ -372,6 +380,42 @@ function renderActionDescription(log: AuditLogItem) {
           </span>
         </>
       );
+    case "event.create": {
+      const title =
+        typeof log.metadata?.title === "string" && log.metadata.title.trim()
+          ? log.metadata.title.trim()
+          : target;
+      return (
+        <>
+          đã tạo sự kiện{" "}
+          <span className="font-semibold text-white">{title}</span>
+        </>
+      );
+    }
+    case "event.update": {
+      const title =
+        typeof log.metadata?.title === "string" && log.metadata.title.trim()
+          ? log.metadata.title.trim()
+          : target;
+      return (
+        <>
+          đã cập nhật sự kiện{" "}
+          <span className="font-semibold text-white">{title}</span>
+        </>
+      );
+    }
+    case "event.delete": {
+      const title =
+        typeof log.metadata?.title === "string" && log.metadata.title.trim()
+          ? log.metadata.title.trim()
+          : target;
+      return (
+        <>
+          đã xóa sự kiện{" "}
+          <span className="font-semibold text-rose-300">{title}</span>
+        </>
+      );
+    }
     default:
       return (
         <>
@@ -574,6 +618,46 @@ function buildMetadataDetails(
     }
     if (typeof m.is_locked === "boolean") {
       details.push(m.is_locked ? "Đã khóa luồng" : "Đã mở khóa luồng");
+    }
+  } else if (log.action_type === "event.create") {
+    if (typeof m.starts_at === "string") {
+      details.push(`Bắt đầu: ${formatAuditTimestamp(m.starts_at)}`);
+    }
+    if (typeof m.location === "string" && m.location.trim()) {
+      details.push(`Địa điểm: ${m.location.trim()}`);
+    }
+  } else if (log.action_type === "event.update") {
+    const oldTitle = typeof m.old_title === "string" ? m.old_title : null;
+    const newTitle = typeof m.title === "string" ? m.title : null;
+    if (oldTitle && newTitle && oldTitle !== newTitle) {
+      details.push(`${oldTitle} → ${newTitle}`);
+    }
+    const formatEventStatus = (s: string) => {
+      switch (s) {
+        case "scheduled":
+          return "Đã lên lịch";
+        case "active":
+          return "Đang diễn ra";
+        case "completed":
+          return "Đã kết thúc";
+        case "cancelled":
+          return "Đã hủy";
+        default:
+          return s;
+      }
+    };
+    if (typeof m.old_status === "string" && typeof m.status === "string") {
+      details.push(
+        `Trạng thái: ${formatEventStatus(m.old_status)} → ${formatEventStatus(m.status)}`,
+      );
+    }
+    if (typeof m.starts_at === "string") {
+      details.push(`Thời gian mới: ${formatAuditTimestamp(m.starts_at)}`);
+    }
+    if (m.location === null) {
+      details.push("Đã xóa địa điểm");
+    } else if (typeof m.location === "string" && m.location.trim()) {
+      details.push(`Địa điểm: ${m.location.trim()}`);
     }
   }
 

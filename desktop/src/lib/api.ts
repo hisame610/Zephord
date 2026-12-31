@@ -11,6 +11,7 @@ import type {
   ChannelReadStateResponse,
   ChannelReorderItem,
   ChannelUnreadStateItem,
+  DeleteServerEventResponse,
   DmCallTokenResponse,
   DmChannel,
   DmMessage,
@@ -38,6 +39,10 @@ import type {
   SearchHasFilter,
   ServerBan,
   ServerEmoji,
+  ServerEventResponse,
+  ServerEventRsvpStatusResponse,
+  ServerEventRsvpUser,
+  ServerEventStatus,
   ServerInviteDetail,
   ServerMember,
   ServerMessageSearchItem,
@@ -1851,6 +1856,126 @@ export const api = {
     }>(
       `/api/v1/threads/${threadId}/messages/${messageId}`,
       { method: "DELETE" },
+      token,
+    );
+  },
+
+  listServerEvents(
+    token: string,
+    serverId: string,
+    status?: "upcoming" | "past" | "all",
+  ): Promise<ServerEventResponse[]> {
+    const query = status ? `?status=${encodeURIComponent(status)}` : "";
+    return request<ServerEventResponse[]>(
+      `/api/v1/servers/${serverId}/events${query}`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  createServerEvent(
+    token: string,
+    serverId: string,
+    payload: {
+      title: string;
+      description?: string | null;
+      channel_id?: string | null;
+      location?: string | null;
+      starts_at: string;
+      ends_at?: string | null;
+    },
+  ): Promise<ServerEventResponse> {
+    return request<ServerEventResponse>(
+      `/api/v1/servers/${serverId}/events`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  updateServerEvent(
+    token: string,
+    serverId: string,
+    eventId: string,
+    payload: {
+      title?: string;
+      description?: string | null;
+      channel_id?: string | null;
+      location?: string | null;
+      starts_at?: string;
+      ends_at?: string | null;
+      status?: ServerEventStatus;
+    },
+  ): Promise<ServerEventResponse> {
+    // Only send keys !== undefined so Option<Option<T>> distinguishes null (clear) from omitted (keep).
+    const body: Record<string, unknown> = {};
+    if (payload.title !== undefined) body.title = payload.title;
+    if (payload.description !== undefined) body.description = payload.description;
+    if (payload.channel_id !== undefined) body.channel_id = payload.channel_id;
+    if (payload.location !== undefined) body.location = payload.location;
+    if (payload.starts_at !== undefined) body.starts_at = payload.starts_at;
+    if (payload.ends_at !== undefined) body.ends_at = payload.ends_at;
+    if (payload.status !== undefined) body.status = payload.status;
+
+    return request<ServerEventResponse>(
+      `/api/v1/servers/${serverId}/events/${eventId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+      token,
+    );
+  },
+
+  deleteServerEvent(
+    token: string,
+    serverId: string,
+    eventId: string,
+  ): Promise<DeleteServerEventResponse> {
+    return request<DeleteServerEventResponse>(
+      `/api/v1/servers/${serverId}/events/${eventId}`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
+  rsvpServerEvent(
+    token: string,
+    serverId: string,
+    eventId: string,
+  ): Promise<ServerEventRsvpStatusResponse> {
+    return request<ServerEventRsvpStatusResponse>(
+      `/api/v1/servers/${serverId}/events/${eventId}/rsvp`,
+      { method: "PUT" },
+      token,
+    );
+  },
+
+  unrsvpServerEvent(
+    token: string,
+    serverId: string,
+    eventId: string,
+  ): Promise<ServerEventRsvpStatusResponse> {
+    return request<ServerEventRsvpStatusResponse>(
+      `/api/v1/servers/${serverId}/events/${eventId}/rsvp`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
+  listServerEventRsvps(
+    token: string,
+    serverId: string,
+    eventId: string,
+    limit?: number,
+  ): Promise<ServerEventRsvpUser[]> {
+    const query =
+      typeof limit === "number" ? `?limit=${encodeURIComponent(limit)}` : "";
+    return request<ServerEventRsvpUser[]>(
+      `/api/v1/servers/${serverId}/events/${eventId}/rsvps${query}`,
+      { method: "GET" },
       token,
     );
   },

@@ -15,11 +15,8 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { AuthScreen } from "./components/AuthScreen";
 import { ChannelSidebar } from "./components/ChannelSidebar";
 import { ChatArea } from "./components/ChatArea";
-import { DmChatView } from "./components/DmChatView";
-import { FriendsView } from "./components/FriendsView";
 import { HomeSidebar } from "./components/HomeSidebar";
 import { IncomingCallModal } from "./components/IncomingCallModal";
 import { MemberActionMenu } from "./components/MemberActionMenu";
@@ -29,7 +26,6 @@ import type { SettingsTab as ServerSettingsTab } from "./components/ServerSettin
 import { ServerSidebar } from "./components/ServerSidebar";
 import type { UserSettingsTab } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
-import { UserProfilePopout } from "./components/UserProfilePopout";
 import { VoiceUserContextMenu } from "./components/VoiceUserContextMenu";
 import { usePushToTalk } from "./hooks/usePushToTalk";
 import { useTraySync } from "./hooks/useTraySync";
@@ -92,6 +88,26 @@ const ServerActionModal = lazy(() =>
 const QrConfirmScreen = lazy(() =>
   import("./components/QrConfirmScreen").then((m) => ({
     default: m.QrConfirmScreen,
+  })),
+);
+const AuthScreen = lazy(() =>
+  import("./components/AuthScreen").then((m) => ({
+    default: m.AuthScreen,
+  })),
+);
+const DmChatView = lazy(() =>
+  import("./components/DmChatView").then((m) => ({
+    default: m.DmChatView,
+  })),
+);
+const FriendsView = lazy(() =>
+  import("./components/FriendsView").then((m) => ({
+    default: m.FriendsView,
+  })),
+);
+const UserProfilePopout = lazy(() =>
+  import("./components/UserProfilePopout").then((m) => ({
+    default: m.UserProfilePopout,
   })),
 );
 
@@ -632,7 +648,9 @@ export function App() {
     return (
       <>
         <UpdateBanner />
-        <AuthScreen pendingQrNotice={Boolean(pendingQrTicket)} />
+        <Suspense fallback={<div className="min-h-screen flex-1 bg-[#0f0a1a]" />}>
+          <AuthScreen pendingQrNotice={Boolean(pendingQrTicket)} />
+        </Suspense>
       </>
     );
   }
@@ -800,7 +818,9 @@ export function App() {
           <HomeSidebar
             onOpenGamingSettings={() => openUserSettings("gaming")}
           />
-          {activeHomeMode === "dm" ? <DmChatView /> : <FriendsView />}
+          <Suspense fallback={<div className="flex-1 bg-[#0f0a1a]" />}>
+            {activeHomeMode === "dm" ? <DmChatView /> : <FriendsView />}
+          </Suspense>
         </>
       ) : (
         <>
@@ -860,10 +880,12 @@ export function App() {
       )}
 
       {profilePopout && (
-        <UserProfilePopout
-          server={activeServer}
-          onOpenProfileSettings={() => openUserSettings("profile")}
-        />
+        <Suspense fallback={null}>
+          <UserProfilePopout
+            server={activeServer}
+            onOpenProfileSettings={() => openUserSettings("profile")}
+          />
+        </Suspense>
       )}
 
       {voiceContextMenu && (

@@ -3,6 +3,7 @@ pub mod auth;
 pub mod channels;
 pub mod dms;
 pub mod emojis;
+pub mod events;
 pub mod friends;
 pub mod gifs;
 pub mod health;
@@ -346,6 +347,22 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/servers/{server_id}/emojis/{emoji_id}",
             patch(emojis::update_server_emoji).delete(emojis::delete_server_emoji),
+        )
+        .route(
+            "/api/v1/servers/{server_id}/events",
+            get(events::list_server_events).post(events::create_server_event),
+        )
+        .route(
+            "/api/v1/servers/{server_id}/events/{event_id}",
+            patch(events::update_server_event).delete(events::delete_server_event),
+        )
+        .route(
+            "/api/v1/servers/{server_id}/events/{event_id}/rsvp",
+            put(events::rsvp_server_event).delete(events::unrsvp_server_event),
+        )
+        .route(
+            "/api/v1/servers/{server_id}/events/{event_id}/rsvps",
+            get(events::list_server_event_rsvps),
         )
         .route("/api/v1/gifs/trending", get(gifs::trending_gifs))
         .route("/api/v1/gifs/search", get(gifs::search_gifs))
