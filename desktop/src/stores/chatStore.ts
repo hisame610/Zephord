@@ -33,6 +33,7 @@ import type {
   ServerSummary,
   ServerWithChannels,
   ServerWsEvent,
+  ThreadSummary,
   UserActivity,
   VoicePresenceState,
 } from "../types/api";
@@ -42,6 +43,7 @@ import { useGamingModeStore } from "./gamingModeStore";
 import { useNotificationStore } from "./notificationStore";
 import { useSettingsStore } from "./settingsStore";
 import { useSocialStore } from "./useSocialStore";
+import { useThreadStore } from "./threadStore";
 import { useVoiceStore } from "./voiceStore";
 
 export interface TypingUser {
@@ -324,6 +326,11 @@ interface ChatState {
   dismissFailedMessage: (channelId: string, tempId: string) => void;
   editMessage: (messageId: string, content: string) => boolean;
   editingMessageId: string | null;
+  setMessageThreadSummary: (
+    channelId: string,
+    messageId: string,
+    threadSummary: ThreadSummary | null,
+  ) => void;
   setEditingMessageId: (messageId: string | null) => void;
   applyPollBroadcastUpdate: (payload: {
     channel_id: string;
@@ -635,10 +642,34 @@ function pickDefaultTextChannel(server: ServerWithChannels | undefined): string 
   return textChannel?.id ?? server.channels[0]?.id ?? null;
 }
 
+function patchMessageThreadSummaryInState(
+  state: ChatState,
+  channelId: string,
+  messageId: string,
+  updater: (prev: ThreadSummary | null | undefined) => ThreadSummary | null,
+): Partial<ChatState> | ChatState {
+  const list = state.messagesByChannel[channelId];
+  if (!list) return state;
+  let changed = false;
+  const nextList = list.map((m) => {
+    if (m.id !== messageId) return m;
+    changed = true;
+    return { ...m, thread_summary: updater(m.thread_summary) };
+  });
+  if (!changed) return state;
+  return {
+    messagesByChannel: {
+      ...state.messagesByChannel,
+      [channelId]: nextList,
+    },
+  };
+}
+
 function purgeServerFromChatState(
   state: ChatState,
   serverId: string,
 ): Partial<ChatState> {
+  useThreadStore.getState().purgeServerThreads(serverId);
   const removedServer = state.servers.find((s) => s.id === serverId);
   const channelIds = new Set(removedServer?.channels.map((c) => c.id) ?? []);
   const remainingServers = state.servers.filter((s) => s.id !== serverId);
@@ -879,6 +910,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
   lastTypingSentAt: 0,
   editingMessageId: null,
 
+  setMessageThreadSummary: (channelId, messageId, threadSummary) =>
+    set((state) =>
+      patchMessageThreadSummaryInState(state, channelId, messageId, () => threadSummary),
+    ),
   setEditingMessageId: (messageId) => set({ editingMessageId: messageId }),
   applyPollBroadcastUpdate: (payload) =>
     set((state) => patchPollInStore(state, payload)),
@@ -936,6 +971,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     channelHistorySeq.clear();
     loadNewerCooldownUntil.clear();
     pendingPresentOptimistic.clear();
+    useThreadStore.getState().reset();
     set({
       currentToken: null,
       currentUser: null,
@@ -1119,6 +1155,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         typingByChannel: nextTyping,
       };
     });
+    useThreadStore.getState().flushInactiveThreadMessages();
     return flushedCount;
   },
 
@@ -1309,6 +1346,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
         : isHomeActive
           ? null
           : pickDefaultTextChannel(validServer ?? undefined);
+
+      const visibleChannelIds = new Set<string>();
+      for (const srv of servers) {
+        for (const ch of srv.channels) {
+          visibleChannelIds.add(ch.id);
+        }
+      }
+      const removedChannelIds: string[] = [];
+      for (const srv of prev.servers) {
+        for (const ch of srv.channels) {
+          if (!visibleChannelIds.has(ch.id)) {
+            removedChannelIds.push(ch.id);
+          }
+        }
+      }
+      for (const chId of removedChannelIds) {
+        useThreadStore.getState().purgeChannelThreads(chId);
+      }
 
       set((state) => {
         let nextMessagesByChannel = state.messagesByChannel;
@@ -1584,6 +1639,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   selectServer: async (token, serverId) => {
     const server = get().servers.find((s) => s.id === serverId);
     if (!server) return;
+    useThreadStore.getState().closeThread();
     channelJumpReqSeq += 1;
     const defaultChannelId = pickDefaultTextChannel(server);
     const prevPreview = get().rolePreview;
@@ -1647,6 +1703,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   selectChannel: async (token, channelId) => {
+    useThreadStore.getState().closeThread();
     channelJumpReqSeq += 1;
     touchChannelLru(channelId);
     set((state) => ({
@@ -2620,6 +2677,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       };
     });
 
+    useThreadStore.getState().purgeChannelThreads(channelId);
     useNotificationStore.getState().syncChannelToServer(get().servers);
     if (nextChannelToSelect) {
       await get().selectChannel(token, nextChannelToSelect);
@@ -3898,6 +3956,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       case "message_deleted": {
         clearPendingOpByTarget(`delete:${event.message_id}`);
+        const prevState = get();
+        const deletedMsg =
+          prevState.messagesByChannel[event.channel_id]?.find(
+            (m) => m.id === event.message_id,
+          ) ??
+          prevState.pinsByChannel[event.channel_id]?.find(
+            (m) => m.id === event.message_id,
+          );
+        const fallbackThreadId = deletedMsg?.thread_summary?.id;
         set((state) => {
           const existing = state.messagesByChannel[event.channel_id];
           const existingPins = state.pinsByChannel[event.channel_id];
@@ -3924,6 +3991,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
               : {}),
           };
         });
+        useThreadStore
+          .getState()
+          .removeThreadByParentMessage(event.message_id, fallbackThreadId);
         break;
       }
 
@@ -4039,6 +4109,120 @@ export const useChatStore = create<ChatState>((set, get) => ({
               : {}),
           };
         });
+        break;
+      }
+
+      case "thread_created": {
+        const { thread } = event;
+        useThreadStore.getState().upsertThread(thread);
+        set((state) =>
+          patchMessageThreadSummaryInState(
+            state,
+            thread.channel_id,
+            thread.parent_message_id,
+            () => ({
+              id: thread.id,
+              title: thread.title,
+              message_count: thread.message_count,
+              is_archived: thread.is_archived,
+              is_locked: thread.is_locked,
+              last_message_at: thread.last_message_at,
+            }),
+          ),
+        );
+        break;
+      }
+
+      case "thread_updated": {
+        const { thread } = event;
+        useThreadStore.getState().upsertThread(thread);
+        set((state) =>
+          patchMessageThreadSummaryInState(
+            state,
+            thread.channel_id,
+            thread.parent_message_id,
+            () => ({
+              id: thread.id,
+              title: thread.title,
+              message_count: thread.message_count,
+              is_archived: thread.is_archived,
+              is_locked: thread.is_locked,
+              last_message_at: thread.last_message_at,
+            }),
+          ),
+        );
+        break;
+      }
+
+      case "thread_deleted": {
+        useThreadStore.getState().removeThread(event.thread_id);
+        set((state) =>
+          patchMessageThreadSummaryInState(
+            state,
+            event.channel_id,
+            event.parent_message_id,
+            () => null,
+          ),
+        );
+        break;
+      }
+
+      case "thread_message_created": {
+        useThreadStore
+          .getState()
+          .onThreadMessageCreated(
+            event.thread_id,
+            event.message,
+            event.message_count,
+            event.last_message_at,
+          );
+        set((state) =>
+          patchMessageThreadSummaryInState(
+            state,
+            event.channel_id,
+            event.parent_message_id,
+            (prev) =>
+              prev
+                ? {
+                    ...prev,
+                    message_count: event.message_count,
+                    last_message_at: event.last_message_at,
+                  }
+                : null,
+          ),
+        );
+        break;
+      }
+
+      case "thread_message_updated": {
+        useThreadStore
+          .getState()
+          .onThreadMessageUpdated(event.thread_id, event.message);
+        break;
+      }
+
+      case "thread_message_deleted": {
+        useThreadStore
+          .getState()
+          .onThreadMessageDeleted(
+            event.thread_id,
+            event.message_id,
+            event.message_count,
+          );
+        set((state) =>
+          patchMessageThreadSummaryInState(
+            state,
+            event.channel_id,
+            event.parent_message_id,
+            (prev) =>
+              prev
+                ? {
+                    ...prev,
+                    message_count: event.message_count,
+                  }
+                : null,
+          ),
+        );
         break;
       }
 
@@ -4429,6 +4613,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
 
       case "channel_deleted": {
+        useThreadStore.getState().purgeChannelThreads(event.channel_id);
         const voiceState = useVoiceStore.getState();
         if (voiceState.activeChannelId === event.channel_id) {
           void voiceState.disconnect();

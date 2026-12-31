@@ -17,6 +17,7 @@ import { runSuite9Polls } from "./suites/polls.mjs";
 import { runSuite10ServerAdmin } from "./suites/server_admin.mjs";
 import { runSuite11GroupDms } from "./suites/group_dms.mjs";
 import { runSuite12CustomEmojis } from "./suites/custom_emojis.mjs";
+import { runSuite13Threads } from "./suites/threads.mjs";
 
 async function cleanupResources({ userA, userB, cleanupCtx }) {
   console.log("\n[DỌN DẸP] Đang dọn tài nguyên test trong khối finally...");
@@ -337,6 +338,12 @@ async function main() {
       cleanupCtx,
       serverCtx,
       dmChannelId,
+    });
+
+    await runSuite13Threads({
+      userA,
+      userB,
+      reporter,
     });
   } finally {
     await cleanupResources({ userA, userB, cleanupCtx });

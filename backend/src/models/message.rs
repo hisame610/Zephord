@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::models::{attachment::Attachment, poll::PollSummary};
+use crate::models::{attachment::Attachment, poll::PollSummary, thread::ThreadSummary};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct MessageRow {
@@ -68,6 +68,8 @@ pub struct MessageResponse {
     pub attachments: Vec<Attachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poll: Option<PollSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_summary: Option<ThreadSummary>,
 }
 
 impl MessageRow {
@@ -77,6 +79,7 @@ impl MessageRow {
         attachments: Vec<Attachment>,
         author_role_color: Option<String>,
         poll: Option<PollSummary>,
+        thread_summary: Option<ThreadSummary>,
     ) -> MessageResponse {
         let reply_to = match (
             self.reply_to_id,
@@ -113,6 +116,7 @@ impl MessageRow {
             reactions,
             attachments,
             poll,
+            thread_summary,
         }
     }
 }
@@ -146,13 +150,41 @@ mod tests {
     #[test]
     fn reply_preview_preserves_poll_message_type_and_omits_default() {
         let poll_reply =
-            sample_row(Some("poll")).into_response(Vec::new(), Vec::new(), None, None);
+            sample_row(Some("poll")).into_response(Vec::new(), Vec::new(), None, None, None);
         let poll_json = serde_json::to_value(&poll_reply).expect("serialize poll reply");
         assert_eq!(poll_json["reply_to"]["message_type"], "poll");
+        assert!(poll_json.get("thread_summary").is_none());
 
         let default_reply =
-            sample_row(Some("default")).into_response(Vec::new(), Vec::new(), None, None);
+            sample_row(Some("default")).into_response(Vec::new(), Vec::new(), None, None, None);
         let default_json = serde_json::to_value(&default_reply).expect("serialize normal reply");
         assert!(default_json["reply_to"].get("message_type").is_none());
+        assert!(default_json.get("thread_summary").is_none());
+    }
+
+    #[test]
+    fn message_response_serializes_thread_summary_when_present() {
+        let now = Utc::now();
+        let thread_id = Uuid::new_v4();
+        let msg = sample_row(None).into_response(
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            Some(ThreadSummary {
+                id: thread_id,
+                title: "Thảo luận chiến thuật".to_string(),
+                message_count: 3,
+                is_archived: false,
+                is_locked: true,
+                last_message_at: now,
+            }),
+        );
+        let json = serde_json::to_value(&msg).expect("serialize message with thread_summary");
+        assert_eq!(json["thread_summary"]["id"], thread_id.to_string());
+        assert_eq!(json["thread_summary"]["title"], "Thảo luận chiến thuật");
+        assert_eq!(json["thread_summary"]["message_count"], 3);
+        assert_eq!(json["thread_summary"]["is_archived"], false);
+        assert_eq!(json["thread_summary"]["is_locked"], true);
     }
 }

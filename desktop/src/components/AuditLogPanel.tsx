@@ -7,6 +7,7 @@ import {
   Hash,
   Link2,
   Loader2,
+  MessageSquareText,
   RefreshCw,
   Settings,
   Shield,
@@ -31,6 +32,7 @@ const FILTER_OPTIONS: { id: AuditLogCategory; label: string }[] = [
   { id: "all", label: "Tất cả" },
   { id: "server", label: "Máy chủ" },
   { id: "channel", label: "Kênh" },
+  { id: "thread", label: "Luồng" },
   { id: "role", label: "Vai trò" },
   { id: "member", label: "Thành viên" },
   { id: "resource", label: "Emoji & Âm thanh" },
@@ -82,6 +84,12 @@ function getActionBadge(actionType: string) {
     return {
       icon: Hash,
       className: "border-sky-500/35 bg-sky-500/15 text-sky-300",
+    };
+  }
+  if (actionType.startsWith("thread.")) {
+    return {
+      icon: MessageSquareText,
+      className: "border-purple-500/35 bg-purple-500/15 text-[#e879f9]",
     };
   }
   if (actionType.startsWith("category.")) {
@@ -172,6 +180,37 @@ function renderActionDescription(log: AuditLogItem) {
           <span className="font-semibold text-white">#{target}</span>
         </>
       );
+    case "thread.create": {
+      const title =
+        typeof log.metadata?.title === "string" && log.metadata.title.trim()
+          ? log.metadata.title.trim()
+          : target;
+      return (
+        <>
+          đã tạo luồng thảo luận{" "}
+          <span className="font-semibold text-white">{title}</span>
+        </>
+      );
+    }
+    case "thread.update":
+      return (
+        <>
+          đã cập nhật luồng thảo luận{" "}
+          <span className="font-semibold text-white">{target}</span>
+        </>
+      );
+    case "thread.delete": {
+      const title =
+        typeof log.metadata?.title === "string" && log.metadata.title.trim()
+          ? log.metadata.title.trim()
+          : target;
+      return (
+        <>
+          đã xóa luồng thảo luận{" "}
+          <span className="font-semibold text-rose-300">{title}</span>
+        </>
+      );
+    }
     case "category.create":
       return (
         <>
@@ -519,6 +558,22 @@ function buildMetadataDetails(
   } else if (log.action_type === "sound.create") {
     if (typeof m.emoji === "string" && m.emoji.trim()) {
       details.push(`Biểu tượng: ${m.emoji}`);
+    }
+  } else if (log.action_type === "thread.update") {
+    const oldTitle = typeof m.old_title === "string" ? m.old_title : null;
+    const newTitle = typeof m.title === "string" ? m.title : null;
+    if (oldTitle && newTitle && oldTitle !== newTitle) {
+      details.push(`Đổi tên: "${oldTitle}" → "${newTitle}"`);
+    }
+    if (typeof m.is_archived === "boolean") {
+      details.push(
+        m.is_archived
+          ? "Đã lưu trữ luồng"
+          : "Đã mở lại luồng từ lưu trữ",
+      );
+    }
+    if (typeof m.is_locked === "boolean") {
+      details.push(m.is_locked ? "Đã khóa luồng" : "Đã mở khóa luồng");
     }
   }
 

@@ -1,5 +1,5 @@
 import { DragEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Hash, Inbox, Loader2, Pin, Search, Tv, Upload, Users, Volume2 } from "lucide-react";
+import { Hash, Inbox, Loader2, MessageSquareText, Pin, Search, Tv, Upload, Users, Volume2 } from "lucide-react";
 import {
   hasPermission,
   isTimedOut,
@@ -10,6 +10,7 @@ import { useAuthStore } from "../stores/authStore";
 import { getMemberDisplayName, useChatStore } from "../stores/chatStore";
 import { useGamingModeStore } from "../stores/gamingModeStore";
 import { useNotificationStore } from "../stores/notificationStore";
+import { useThreadStore } from "../stores/threadStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
   Attachment,
@@ -38,6 +39,9 @@ const ImageLightbox = lazy(() =>
 const MessageSearchPanel = lazy(() =>
   import("./MessageSearchPanel").then((m) => ({ default: m.MessageSearchPanel })),
 );
+const CreateThreadModal = lazy(() => import("./CreateThreadModal"));
+const ThreadsListPopover = lazy(() => import("./ThreadsListPopover"));
+const ThreadPanel = lazy(() => import("./ThreadPanel"));
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
@@ -139,6 +143,10 @@ export function ChatArea() {
 
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [showPins, setShowPins] = useState(false);
+  const [showThreads, setShowThreads] = useState(false);
+  const [createThreadParent, setCreateThreadParent] = useState<Message | null>(
+    null,
+  );
   const [showInbox, setShowInbox] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -146,6 +154,9 @@ export function ChatArea() {
   const [highlightedMessageId, setHighlightedMessageId] = useState<
     string | null
   >(null);
+
+  const activeThreadId = useThreadStore((s) => s.activeThreadId);
+  const closeThread = useThreadStore((s) => s.closeThread);
 
   const inboxItems = useNotificationStore((s) => s.inboxItems);
   const pendingJumpMessage = useNotificationStore((s) => s.pendingJumpMessage);
@@ -218,6 +229,8 @@ export function ChatArea() {
   useEffect(() => {
     setReplyTo(null);
     setShowPins(false);
+    setShowThreads(false);
+    setCreateThreadParent(null);
     setUploadError(null);
     clearJumpNotice();
     setLightboxIndex(null);
@@ -400,11 +413,20 @@ export function ChatArea() {
     setShowMembers(false);
     setShowPins(false);
     setShowInbox(false);
+    setShowThreads(false);
+    closeThread();
     setSearchFocusSignal((n) => n + 1);
     if (token && activeServerId && activeMembers.length === 0) {
       void loadServerMembers(token, activeServerId);
     }
-  }, [token, activeServerId, activeMembers.length, loadServerMembers]);
+  }, [token, activeServerId, activeMembers.length, loadServerMembers, closeThread]);
+
+  useEffect(() => {
+    if (activeThreadId !== null) {
+      setShowSearch(false);
+      setShowMembers(false);
+    }
+  }, [activeThreadId]);
 
   useEffect(() => {
     if (!activeChannel || suspendBackgroundUi) return;
@@ -606,11 +628,32 @@ export function ChatArea() {
 
           {activeChannel && (
             <>
+              {activeChannel.kind === "text" && (
+                <button
+                  type="button"
+                  data-threads-toggle="true"
+                  title="Luồng thảo luận"
+                  onClick={() => {
+                    setShowThreads((prev) => !prev);
+                    setShowPins(false);
+                    setShowInbox(false);
+                  }}
+                  className={`shrink-0 rounded p-1.5 transition hover:bg-[#383a40] ${
+                    showThreads ? "bg-[#383a40] text-white" : "text-[#b5bac1]"
+                  }`}
+                >
+                  <MessageSquareText className="h-4 w-4" />
+                </button>
+              )}
+
               <button
                 type="button"
                 data-pin-toggle="true"
                 title="Tin nhắn đã ghim"
-                onClick={() => setShowPins((prev) => !prev)}
+                onClick={() => {
+                  setShowPins((prev) => !prev);
+                  setShowThreads(false);
+                }}
                 className={`shrink-0 rounded p-1.5 transition hover:bg-[#383a40] ${
                   showPins ? "bg-[#383a40] text-white" : "text-[#b5bac1]"
                 }`}
@@ -626,6 +669,7 @@ export function ChatArea() {
                   setShowMembers(next);
                   if (next) {
                     setShowSearch(false);
+                    closeThread();
                   }
                   if (next && token && activeServerId) {
                     void loadServerMembers(token, activeServerId);
@@ -666,7 +710,10 @@ export function ChatArea() {
           <button
             type="button"
             title="Hộp thư thông báo"
-            onClick={() => setShowInbox((prev) => !prev)}
+            onClick={() => {
+              setShowThreads(false);
+              setShowInbox((prev) => !prev);
+            }}
             className={`relative shrink-0 rounded p-1.5 transition hover:bg-[#383a40] ${
               showInbox ? "bg-[#383a40] text-white" : "text-[#b5bac1]"
             }`}
@@ -690,6 +737,15 @@ export function ChatArea() {
           channelId={activeChannelId}
           onClose={() => setShowPins(false)}
         />
+      )}
+
+      {showThreads && activeChannelId && !suspendBackgroundUi && (
+        <Suspense fallback={null}>
+          <ThreadsListPopover
+            channelId={activeChannelId}
+            onClose={() => setShowThreads(false)}
+          />
+        </Suspense>
       )}
 
       {(wsError || uploadError) && (
@@ -844,12 +900,14 @@ export function ChatArea() {
                         currentAvatarUrl={currentAvatarUrl}
                         currentRoleColor={myMember?.role_color ?? null}
                         canManageMessages={canManageMessages}
+                        canSendMessages={canSendMessages}
                         canAddReactions={canAddReactions && !selfTimedOut}
                         isSelfTimedOut={selfTimedOut}
                         isHighlighted={highlightedMessageId === msg.id}
                         isGroupedWithPrev={isGroupedWithPrev}
                         isGroupedWithNext={isGroupedWithNext}
                         onReply={handleReply}
+                        onCreateThread={setCreateThreadParent}
                         onJumpToMessage={handleJumpToChannelMessage}
                           onOpenImage={handleOpenImage}
                           registerRef={registerRef}
@@ -948,6 +1006,7 @@ export function ChatArea() {
               activeChannel &&
               showMembers &&
               !showSearch &&
+              activeThreadId === null &&
               !suspendBackgroundUi &&
               activeServerId &&
               activeServer && (
@@ -960,6 +1019,7 @@ export function ChatArea() {
             {!stageActive &&
               activeChannel &&
               showSearch &&
+              activeThreadId === null &&
               !suspendBackgroundUi &&
               activeServerId &&
               activeServer && (
@@ -975,6 +1035,15 @@ export function ChatArea() {
                   />
                 </Suspense>
               )}
+
+            {!stageActive &&
+              activeChannel &&
+              activeThreadId !== null &&
+              !suspendBackgroundUi && (
+                <Suspense fallback={null}>
+                  <ThreadPanel key={activeThreadId} threadId={activeThreadId} />
+                </Suspense>
+              )}
           </div>
         );
       })()}
@@ -985,6 +1054,16 @@ export function ChatArea() {
             images={channelImages}
             initialIndex={lightboxIndex}
             onClose={() => setLightboxIndex(null)}
+          />
+        </Suspense>
+      )}
+
+      {createThreadParent && activeChannelId && (
+        <Suspense fallback={null}>
+          <CreateThreadModal
+            channelId={activeChannelId}
+            parentMessage={createThreadParent}
+            onClose={() => setCreateThreadParent(null)}
           />
         </Suspense>
       )}

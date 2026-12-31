@@ -349,7 +349,8 @@ pub async fn create_poll(
     };
 
     let role_color = highest_role_color(&ctx.server_roles, &ctx.member_role_ids);
-    let message = msg_row.into_response(Vec::new(), Vec::new(), role_color, Some(poll_summary));
+    let message =
+        msg_row.into_response(Vec::new(), Vec::new(), role_color, Some(poll_summary), None);
 
     let viewer_ids = get_channel_viewer_ids(&state.pool, channel.server_id, channel.id).await?;
     if !viewer_ids.is_empty() {

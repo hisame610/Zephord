@@ -17,6 +17,7 @@ pub mod roles;
 pub mod search;
 pub mod servers;
 pub mod sounds;
+pub mod threads;
 pub mod uploads;
 pub mod users;
 
@@ -267,6 +268,24 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/channels/{id}/messages",
             get(channels::get_messages),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/threads",
+            get(threads::list_channel_threads).post(threads::create_thread),
+        )
+        .route(
+            "/api/v1/threads/{thread_id}",
+            get(threads::get_thread)
+                .patch(threads::update_thread)
+                .delete(threads::delete_thread),
+        )
+        .route(
+            "/api/v1/threads/{thread_id}/messages",
+            get(threads::list_thread_messages).post(threads::create_thread_message),
+        )
+        .route(
+            "/api/v1/threads/{thread_id}/messages/{message_id}",
+            patch(threads::update_thread_message).delete(threads::delete_thread_message),
         )
         .route(
             "/api/v1/channels/{channel_id}/polls",

@@ -4,7 +4,8 @@ export type ResizablePanelKey =
   | "leftSidebar"
   | "memberList"
   | "searchPanel"
-  | "dmProfilePane";
+  | "dmProfilePane"
+  | "threadPanel";
 
 export const PANEL_CONFIGS: Record<
   ResizablePanelKey,
@@ -14,6 +15,7 @@ export const PANEL_CONFIGS: Record<
   memberList: { defaultWidth: 240, minWidth: 200, maxWidth: 340 },
   searchPanel: { defaultWidth: 360, minWidth: 300, maxWidth: 520 },
   dmProfilePane: { defaultWidth: 344, minWidth: 280, maxWidth: 480 },
+  threadPanel: { defaultWidth: 380, minWidth: 320, maxWidth: 520 },
 };
 
 const STORAGE_KEY = "zephord_panel_widths_v1";
@@ -29,6 +31,7 @@ function defaultWidths(): PanelWidths {
     memberList: 240,
     searchPanel: 360,
     dmProfilePane: 344,
+    threadPanel: 380,
   };
 }
 

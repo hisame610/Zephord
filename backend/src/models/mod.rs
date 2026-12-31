@@ -9,4 +9,5 @@ pub mod poll;
 pub mod role;
 pub mod server;
 pub mod sound;
+pub mod thread;
 pub mod user;

@@ -44,6 +44,8 @@ import type {
   ServerSound,
   ServerSummary,
   ServerWithChannels,
+  ThreadMessageResponse,
+  ThreadResponse,
   UpdateProfilePayload,
   User,
   VoiceTokenResponse,
@@ -1711,6 +1713,144 @@ export const api = {
           password,
         }),
       },
+      token,
+    );
+  },
+
+  createThread(
+    token: string,
+    channelId: string,
+    payload: {
+      parent_message_id: string;
+      title: string;
+      initial_message?: string;
+    },
+  ): Promise<ThreadResponse> {
+    return request<ThreadResponse>(
+      `/api/v1/channels/${channelId}/threads`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  listChannelThreads(
+    token: string,
+    channelId: string,
+    params?: { status?: "active" | "archived" | "all"; limit?: number },
+  ): Promise<ThreadResponse[]> {
+    const query = new URLSearchParams();
+    if (params?.status) query.set("status", params.status);
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    const qs = query.toString();
+    return request<ThreadResponse[]>(
+      `/api/v1/channels/${channelId}/threads${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  getThread(token: string, threadId: string): Promise<ThreadResponse> {
+    return request<ThreadResponse>(
+      `/api/v1/threads/${threadId}`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  updateThread(
+    token: string,
+    threadId: string,
+    payload: { title?: string; is_archived?: boolean; is_locked?: boolean },
+  ): Promise<ThreadResponse> {
+    return request<ThreadResponse>(
+      `/api/v1/threads/${threadId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  deleteThread(
+    token: string,
+    threadId: string,
+  ): Promise<{ deleted: boolean; id: string }> {
+    return request<{ deleted: boolean; id: string }>(
+      `/api/v1/threads/${threadId}`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
+  listThreadMessages(
+    token: string,
+    threadId: string,
+    params?: { before?: string; limit?: number },
+  ): Promise<ThreadMessageResponse[]> {
+    const query = new URLSearchParams();
+    if (params?.before) query.set("before", params.before);
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    const qs = query.toString();
+    return request<ThreadMessageResponse[]>(
+      `/api/v1/threads/${threadId}/messages${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  sendThreadMessage(
+    token: string,
+    threadId: string,
+    content: string,
+  ): Promise<ThreadMessageResponse> {
+    return request<ThreadMessageResponse>(
+      `/api/v1/threads/${threadId}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify({ content }),
+      },
+      token,
+    );
+  },
+
+  editThreadMessage(
+    token: string,
+    threadId: string,
+    messageId: string,
+    content: string,
+  ): Promise<ThreadMessageResponse> {
+    return request<ThreadMessageResponse>(
+      `/api/v1/threads/${threadId}/messages/${messageId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ content }),
+      },
+      token,
+    );
+  },
+
+  deleteThreadMessage(
+    token: string,
+    threadId: string,
+    messageId: string,
+  ): Promise<{
+    deleted: boolean;
+    id: string;
+    thread_id: string;
+    message_count: number;
+  }> {
+    return request<{
+      deleted: boolean;
+      id: string;
+      thread_id: string;
+      message_count: number;
+    }>(
+      `/api/v1/threads/${threadId}/messages/${messageId}`,
+      { method: "DELETE" },
       token,
     );
   },

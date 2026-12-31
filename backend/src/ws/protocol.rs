@@ -10,6 +10,7 @@ use crate::models::{
     notification::NotificationActor,
     poll::PollOptionCount,
     server::{Server, ServerMemberResponse},
+    thread::{ThreadMessageResponse, ThreadResponse},
     user::{PublicUserProfile, UserActivity},
 };
 
@@ -156,6 +157,45 @@ pub enum ServerWsEvent {
         closed_at: Option<DateTime<Utc>>,
         is_closed: bool,
         options: Vec<PollOptionCount>,
+    },
+    ThreadCreated {
+        server_id: Uuid,
+        channel_id: Uuid,
+        thread: ThreadResponse,
+    },
+    ThreadUpdated {
+        server_id: Uuid,
+        channel_id: Uuid,
+        thread: ThreadResponse,
+    },
+    ThreadDeleted {
+        server_id: Uuid,
+        channel_id: Uuid,
+        thread_id: Uuid,
+        parent_message_id: Uuid,
+    },
+    ThreadMessageCreated {
+        server_id: Uuid,
+        channel_id: Uuid,
+        thread_id: Uuid,
+        parent_message_id: Uuid,
+        message_count: i32,
+        last_message_at: DateTime<Utc>,
+        message: ThreadMessageResponse,
+    },
+    ThreadMessageUpdated {
+        server_id: Uuid,
+        channel_id: Uuid,
+        thread_id: Uuid,
+        message: ThreadMessageResponse,
+    },
+    ThreadMessageDeleted {
+        server_id: Uuid,
+        channel_id: Uuid,
+        thread_id: Uuid,
+        parent_message_id: Uuid,
+        message_id: Uuid,
+        message_count: i32,
     },
     Typing {
         server_id: Uuid,

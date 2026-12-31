@@ -1,7 +1,11 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
+  Archive,
   Check,
   CornerUpLeft,
+  Lock,
+  MessageSquarePlus,
+  MessageSquareText,
   Pencil,
   Pin,
   PinOff,
@@ -16,6 +20,7 @@ import {
 } from "../lib/dateFormat";
 import { hasMentionForUser } from "../lib/mentions";
 import { getMemberDisplayName, useChatStore } from "../stores/chatStore";
+import { useThreadStore } from "../stores/threadStore";
 import type { Attachment, Message } from "../types/api";
 import { Avatar } from "./Avatar";
 import { InlineEmojiText, ReactionEmoji } from "./CustomEmoji";
@@ -46,12 +51,14 @@ interface MessageItemProps {
   currentAvatarUrl: string | null;
   currentRoleColor?: string | null;
   canManageMessages: boolean;
+  canSendMessages?: boolean;
   canAddReactions?: boolean;
   isSelfTimedOut?: boolean;
   isHighlighted: boolean;
   isGroupedWithPrev?: boolean;
   isGroupedWithNext?: boolean;
   onReply: (message: Message) => void;
+  onCreateThread?: (message: Message) => void;
   onJumpToMessage: (messageId: string) => void;
   onOpenImage?: (attachment: Attachment) => void;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
@@ -67,12 +74,14 @@ export const MessageItem = memo(function MessageItem({
   currentAvatarUrl,
   currentRoleColor,
   canManageMessages,
+  canSendMessages = true,
   canAddReactions = true,
   isSelfTimedOut = false,
   isHighlighted,
   isGroupedWithPrev = false,
   isGroupedWithNext = false,
   onReply,
+  onCreateThread,
   onJumpToMessage,
   onOpenImage,
   registerRef,
@@ -82,6 +91,7 @@ export const MessageItem = memo(function MessageItem({
   const toggleReaction = useChatStore((s) => s.toggleReaction);
   const togglePinMessage = useChatStore((s) => s.togglePinMessage);
   const openProfilePopout = useChatStore((s) => s.openProfilePopout);
+  const openThread = useThreadStore((s) => s.openThread);
   const retryMessage = useChatStore((s) => s.retryMessage);
   const dismissFailedMessage = useChatStore((s) => s.dismissFailedMessage);
   const activeServerId = useChatStore((s) => s.activeServerId);
@@ -235,6 +245,14 @@ export const MessageItem = memo(function MessageItem({
   const canPin =
     canManageMessages && !isSelfTimedOut && !msg.optimistic && !msg.sendFailed;
   const isMentioned = !isSelf && hasMentionForUser(msg.content, currentUsername);
+  const isSystemMessage =
+    msg.message_type === "system" || msg.message_type === "call";
+  const canOpenOrCreateThread =
+    !isSystemMessage &&
+    !msg.optimistic &&
+    !msg.sendFailed &&
+    (Boolean(msg.thread_summary) ||
+      (canSendMessages && !isSelfTimedOut && Boolean(onCreateThread)));
 
   const startEdit = () => {
     if (isSelfTimedOut) return;
@@ -516,6 +534,31 @@ export const MessageItem = memo(function MessageItem({
                       <Reply className="h-3.5 w-3.5" />
                     </button>
 
+                    {canOpenOrCreateThread && (
+                      <button
+                        type="button"
+                        title={
+                          msg.thread_summary
+                            ? "Mở luồng thảo luận"
+                            : "Tạo luồng thảo luận"
+                        }
+                        onClick={() => {
+                          if (msg.thread_summary) {
+                            void openThread(msg.thread_summary.id, token);
+                          } else if (onCreateThread) {
+                            onCreateThread(msg);
+                          }
+                        }}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#c4b5fd] transition hover:bg-[#251c38] hover:text-[#e879f9]"
+                      >
+                        {msg.thread_summary ? (
+                          <MessageSquareText className="h-3.5 w-3.5" />
+                        ) : (
+                          <MessageSquarePlus className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+
                     {canEdit && (
                       <button
                         type="button"
@@ -632,6 +675,43 @@ export const MessageItem = memo(function MessageItem({
               excludeUrls={msg.attachments?.map((a) => a.url)}
               isSelf={isSelf}
             />
+          )}
+
+          {/* Thread Summary Card */}
+          {msg.thread_summary && !msg.optimistic && (
+            <div
+              className={`mt-1.5 flex max-w-full ${
+                isSelf ? "justify-end" : "justify-start"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => void openThread(msg.thread_summary!.id, token)}
+                className="group/thread flex max-w-full min-w-0 items-center gap-2 rounded-xl border border-purple-500/25 bg-[#1a112a] px-2.5 py-1.5 text-left transition hover:border-[#d946ef]/55 hover:bg-[#23163b]"
+              >
+                <MessageSquareText className="h-3.5 w-3.5 shrink-0 text-[#e879f9]" />
+                <span className="max-w-[220px] truncate text-xs font-semibold text-[#f5d0fe] group-hover/thread:text-white">
+                  {msg.thread_summary.title}
+                </span>
+                <span className="shrink-0 text-[11px] text-[#a78bfa]">
+                  {msg.thread_summary.message_count > 0
+                    ? `${msg.thread_summary.message_count} trả lời`
+                    : "Chưa có trả lời"}
+                </span>
+                {msg.thread_summary.is_locked && (
+                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                    <Lock className="h-2.5 w-2.5" />
+                    Đã khóa
+                  </span>
+                )}
+                {msg.thread_summary.is_archived && (
+                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-purple-500/20 px-1.5 py-0.5 text-[10px] font-medium text-[#c4b5fd]">
+                    <Archive className="h-2.5 w-2.5" />
+                    Đã lưu trữ
+                  </span>
+                )}
+              </button>
+            </div>
           )}
 
           {/* Reactions Row */}

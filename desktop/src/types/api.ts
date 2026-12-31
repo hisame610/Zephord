@@ -357,6 +357,47 @@ export interface PollVoteResponse {
   is_closed: boolean;
 }
 
+export interface ThreadSummary {
+  id: string;
+  title: string;
+  message_count: number;
+  is_archived: boolean;
+  is_locked: boolean;
+  last_message_at: string;
+}
+
+export interface ThreadResponse {
+  id: string;
+  server_id: string;
+  channel_id: string;
+  parent_message_id: string;
+  creator_id: string | null;
+  creator_username: string | null;
+  creator_display_name: string | null;
+  creator_nickname: string | null;
+  creator_avatar_url: string | null;
+  title: string;
+  is_archived: boolean;
+  is_locked: boolean;
+  message_count: number;
+  last_message_at: string;
+  created_at: string;
+  archived_at: string | null;
+}
+
+export interface ThreadMessageResponse {
+  id: string;
+  thread_id: string;
+  author_id: string | null;
+  author_username: string | null;
+  author_display_name: string | null;
+  author_nickname: string | null;
+  author_avatar_url: string | null;
+  content: string;
+  created_at: string;
+  edited_at: string | null;
+}
+
 export interface Message {
   id: string;
   channel_id: string;
@@ -364,6 +405,7 @@ export interface Message {
   content: string;
   message_type?: string;
   poll?: PollSummary;
+  thread_summary?: ThreadSummary | null;
   edited_at: string | null;
   created_at: string;
   author: MessageAuthor;
@@ -526,6 +568,51 @@ export type ServerWsEvent =
       closed_at: string | null;
       is_closed: boolean;
       options: Array<{ id: string; vote_count: number }>;
+    }
+  | {
+      type: "thread_created";
+      server_id: string;
+      channel_id: string;
+      thread: ThreadResponse;
+    }
+  | {
+      type: "thread_updated";
+      server_id: string;
+      channel_id: string;
+      thread: ThreadResponse;
+    }
+  | {
+      type: "thread_deleted";
+      server_id: string;
+      channel_id: string;
+      thread_id: string;
+      parent_message_id: string;
+    }
+  | {
+      type: "thread_message_created";
+      server_id: string;
+      channel_id: string;
+      thread_id: string;
+      parent_message_id: string;
+      message_count: number;
+      last_message_at: string;
+      message: ThreadMessageResponse;
+    }
+  | {
+      type: "thread_message_updated";
+      server_id: string;
+      channel_id: string;
+      thread_id: string;
+      message: ThreadMessageResponse;
+    }
+  | {
+      type: "thread_message_deleted";
+      server_id: string;
+      channel_id: string;
+      thread_id: string;
+      parent_message_id: string;
+      message_id: string;
+      message_count: number;
     }
   | {
       type: "typing";
@@ -1021,6 +1108,7 @@ export type AuditLogCategory =
   | "all"
   | "server"
   | "channel"
+  | "thread"
   | "role"
   | "member"
   | "resource"

@@ -13,6 +13,7 @@ use crate::{
         message::{MessageReactionSummary, MessageResponse, MessageRow},
         poll::{is_poll_closed, PollOptionSummary, PollSummary},
         role::{ChannelPermissionOverwrite, Role},
+        thread::{ThreadSummary, ThreadSummaryBatchRow},
     },
     permissions::{compute_base_permissions, compute_channel_permissions, has_permission, perm},
     ws::{hub::WsHub, protocol::ServerWsEvent},
@@ -533,6 +534,38 @@ pub async fn fetch_polls_map(
     Ok(map)
 }
 
+pub async fn fetch_threads_map(
+    pool: &PgPool,
+    message_ids: &[Uuid],
+) -> AppResult<HashMap<Uuid, ThreadSummary>> {
+    if message_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let rows = sqlx::query_as::<_, ThreadSummaryBatchRow>(
+        r#"
+        SELECT
+            parent_message_id,
+            id,
+            title,
+            message_count,
+            is_archived,
+            is_locked,
+            last_message_at
+        FROM threads
+        WHERE parent_message_id = ANY($1)
+        "#,
+    )
+    .bind(message_ids)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.parent_message_id, ThreadSummary::from(row)))
+        .collect())
+}
+
 pub async fn hydrate_messages(
     pool: &PgPool,
     server_id: Uuid,
@@ -556,12 +589,14 @@ pub async fn hydrate_messages(
         }
     }
 
-    let (reaction_rows, mut attachments_map, role_colors, mut polls_map) = tokio::try_join!(
-        fetch_reactions_rows(pool, &message_ids),
-        fetch_attachments_map(pool, &message_ids),
-        crate::permissions::fetch_member_role_colors(pool, server_id, &author_ids),
-        fetch_polls_map(pool, &poll_message_ids, current_user_id),
-    )?;
+    let (reaction_rows, mut attachments_map, role_colors, mut polls_map, mut threads_map) =
+        tokio::try_join!(
+            fetch_reactions_rows(pool, &message_ids),
+            fetch_attachments_map(pool, &message_ids),
+            crate::permissions::fetch_member_role_colors(pool, server_id, &author_ids),
+            fetch_polls_map(pool, &poll_message_ids, current_user_id),
+            fetch_threads_map(pool, &message_ids),
+        )?;
     let mut reactions_map = group_reactions_for_user(&reaction_rows, current_user_id);
 
     Ok(rows
@@ -570,8 +605,9 @@ pub async fn hydrate_messages(
             let reactions = reactions_map.remove(&row.id).unwrap_or_default();
             let attachments = attachments_map.remove(&row.id).unwrap_or_default();
             let poll = polls_map.remove(&row.id);
+            let thread_summary = threads_map.remove(&row.id);
             let role_color = role_colors.get(&row.author_id).cloned();
-            row.into_response(reactions, attachments, role_color, poll)
+            row.into_response(reactions, attachments, role_color, poll, thread_summary)
         })
         .collect())
 }

@@ -113,38 +113,55 @@ pub async fn list_audit_logs(
     let limit = query.limit.unwrap_or(30).clamp(1, 50);
     let fetch_limit = limit + 1;
 
-    let filter_key = query
+    let raw_action_prefix = query
+        .action_prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(str::to_lowercase);
+
+    let category_key = query
         .category
         .as_deref()
-        .or(query.action_prefix.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all")
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
         .map(str::to_lowercase);
 
     let (prefix1, prefix2, prefix3): (Option<String>, Option<String>, Option<String>) =
-        match filter_key.as_deref() {
-            None => (None, None, None),
-            Some("server") => (Some("server.%".to_string()), None, None),
-            Some("channel") => (
-                Some("channel.%".to_string()),
-                Some("category.%".to_string()),
-                None,
-            ),
-            Some("role") => (Some("role.%".to_string()), None, None),
-            Some("member") => (Some("member.%".to_string()), None, None),
-            Some("resource") => (
-                Some("emoji.%".to_string()),
-                Some("sound.%".to_string()),
-                Some("server.emoji_%".to_string()),
-            ),
-            Some("invite") => (Some("invite.%".to_string()), None, None),
-            Some(other) => {
-                let clean = other.trim_end_matches('.');
-                (Some(format!("{clean}.%")), None, None)
+        if let Some(ref prefix) = raw_action_prefix {
+            let pat = if prefix.contains('.') && !prefix.ends_with('.') {
+                format!("{prefix}%")
+            } else {
+                format!("{}.%", prefix.trim_end_matches('.'))
+            };
+            (Some(pat), None, None)
+        } else {
+            match category_key.as_deref() {
+                None => (None, None, None),
+                Some("server") => (Some("server.%".to_string()), None, None),
+                Some("channel") => (
+                    Some("channel.%".to_string()),
+                    Some("category.%".to_string()),
+                    Some("thread.%".to_string()),
+                ),
+                Some("thread") => (Some("thread.%".to_string()), None, None),
+                Some("role") => (Some("role.%".to_string()), None, None),
+                Some("member") => (Some("member.%".to_string()), None, None),
+                Some("resource") => (
+                    Some("emoji.%".to_string()),
+                    Some("sound.%".to_string()),
+                    Some("server.emoji_%".to_string()),
+                ),
+                Some("invite") => (Some("invite.%".to_string()), None, None),
+                Some(other) => {
+                    let clean = other.trim_end_matches('.');
+                    (Some(format!("{clean}.%")), None, None)
+                }
             }
         };
 
-    let exclude_server_emoji = filter_key.as_deref() == Some("server");
+    let exclude_server_emoji =
+        raw_action_prefix.is_none() && category_key.as_deref() == Some("server");
 
     let (before_ts, before_id): (Option<DateTime<Utc>>, Option<Uuid>) =
         if let Some(raw_before) = query

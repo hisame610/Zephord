@@ -780,7 +780,7 @@ async fn handle_client_event(
 
                 let role_color = highest_role_color(&ctx.server_roles, &ctx.member_role_ids);
                 (
-                    row.into_response(Vec::new(), Vec::new(), role_color, None),
+                    row.into_response(Vec::new(), Vec::new(), role_color, None, None),
                     viewer_ids,
                 )
             } else {
