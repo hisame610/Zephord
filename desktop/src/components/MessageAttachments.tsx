@@ -63,7 +63,7 @@ export function MessageAttachments({
                   key={att.id}
                   className="flex h-20 w-52 items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 text-xs text-[#9a8ec2]"
                 >
-                  <ImageIcon className="h-4 w-4 shrink-0 text-[#5865f2]" />
+                  <ImageIcon className="h-4 w-4 shrink-0 text-[var(--zp-accent)]" />
                   <span className="truncate">{att.filename}</span>
                 </div>
               );
@@ -79,7 +79,7 @@ export function MessageAttachments({
                   }
                   className="flex items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#2b2d31] px-3 py-2 text-xs text-[#dbdee1] hover:bg-[#35373c]"
                 >
-                  <ImageIcon className="h-4 w-4 text-[#5865f2]" />
+                  <ImageIcon className="h-4 w-4 text-[var(--zp-accent)]" />
                   <span>
                     Chế độ Chơi game: Bấm để phát GIF ({att.filename})
                   </span>
@@ -124,7 +124,7 @@ export function MessageAttachments({
                   }
                   className="flex items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#2b2d31] px-3 py-2 text-xs text-[#dbdee1] hover:bg-[#35373c]"
                 >
-                  <Film className="h-4 w-4 text-[#5865f2]" />
+                  <Film className="h-4 w-4 text-[var(--zp-accent)]" />
                   <span>
                     Gaming Mode: Bấm để tải Video ({att.filename},{" "}
                     {formatFileSize(att.size_bytes)})
@@ -167,7 +167,7 @@ export function MessageAttachments({
               className="flex w-full max-w-sm items-center justify-between gap-3 rounded-lg border border-[#1e1f22] bg-[#2b2d31] px-3 py-2.5"
             >
               <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[#1e1f22] text-[#5865f2]">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[#1e1f22] text-[var(--zp-accent)]">
                   <FileText className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">

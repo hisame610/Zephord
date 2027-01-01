@@ -236,7 +236,7 @@ export function InviteModal({
             type="button"
             onClick={() => void handleCopy()}
             disabled={!invite || loading || generating}
-            className="flex items-center gap-1.5 rounded bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#4752c4] disabled:opacity-50"
+            className="btn-accent-gradient flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50"
           >
             {copied ? (
               <>

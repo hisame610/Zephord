@@ -34,7 +34,7 @@ export function StandaloneGifMessage({
   if (suspendBackgroundImages) {
     return (
       <div className="flex h-20 w-52 items-center gap-2 rounded-xl border border-purple-500/25 bg-[#120d1d] px-3 text-xs text-[#9a8ec2]">
-        <ImageIcon className="h-4 w-4 shrink-0 text-[#5865f2]" />
+        <ImageIcon className="h-4 w-4 shrink-0 text-[var(--zp-accent)]" />
         <span className="truncate">GIF (Đang tạm dừng ở nền)</span>
       </div>
     );

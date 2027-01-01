@@ -885,7 +885,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
                       e.preventDefault();
                       applyFormatMarker(tool.marker);
                     }}
-                    className="rounded-md p-1.5 text-[#c4b5fd] transition hover:bg-[#5865f2] hover:text-white"
+                    className="rounded-md p-1.5 text-[#c4b5fd] transition hover:bg-[var(--zp-accent)] hover:text-white"
                   >
                     <Icon className="h-3.5 w-3.5" />
                   </button>
@@ -922,7 +922,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
                 }}
                 className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition ${
                   idx === mentionIndex
-                    ? "bg-[#5865f2] text-white"
+                    ? "bg-[var(--zp-accent)] text-white"
                     : "text-[#dbdee1] hover:bg-[#2b2d31]"
                 }`}
               >
@@ -970,7 +970,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
                     className="h-24 w-full rounded object-cover"
                   />
                 ) : (
-                  <div className="flex h-24 w-full items-center justify-center rounded bg-[#2b2d31] text-[#5865f2]">
+                  <div className="flex h-24 w-full items-center justify-center rounded bg-[#2b2d31] text-[var(--zp-accent)]">
                     <FileText className="h-9 w-9" />
                   </div>
                 )}
@@ -993,7 +993,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
             }`}
           >
             <div className="flex min-w-0 items-center gap-1.5">
-              <Reply className="h-3.5 w-3.5 shrink-0 text-[#5865f2]" />
+              <Reply className="h-3.5 w-3.5 shrink-0 text-[var(--zp-accent)]" />
               <span>Đang trả lời</span>
               <strong className="shrink-0 text-white">
                 @{getMemberDisplayName(
@@ -1193,7 +1193,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(
                   ? `Chế độ chậm: đợi ${slowmodeRemainingSec} giây`
                   : "Gửi tin nhắn"
               }
-              className="rounded-md bg-[#5865f2] p-2 text-white transition hover:bg-[#4752c4] disabled:cursor-not-allowed disabled:opacity-40"
+              className="btn-accent-gradient rounded-md p-2 text-white transition disabled:cursor-not-allowed disabled:opacity-40"
             >
               {uploadingFiles ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

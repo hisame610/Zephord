@@ -60,6 +60,7 @@ import { WindowsAppTab } from "./settings/WindowsAppTab";
 import { ZephordColorPicker } from "./ui/ZephordColorPicker";
 import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
 import { ZephordSlider } from "./ui/ZephordSlider";
+import { ZephordToggle } from "./ui/ZephordToggle";
 
 const CAMERA_QUALITY_OPTIONS: ZephordSelectOption[] = [
   { value: "720p30", label: "720p • 30fps" },
@@ -831,7 +832,7 @@ export function SettingsModal({
                   {/* Mic Gain, Master Output & Soundboard Volumes */}
                   <section className="space-y-4 rounded-xl border border-[#1e1f22] bg-[#2b2d31] p-5">
                     <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
-                      <Sliders className="h-4 w-4 text-[#5865f2]" />
+                      <Sliders className="h-4 w-4 text-[var(--zp-accent)]" />
                       <span>Khuếch đại & Âm lượng</span>
                     </div>
 
@@ -917,7 +918,7 @@ export function SettingsModal({
                     <div className="flex items-center justify-between gap-3">
                       <div>
                         <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                          <Volume2 className="h-4 w-4 text-[#5865f2]" />
+                          <Volume2 className="h-4 w-4 text-[var(--zp-accent)]" />
                           <span>Kiểm tra Micro & Ngưỡng lọc tiếng ồn</span>
                           {isMicTesting && micTestRnnoiseActive !== null && (
                             <span
@@ -1049,16 +1050,16 @@ export function SettingsModal({
                           Tự động nén đỉnh âm lượng đột ngột để không làm chói tai đồng đội.
                         </div>
                       </div>
-                      <input
-                        type="checkbox"
+                      <ZephordToggle
+                        variant="switch"
                         checked={micLimiterEnabled}
-                        onChange={(e) => {
+                        ariaLabel="Chống vỡ tiếng khi nói to hoặc hét"
+                        onChange={(next) => {
                           updateSettings({
-                            micLimiterEnabled: e.target.checked,
+                            micLimiterEnabled: next,
                           });
                           void applyMicProcessingSettings();
                         }}
-                        className="h-4 w-4 shrink-0 accent-[#5865f2]"
                       />
                     </label>
 
@@ -1071,15 +1072,15 @@ export function SettingsModal({
                           Tự động hạ nhẹ tiếng người khác trong phòng thoại khi bạn phát biểu.
                         </div>
                       </div>
-                      <input
-                        type="checkbox"
+                      <ZephordToggle
+                        variant="switch"
                         checked={voiceAttenuationEnabled}
-                        onChange={(e) =>
+                        ariaLabel="Giảm âm lượng phòng khi mình nói"
+                        onChange={(next) =>
                           updateSettings({
-                            voiceAttenuationEnabled: e.target.checked,
+                            voiceAttenuationEnabled: next,
                           })
                         }
-                        className="h-4 w-4 shrink-0 accent-[#5865f2]"
                       />
                     </label>
 
@@ -1092,15 +1093,15 @@ export function SettingsModal({
                           Phát tiếng bíp nhẹ khi vào phòng, rời phòng hoặc bật tắt Micro.
                         </div>
                       </div>
-                      <input
-                        type="checkbox"
+                      <ZephordToggle
+                        variant="switch"
                         checked={voiceSoundsEnabled}
-                        onChange={(e) =>
+                        ariaLabel="Âm báo phòng thoại"
+                        onChange={(next) =>
                           updateSettings({
-                            voiceSoundsEnabled: e.target.checked,
+                            voiceSoundsEnabled: next,
                           })
                         }
-                        className="h-4 w-4 shrink-0 accent-[#5865f2]"
                       />
                     </label>
 
@@ -1113,15 +1114,15 @@ export function SettingsModal({
                           Phát tín hiệu nhẹ khi nhấn và nhả phím nói.
                         </div>
                       </div>
-                      <input
-                        type="checkbox"
+                      <ZephordToggle
+                        variant="switch"
                         checked={pttSoundEnabled}
-                        onChange={(e) =>
+                        ariaLabel="Âm báo bật / tắt Push-to-Talk"
+                        onChange={(next) =>
                           updateSettings({
-                            pttSoundEnabled: e.target.checked,
+                            pttSoundEnabled: next,
                           })
                         }
-                        className="h-4 w-4 shrink-0 accent-[#5865f2]"
                       />
                     </label>
                   </section>
@@ -1174,8 +1175,8 @@ export function SettingsModal({
                         onClick={() => setCapturingTarget("ptt")}
                         className={`min-w-[150px] rounded-lg border px-3 py-1.5 text-center font-mono text-xs transition ${
                           capturingTarget === "ptt"
-                            ? "border-[#5865f2] bg-[#5865f2]/20 text-white"
-                            : "border-[#1e1f22] bg-[#1e1f22] text-[#ede9fe] hover:border-[#5865f2]"
+                            ? "border-[var(--zp-accent)] bg-[var(--zp-accent)]/20 text-white"
+                            : "border-[#1e1f22] bg-[#1e1f22] text-[#ede9fe] hover:border-[var(--zp-accent)]"
                         }`}
                       >
                         {capturingTarget === "ptt"
@@ -1232,8 +1233,8 @@ export function SettingsModal({
                                 onClick={() => setCapturingTarget(hk.id)}
                                 className={`min-w-[150px] rounded-lg border px-3 py-1.5 text-center font-mono text-xs transition ${
                                   isRecording
-                                    ? "border-[#5865f2] bg-[#5865f2]/20 text-white"
-                                    : "border-[#1e1f22] bg-[#1e1f22] text-[#ede9fe] hover:border-[#5865f2]"
+                                    ? "border-[var(--zp-accent)] bg-[var(--zp-accent)]/20 text-white"
+                                    : "border-[#1e1f22] bg-[#1e1f22] text-[#ede9fe] hover:border-[var(--zp-accent)]"
                                 }`}
                               >
                                 {isRecording
@@ -1423,7 +1424,7 @@ export function SettingsModal({
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                          <ImageIcon className="h-4 w-4 text-[#5865f2]" />
+                          <ImageIcon className="h-4 w-4 text-[var(--zp-accent)]" />
                           Ảnh nền tùy chỉnh
                         </div>
                         <p className="mt-0.5 text-[11px] text-[#949ba4]">
@@ -1543,7 +1544,7 @@ export function SettingsModal({
                           }
                         }}
                         placeholder="https://example.com/anh-nen.jpg"
-                        className="min-w-0 flex-1 rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-2 text-xs text-white placeholder-[#6d6f78] outline-none focus:border-[#5865f2]"
+                        className="min-w-0 flex-1 rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-2 text-xs text-white placeholder-[#6d6f78] outline-none focus:border-[var(--zp-accent)]"
                       />
 
                       <input

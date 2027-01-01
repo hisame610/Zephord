@@ -228,7 +228,7 @@ export function ServerSidebar({
                 className={`flex h-12 w-12 items-center justify-center overflow-hidden text-sm font-semibold transition-all ${
                   isActive
                     ? "btn-accent-gradient rounded-2xl text-white"
-                    : "rounded-3xl bg-[#251c38] text-[#ede9fe] hover:rounded-2xl hover:bg-[#5865f2] hover:text-white"
+                    : "rounded-3xl bg-[#251c38] text-[#ede9fe] hover:rounded-2xl hover:bg-[var(--zp-accent)] hover:text-white"
                 }`}
               >
                 {server.icon_url ? (

@@ -17,7 +17,6 @@ html.zp-custom-cursor [role="checkbox"],
 html.zp-custom-cursor [role="radio"],
 html.zp-custom-cursor summary,
 html.zp-custom-cursor label[for],
-html.zp-custom-cursor input[type="checkbox"],
 html.zp-custom-cursor input[type="radio"],
 html.zp-custom-cursor input[type="range"],
 html.zp-custom-cursor .cursor-pointer {

@@ -156,7 +156,7 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
                 className={`w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ${
                   error
                     ? "ring-rose-500/80 focus:ring-rose-500"
-                    : "ring-transparent focus:ring-[#5865f2]"
+                    : "ring-transparent focus:ring-[var(--zp-accent)]"
                 }`}
               />
               <p className="mt-1.5 text-xs text-[#949ba4]">
@@ -179,7 +179,7 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
                 className={`w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ${
                   error
                     ? "ring-rose-500/80 focus:ring-rose-500"
-                    : "ring-transparent focus:ring-[#5865f2]"
+                    : "ring-transparent focus:ring-[var(--zp-accent)]"
                 }`}
               />
             </div>
@@ -196,7 +196,7 @@ export function ServerActionModal({ isOpen, onClose }: ServerActionModalProps) {
             <button
               type="submit"
               disabled={submitting}
-              className="flex items-center gap-2 rounded-md bg-[#5865f2] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#4752c4] disabled:opacity-60"
+              className="btn-accent-gradient flex items-center gap-2 rounded-md px-4 py-2 text-sm font-semibold text-white transition disabled:opacity-60"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
               {tab === "create" ? "Tạo Máy chủ" : "Tham gia"}

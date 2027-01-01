@@ -43,6 +43,7 @@ import type {
 import { Avatar } from "./Avatar";
 import { AuditLogPanel } from "./AuditLogPanel";
 import { ZephordColorPicker } from "./ui/ZephordColorPicker";
+import { ZephordToggle } from "./ui/ZephordToggle";
 import { ZephordConfirmModal } from "./ui/ZephordConfirmModal";
 import { ZephordSelect } from "./ui/ZephordSelect";
 
@@ -1265,7 +1266,7 @@ export function ServerSettingsModal({
                           if (overviewError) setOverviewError(null);
                         }}
                         placeholder="Nhập tên máy chủ (2 - 64 ký tự)"
-                        className="w-full rounded-xl border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[#5865f2]"
+                        className="w-full rounded-xl border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[var(--zp-accent)]"
                       />
                       <p className="mt-1.5 text-xs text-[#949ba4]">
                         Tên và ảnh đại diện máy chủ sẽ đồng bộ tức thì cho toàn bộ thành viên đang trực tuyến.
@@ -1458,7 +1459,7 @@ export function ServerSettingsModal({
                             : "text-[#c4b5fd] hover:bg-[#35373c] hover:text-white"
                         } ${isDragging ? "opacity-45" : ""} ${
                           isDropTarget
-                            ? "border-t-2 border-[#e879f9] bg-[#5865f2]/15"
+                            ? "border-t-2 border-[#e879f9] bg-[var(--zp-accent)]/15"
                             : ""
                         }`}
                       >
@@ -1603,7 +1604,7 @@ export function ServerSettingsModal({
                                     setRoleSaved(false);
                                   }}
                                   maxLength={64}
-                                  className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-2 text-sm text-white outline-none focus:border-[#5865f2] disabled:opacity-60"
+                                  className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-2 text-sm text-white outline-none focus:border-[var(--zp-accent)] disabled:opacity-60"
                                 />
                               </div>
 
@@ -1674,15 +1675,15 @@ export function ServerSettingsModal({
                                   Thành viên trực tuyến mang vai trò này sẽ được gom thành nhóm riêng ở cột thành viên bên phải.
                                 </div>
                               </div>
-                              <input
-                                type="checkbox"
+                              <ZephordToggle
+                                variant="switch"
                                 checked={editHoist}
                                 disabled={!canEditRole(selectedRole)}
-                                onChange={(e) => {
-                                  setEditHoist(e.target.checked);
+                                ariaLabel="Hiển thị thành viên có vai trò này tách biệt với thành viên trực tuyến"
+                                onChange={(next) => {
+                                  setEditHoist(next);
                                   setRoleSaved(false);
                                 }}
-                                className="h-4 w-4 shrink-0 accent-[#5865f2]"
                               />
                             </label>
                           </div>
@@ -1702,7 +1703,7 @@ export function ServerSettingsModal({
                             <h3 className="text-xs font-bold uppercase tracking-wider text-[#c4b5fd]">
                               Bảng phân quyền chi tiết
                             </h3>
-                            <div className="flex w-full items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-1.5 focus-within:border-[#5865f2] sm:w-72">
+                            <div className="flex w-full items-center gap-2 rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3 py-1.5 focus-within:border-[var(--zp-accent)] sm:w-72">
                               <Search className="h-3.5 w-3.5 shrink-0 text-[#949ba4]" />
                               <input
                                 type="text"
@@ -1789,10 +1790,12 @@ export function ServerSettingsModal({
                                               {item.description}
                                             </p>
                                           </div>
-                                          <input
-                                            type="checkbox"
+                                          <ZephordToggle
+                                            variant="checkbox"
+                                            tone={item.dangerous ? "warning" : "brand"}
                                             checked={checked}
                                             disabled={disabled}
+                                            ariaLabel={item.label}
                                             onChange={() => {
                                               setEditPermissions((prev) =>
                                                 checked
@@ -1801,11 +1804,6 @@ export function ServerSettingsModal({
                                               );
                                               setRoleSaved(false);
                                             }}
-                                            className={`h-4 w-4 shrink-0 ${
-                                              item.dangerous
-                                                ? "accent-amber-500"
-                                                : "accent-[#5865f2]"
-                                            }`}
                                           />
                                         </label>
                                       );
@@ -2125,7 +2123,7 @@ export function ServerSettingsModal({
                       <button
                         type="button"
                         onClick={() => setConfirmUnbanUser(ban)}
-                        className="shrink-0 rounded-lg bg-[#404249] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#5865f2]"
+                        className="shrink-0 rounded-lg bg-[#404249] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--zp-accent)]"
                       >
                         Gỡ cấm
                       </button>

@@ -565,8 +565,8 @@ export function ChatArea() {
       {/* Drag & Drop Overlay (solid translucent surface, no backdrop-blur) */}
       {isDragging && activeChannel && (
         <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-[#1e1f22]/85">
-          <div className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-[#5865f2] bg-[#2b2d31] px-8 py-6 text-center shadow-2xl">
-            <Upload className="h-8 w-8 text-[#5865f2]" />
+          <div className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-[var(--zp-accent)] bg-[#2b2d31] px-8 py-6 text-center shadow-2xl">
+            <Upload className="h-8 w-8 text-[var(--zp-accent)]" />
             <div className="text-sm font-bold text-white">
               Thả tệp để đính kèm vào{" "}
               {activeChannel.kind === "voice"
@@ -619,7 +619,7 @@ export function ChatArea() {
               onClick={() => setShowVoiceStage(!showVoiceStage)}
               className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded px-2 py-1 font-semibold transition ${
                 showVoiceStage
-                  ? "bg-[#5865f2] text-white"
+                  ? "bg-[var(--zp-accent)] text-white"
                   : "bg-[#2b2d31] text-[#dbdee1] hover:bg-[#383a40]"
               }`}
             >
@@ -801,7 +801,7 @@ export function ChatArea() {
                 <button
                   type="button"
                   onClick={handleOpenVoiceChat}
-                  className="rounded-md bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4]"
+                  className="btn-accent-gradient rounded-md px-3 py-1.5 text-xs font-semibold text-white transition"
                 >
                   Mở Chat phòng thoại
                 </button>

@@ -61,6 +61,25 @@ body.has-custom-bg {
     display: none;
   }
 
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  textarea:-webkit-autofill,
+  textarea:-webkit-autofill:hover,
+  textarea:-webkit-autofill:focus {
+    -webkit-box-shadow: 0 0 0 1000px #160f26 inset;
+    -webkit-text-fill-color: #f5eeff;
+    caret-color: #f0abfc;
+    transition: background-color 9999s ease-in-out 0s;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid rgba(217, 70, 239, 0.65);
+    outline-offset: 2px;
+  }
+
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -78,6 +97,19 @@ body.has-custom-bg {
 
   ::-webkit-scrollbar-thumb:hover {
     background: var(--zp-accent);
+  }
+
+  ::-webkit-scrollbar-thumb:active {
+    background: #d946ef;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::selection {
+    background-color: rgba(217, 70, 239, 0.35);
+    color: #fdf4ff;
   }
 }
 
@@ -206,34 +238,6 @@ body.has-custom-bg {
   }
   .border-\[\#3f4147\] {
     border-color: rgba(181, 69, 240, 0.24);
-  }
-
-  .bg-\[\#5865f2\] {
-    background-color: var(--zp-accent);
-  }
-  .hover\:bg-\[\#5865f2\]:hover {
-    background-color: var(--zp-accent);
-  }
-  .hover\:bg-\[\#4752c4\]:hover {
-    background-color: var(--zp-accent-hover);
-  }
-  .text-\[\#5865f2\] {
-    color: var(--zp-accent);
-  }
-  .border-\[\#5865f2\] {
-    border-color: var(--zp-accent);
-  }
-  .hover\:border-\[\#5865f2\]:hover {
-    border-color: var(--zp-accent);
-  }
-  .focus\:border-\[\#5865f2\]:focus {
-    border-color: var(--zp-accent);
-  }
-  .focus\:ring-\[\#5865f2\]:focus {
-    --tw-ring-color: var(--zp-accent);
-  }
-  .accent-\[\#5865f2\] {
-    accent-color: var(--zp-accent);
   }
 }
 

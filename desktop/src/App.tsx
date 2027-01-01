@@ -27,6 +27,7 @@ import { ServerSidebar } from "./components/ServerSidebar";
 import type { UserSettingsTab } from "./components/SettingsModal";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { VoiceUserContextMenu } from "./components/VoiceUserContextMenu";
+import { ZephordTooltipHost } from "./components/ui/ZephordTooltipHost";
 import { usePushToTalk } from "./hooks/usePushToTalk";
 import { useTraySync } from "./hooks/useTraySync";
 import { useVoiceOverlaySync } from "./hooks/useVoiceOverlaySync";
@@ -597,10 +598,35 @@ export function App() {
     }
   }, [token, activeServerId, rolesByServer, loadServerRoles]);
 
-  if (isInitializing) {
+  useEffect(() => {
+    const handleContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target;
+      if (target instanceof Element) {
+        if (
+          target.closest(
+            'input, textarea, [contenteditable="true"], [contenteditable=""], [data-zephord-contextmenu], [data-zephord-context]',
+          )
+        ) {
+          return;
+        }
+      }
+      if ((window.getSelection()?.toString().trim().length ?? 0) > 0) {
+        return;
+      }
+      e.preventDefault();
+    };
+    document.addEventListener("contextmenu", handleContextMenu);
+    return () => {
+      document.removeEventListener("contextmenu", handleContextMenu);
+    };
+  }, []);
+
+  const renderScreen = () => {
+    if (isInitializing) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#1e1f22] text-[#b5bac1]">
-        <Loader2 className="h-8 w-8 animate-spin text-[#5865f2]" />
+        <Loader2 className="h-8 w-8 animate-spin text-[var(--zp-accent)]" />
         <span className="text-sm">Đang khôi phục phiên đăng nhập...</span>
       </div>
     );
@@ -1016,6 +1042,14 @@ export function App() {
         </div>
       </div>
     </div>
+    );
+  };
+
+  return (
+    <>
+      <ZephordTooltipHost />
+      {renderScreen()}
+    </>
   );
 }
 

@@ -10,6 +10,7 @@ import type {
   ServerMember,
 } from "../types/api";
 import { ZephordSelect, type ZephordSelectOption } from "./ui/ZephordSelect";
+import { ZephordToggle } from "./ui/ZephordToggle";
 
 interface CreateChannelModalProps {
   serverId: string | null;
@@ -252,7 +253,7 @@ export function CreateChannelModal({
                 onClick={() => setKind("text")}
                 className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition ${
                   kind === "text"
-                    ? "border-[#5865f2] bg-[#404249] text-white"
+                    ? "border-[var(--zp-accent)] bg-[#404249] text-white"
                     : "border-[#2b2d31] bg-[#2b2d31] text-[#b5bac1] hover:bg-[#383a40]"
                 }`}
               >
@@ -270,7 +271,7 @@ export function CreateChannelModal({
                 onClick={() => setKind("voice")}
                 className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition ${
                   kind === "voice"
-                    ? "border-[#5865f2] bg-[#404249] text-white"
+                    ? "border-[var(--zp-accent)] bg-[#404249] text-white"
                     : "border-[#2b2d31] bg-[#2b2d31] text-[#b5bac1] hover:bg-[#383a40]"
                 }`}
               >
@@ -301,7 +302,7 @@ export function CreateChannelModal({
               className={`w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ${
                 error
                   ? "ring-rose-500/80 focus:ring-rose-500"
-                  : "ring-transparent focus:ring-[#5865f2]"
+                  : "ring-transparent focus:ring-[var(--zp-accent)]"
               }`}
             />
           </div>
@@ -338,7 +339,7 @@ export function CreateChannelModal({
                   if (error) setError(null);
                 }}
                 placeholder="Mô tả ngắn gọn nội dung kênh..."
-                className="w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ring-transparent focus:ring-[#5865f2]"
+                className="w-full rounded-md bg-[#1e1f22] px-3 py-2 text-sm text-white placeholder-[#6d6f78] outline-none ring-1 ring-transparent focus:ring-[var(--zp-accent)]"
               />
             </div>
           )}
@@ -404,11 +405,11 @@ export function CreateChannelModal({
                               {role.name}
                             </span>
                           </div>
-                          <input
-                            type="checkbox"
+                          <ZephordToggle
+                            variant="switch"
                             checked={checked}
                             onChange={() => toggleAllowedRole(role.id)}
-                            className="h-4 w-4 shrink-0 accent-[#b545f0]"
+                            ariaLabel={role.name}
                           />
                         </label>
                       );
@@ -458,7 +459,7 @@ export function CreateChannelModal({
             </button>
             <button
               type="submit"
-              className="flex items-center gap-2 rounded-md bg-[#5865f2] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#4752c4]"
+              className="btn-accent-gradient flex items-center gap-2 rounded-md px-4 py-2 text-sm font-semibold text-white transition"
             >
               Tạo Kênh
             </button>

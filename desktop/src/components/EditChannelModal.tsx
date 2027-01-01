@@ -227,7 +227,7 @@ export function EditChannelModal({
                   if (error) setError(null);
                 }}
                 placeholder={isTextChannel ? "tên-kênh" : "Tên phòng thoại"}
-                className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[#5865f2]"
+                className="w-full rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[var(--zp-accent)]"
               />
             </div>
 
@@ -268,7 +268,7 @@ export function EditChannelModal({
                       if (error) setError(null);
                     }}
                     placeholder="Hướng dẫn hoặc mô tả ngắn gọn mục đích của kênh..."
-                    className="w-full resize-none rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[#5865f2]"
+                    className="w-full resize-none rounded-lg border border-[#1e1f22] bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white placeholder-[#6d6f78] outline-none focus:border-[var(--zp-accent)]"
                   />
                 </div>
 

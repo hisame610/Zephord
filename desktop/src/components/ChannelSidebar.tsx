@@ -522,7 +522,7 @@ const VoiceChannelRow = memo(function VoiceChannelRow({
             }}
             className={`relative rounded p-1 transition hover:bg-[#4e5058] ${
               isChatActive
-                ? "flex bg-[#5865f2] text-white"
+                ? "flex bg-[var(--zp-accent)] text-white"
                 : hasUnread || effectiveMentionCount > 0
                   ? "flex text-white"
                   : "hidden text-[#949ba4] hover:text-white group-hover:flex"
