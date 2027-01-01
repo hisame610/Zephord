@@ -10,6 +10,7 @@ use crate::models::{
     message::{MessageReactionSummary, MessageResponse},
     notification::NotificationActor,
     poll::PollOptionCount,
+    role_menu::RoleMenuResponse,
     server::{Server, ServerMemberResponse},
     thread::{ThreadMessageResponse, ThreadResponse},
     user::{PublicUserProfile, UserActivity},
@@ -332,6 +333,18 @@ pub enum ServerWsEvent {
         user_id: Uuid,
         rsvped: bool,
         rsvp_count: i64,
+    },
+    RoleMenuCreated {
+        server_id: Uuid,
+        menu: RoleMenuResponse,
+    },
+    RoleMenuUpdated {
+        server_id: Uuid,
+        menu: RoleMenuResponse,
+    },
+    RoleMenuDeleted {
+        server_id: Uuid,
+        menu_id: Uuid,
     },
     SoundPlayed {
         server_id: Uuid,

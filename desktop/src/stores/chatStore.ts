@@ -42,6 +42,7 @@ import { useEmojiStore } from "./emojiStore";
 import { useEventStore } from "./eventStore";
 import { useGamingModeStore } from "./gamingModeStore";
 import { useNotificationStore } from "./notificationStore";
+import { useRoleMenuStore } from "./roleMenuStore";
 import { useSettingsStore } from "./settingsStore";
 import { useSocialStore } from "./useSocialStore";
 import { useThreadStore } from "./threadStore";
@@ -672,6 +673,7 @@ function purgeServerFromChatState(
 ): Partial<ChatState> {
   useThreadStore.getState().purgeServerThreads(serverId);
   useEventStore.getState().purgeServerEvents(serverId);
+  useRoleMenuStore.getState().purgeServerRoleMenus(serverId);
   const removedServer = state.servers.find((s) => s.id === serverId);
   const channelIds = new Set(removedServer?.channels.map((c) => c.id) ?? []);
   const remainingServers = state.servers.filter((s) => s.id !== serverId);
@@ -975,6 +977,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     pendingPresentOptimistic.clear();
     useThreadStore.getState().reset();
     useEventStore.getState().reset();
+    useRoleMenuStore.getState().reset();
     set({
       currentToken: null,
       currentUser: null,
@@ -4868,6 +4871,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
 
       case "roles_updated": {
+        useRoleMenuStore.getState().invalidateServerRoleMenus(event.server_id);
         const { currentToken } = get();
         if (currentToken) {
           void get().loadServerRoles(currentToken, event.server_id);
@@ -5211,6 +5215,27 @@ export const useChatStore = create<ChatState>((set, get) => ({
         useEventStore
           .getState()
           .onEventRsvpUpdated(event, get().currentUser?.id ?? null);
+        break;
+      }
+
+      case "role_menu_created": {
+        useRoleMenuStore
+          .getState()
+          .upsertMenu(event.server_id, event.menu);
+        break;
+      }
+
+      case "role_menu_updated": {
+        useRoleMenuStore
+          .getState()
+          .upsertMenu(event.server_id, event.menu);
+        break;
+      }
+
+      case "role_menu_deleted": {
+        useRoleMenuStore
+          .getState()
+          .removeMenu(event.server_id, event.menu_id);
         break;
       }
 

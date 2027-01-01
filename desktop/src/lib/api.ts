@@ -11,6 +11,7 @@ import type {
   ChannelReadStateResponse,
   ChannelReorderItem,
   ChannelUnreadStateItem,
+  DeleteRoleMenuResponse,
   DeleteServerEventResponse,
   DmCallTokenResponse,
   DmChannel,
@@ -36,6 +37,9 @@ import type {
   QrStatusResponse,
   RemoveGroupDmMemberResponse,
   Role,
+  RoleMenuItemInput,
+  RoleMenuResponse,
+  RoleMenuSelectionMode,
   SearchHasFilter,
   ServerBan,
   ServerEmoji,
@@ -51,6 +55,7 @@ import type {
   ServerWithChannels,
   ThreadMessageResponse,
   ThreadResponse,
+  ToggleSelfRoleResponse,
   UpdateProfilePayload,
   User,
   VoiceTokenResponse,
@@ -1976,6 +1981,97 @@ export const api = {
     return request<ServerEventRsvpUser[]>(
       `/api/v1/servers/${serverId}/events/${eventId}/rsvps${query}`,
       { method: "GET" },
+      token,
+    );
+  },
+
+  listRoleMenus(
+    token: string,
+    serverId: string,
+  ): Promise<RoleMenuResponse[]> {
+    return request<RoleMenuResponse[]>(
+      `/api/v1/servers/${serverId}/role-menus`,
+      { method: "GET" },
+      token,
+    );
+  },
+
+  createRoleMenu(
+    token: string,
+    serverId: string,
+    payload: {
+      title: string;
+      description?: string | null;
+      selection_mode?: RoleMenuSelectionMode;
+      position?: number;
+      items: RoleMenuItemInput[];
+    },
+  ): Promise<RoleMenuResponse> {
+    return request<RoleMenuResponse>(
+      `/api/v1/servers/${serverId}/role-menus`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  updateRoleMenu(
+    token: string,
+    serverId: string,
+    menuId: string,
+    payload: {
+      title?: string;
+      description?: string | null;
+      selection_mode?: RoleMenuSelectionMode;
+      position?: number;
+      items?: RoleMenuItemInput[];
+    },
+  ): Promise<RoleMenuResponse> {
+    const body: Record<string, unknown> = {};
+    if (payload.title !== undefined) body.title = payload.title;
+    if (payload.description !== undefined) body.description = payload.description;
+    if (payload.selection_mode !== undefined) {
+      body.selection_mode = payload.selection_mode;
+    }
+    if (payload.position !== undefined) body.position = payload.position;
+    if (payload.items !== undefined) body.items = payload.items;
+
+    return request<RoleMenuResponse>(
+      `/api/v1/servers/${serverId}/role-menus/${menuId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+      token,
+    );
+  },
+
+  deleteRoleMenu(
+    token: string,
+    serverId: string,
+    menuId: string,
+  ): Promise<DeleteRoleMenuResponse> {
+    return request<DeleteRoleMenuResponse>(
+      `/api/v1/servers/${serverId}/role-menus/${menuId}`,
+      { method: "DELETE" },
+      token,
+    );
+  },
+
+  toggleSelfRole(
+    token: string,
+    serverId: string,
+    menuId: string,
+    roleId: string,
+  ): Promise<ToggleSelfRoleResponse> {
+    return request<ToggleSelfRoleResponse>(
+      `/api/v1/servers/${serverId}/role-menus/${menuId}/toggle`,
+      {
+        method: "POST",
+        body: JSON.stringify({ role_id: roleId }),
+      },
       token,
     );
   },

@@ -14,6 +14,7 @@ pub mod moderation;
 pub mod permissions;
 pub mod polls;
 pub mod qr_auth;
+pub mod role_menus;
 pub mod roles;
 pub mod search;
 pub mod servers;
@@ -363,6 +364,18 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/servers/{server_id}/events/{event_id}/rsvps",
             get(events::list_server_event_rsvps),
+        )
+        .route(
+            "/api/v1/servers/{server_id}/role-menus",
+            get(role_menus::list_role_menus).post(role_menus::create_role_menu),
+        )
+        .route(
+            "/api/v1/servers/{server_id}/role-menus/{menu_id}",
+            patch(role_menus::update_role_menu).delete(role_menus::delete_role_menu),
+        )
+        .route(
+            "/api/v1/servers/{server_id}/role-menus/{menu_id}/toggle",
+            post(role_menus::toggle_self_role),
         )
         .route("/api/v1/gifs/trending", get(gifs::trending_gifs))
         .route("/api/v1/gifs/search", get(gifs::search_gifs))

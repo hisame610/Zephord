@@ -146,7 +146,12 @@ pub async fn list_audit_logs(
                 ),
                 Some("thread") => (Some("thread.%".to_string()), None, None),
                 Some("event") => (Some("event.%".to_string()), None, None),
-                Some("role") => (Some("role.%".to_string()), None, None),
+                Some("role") => (
+                    Some("role.%".to_string()),
+                    Some("role_menu.%".to_string()),
+                    None,
+                ),
+                Some("role_menu") => (Some("role_menu.%".to_string()), None, None),
                 Some("member") => (Some("member.%".to_string()), None, None),
                 Some("resource") => (
                     Some("emoji.%".to_string()),

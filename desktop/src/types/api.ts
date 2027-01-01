@@ -777,6 +777,21 @@ export type ServerWsEvent =
       rsvp_count: number;
     }
   | {
+      type: "role_menu_created";
+      server_id: string;
+      menu: RoleMenuResponse;
+    }
+  | {
+      type: "role_menu_updated";
+      server_id: string;
+      menu: RoleMenuResponse;
+    }
+  | {
+      type: "role_menu_deleted";
+      server_id: string;
+      menu_id: string;
+    }
+  | {
       type: "sound_played";
       server_id: string;
       channel_id: string;
@@ -1172,6 +1187,56 @@ export interface ServerEventRsvpStatusResponse {
 }
 
 export interface DeleteServerEventResponse {
+  deleted: boolean;
+  id: string;
+}
+
+export type RoleMenuSelectionMode = "single" | "multiple";
+
+export interface RoleMenuItemInput {
+  role_id: string;
+  label?: string | null;
+  emoji?: string | null;
+  description?: string | null;
+  position?: number;
+}
+
+export interface RoleMenuItemResponse {
+  menu_id: string;
+  role_id: string;
+  role_name: string;
+  role_color: string | null;
+  role_position: number;
+  label: string | null;
+  emoji: string | null;
+  description: string | null;
+  position: number;
+  is_assignable: boolean;
+  assigned: boolean;
+}
+
+export interface RoleMenuResponse {
+  id: string;
+  server_id: string;
+  title: string;
+  description: string | null;
+  selection_mode: RoleMenuSelectionMode;
+  position: number;
+  created_by: string | null;
+  items: RoleMenuItemResponse[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ToggleSelfRoleResponse {
+  menu_id: string;
+  role_id: string;
+  assigned: boolean;
+  removed_role_ids: string[];
+  member_role_ids: string[];
+}
+
+export interface DeleteRoleMenuResponse {
   deleted: boolean;
   id: string;
 }

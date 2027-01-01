@@ -28,6 +28,7 @@ import {
   Plus,
   Settings,
   Shield,
+  Sparkles,
   Trash2,
   UserPlus,
   Volume2,
@@ -49,6 +50,7 @@ import {
 } from "../stores/chatStore";
 import { useNotificationStore } from "../stores/notificationStore";
 import { useEventStore } from "../stores/eventStore";
+import { useRoleMenuStore } from "../stores/roleMenuStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useVoiceStore } from "../stores/voiceStore";
 import type {
@@ -58,6 +60,7 @@ import type {
   ChannelPermissionOverwrite,
   ChannelReorderItem,
   Role,
+  RoleMenuResponse,
   ServerMember,
   ServerEventResponse,
   VoiceParticipantState,
@@ -77,6 +80,7 @@ const EditChannelModal = lazy(() =>
 );
 const EditNicknameModal = lazy(() => import("./EditNicknameModal"));
 const ServerEventsModal = lazy(() => import("./ServerEventsModal"));
+const SelfRolesModal = lazy(() => import("./SelfRolesModal"));
 
 interface ChannelSidebarProps {
   onOpenCreateChannel: (kind: ChannelKind, categoryId?: string | null) => void;
@@ -91,6 +95,7 @@ const EMPTY_ROLES: Role[] = [];
 const EMPTY_OVERWRITES: ChannelPermissionOverwrite[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
 const EMPTY_SERVER_EVENTS: ServerEventResponse[] = [];
+const EMPTY_ROLE_MENUS: RoleMenuResponse[] = [];
 const EMPTY_VOICE_PRESENCE: VoicePresenceState[] = [];
 const EMPTY_WATCHED_IDS: string[] = [];
 const EMPTY_VOICE_PARTICIPANTS: VoiceParticipantState[] = [];
@@ -755,6 +760,14 @@ export function ChannelSidebar({
   const hasLoadedUpcomingEvents = useEventStore((s) =>
     Boolean(activeServerId && s.loadedUpcomingByServer[activeServerId]),
   );
+  const roleMenus = useRoleMenuStore((s) =>
+    activeServerId
+      ? (s.menusByServer[activeServerId] ?? EMPTY_ROLE_MENUS)
+      : EMPTY_ROLE_MENUS,
+  );
+  const hasLoadedRoleMenus = useRoleMenuStore((s) =>
+    Boolean(activeServerId && s.loadedByServer[activeServerId]),
+  );
   const { activeEventCount, scheduledEventCount } = useMemo(() => {
     let activeCount = 0;
     let scheduledCount = 0;
@@ -784,6 +797,7 @@ export function ChannelSidebar({
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
   const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
   const [eventsModalOpen, setEventsModalOpen] = useState(false);
+  const [roleMenusModalOpen, setRoleMenusModalOpen] = useState(false);
   const [deletingContextChannel, setDeletingContextChannel] =
     useState<Channel | null>(null);
   const [deletingChannelLoading, setDeletingChannelLoading] = useState(false);
@@ -837,6 +851,7 @@ export function ChannelSidebar({
     setServerMenuOpen(false);
     setConfirmLeaveOpen(false);
     setEventsModalOpen(false);
+    setRoleMenusModalOpen(false);
     setEditingChannel(null);
     setDeletingContextChannel(null);
     setCategoryContextMenu(null);
@@ -852,6 +867,14 @@ export function ChannelSidebar({
       .fetchServerEvents(activeServerId, "upcoming", token)
       .catch(() => {});
   }, [token, activeServerId, hasLoadedUpcomingEvents]);
+
+  useEffect(() => {
+    if (!token || !activeServerId || hasLoadedRoleMenus) return;
+    void useRoleMenuStore
+      .getState()
+      .fetchRoleMenus(activeServerId, token)
+      .catch(() => {});
+  }, [token, activeServerId, hasLoadedRoleMenus]);
 
   useEffect(() => {
     const handleClickCapture = (e: MouseEvent) => {
@@ -1070,6 +1093,13 @@ export function ChannelSidebar({
   const myMember = currentUserId ? serverMemberMap.get(currentUserId) : undefined;
   const selfTimedOut = isTimedOut(myMember?.timeout_until);
   const canManageLayout = canManageChannels && !selfTimedOut;
+  const canManageRoleMenus = Boolean(
+    activeServer &&
+      (isOwner ||
+        (!selfTimedOut &&
+          (hasPermission(basePerms, PERM.ADMINISTRATOR) ||
+            hasPermission(basePerms, PERM.MANAGE_ROLES)))),
+  );
 
   const handleQuickToggleStream = useCallback(
     (streamId: string) => {
@@ -1911,6 +1941,23 @@ export function ChannelSidebar({
               </span>
             ) : null}
           </button>
+          {(roleMenus.length > 0 || canManageRoleMenus) && (
+            <button
+              type="button"
+              onClick={() => setRoleMenusModalOpen(true)}
+              className="mt-0.5 flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-[#d4cbe8] transition hover:bg-[#2a1d44]/70 hover:text-white"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#e879f9]" />
+                <span className="truncate">Vai trò</span>
+              </span>
+              {roleMenus.length > 0 && (
+                <span className="shrink-0 rounded-full border border-purple-400/30 bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#e879f9]">
+                  {roleMenus.length}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       )}
 
@@ -2309,6 +2356,17 @@ export function ChannelSidebar({
             serverName={activeServer.name}
             onClose={() => setEventsModalOpen(false)}
             onSelectVoiceChannel={handleSelectEventVoiceChannel}
+          />
+        </Suspense>
+      )}
+
+      {roleMenusModalOpen && activeServer && (
+        <Suspense fallback={null}>
+          <SelfRolesModal
+            open={roleMenusModalOpen}
+            serverId={activeServer.id}
+            serverName={activeServer.name}
+            onClose={() => setRoleMenusModalOpen(false)}
           />
         </Suspense>
       )}

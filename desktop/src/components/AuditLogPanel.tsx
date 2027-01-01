@@ -100,7 +100,7 @@ function getActionBadge(actionType: string) {
       className: "border-fuchsia-500/35 bg-fuchsia-500/15 text-fuchsia-300",
     };
   }
-  if (actionType.startsWith("role.")) {
+  if (actionType.startsWith("role.") || actionType.startsWith("role_menu.")) {
     return {
       icon: Shield,
       className: "border-indigo-500/35 bg-indigo-500/15 text-indigo-300",
@@ -259,6 +259,27 @@ function renderActionDescription(log: AuditLogItem) {
         <>
           đã xóa vai trò{" "}
           <span className="font-semibold text-rose-300">@{target}</span>
+        </>
+      );
+    case "role_menu.create":
+      return (
+        <>
+          đã tạo bảng vai trò tự chọn{" "}
+          <span className="font-semibold text-white">{target}</span>
+        </>
+      );
+    case "role_menu.update":
+      return (
+        <>
+          đã cập nhật bảng vai trò tự chọn{" "}
+          <span className="font-semibold text-white">{target}</span>
+        </>
+      );
+    case "role_menu.delete":
+      return (
+        <>
+          đã xóa bảng vai trò tự chọn{" "}
+          <span className="font-semibold text-rose-300">{target}</span>
         </>
       );
     case "member.role_update":
@@ -522,6 +543,36 @@ function buildMetadataDetails(
     }
     if (m.color_changed === true) {
       details.push("Đã thay đổi màu sắc");
+    }
+  } else if (log.action_type === "role_menu.create") {
+    if (typeof m.title === "string" && m.title.trim()) {
+      details.push(`Tiêu đề: ${m.title.trim()}`);
+    }
+    if (m.selection_mode === "single") {
+      details.push("Chế độ: Chọn 1");
+    } else if (m.selection_mode === "multiple") {
+      details.push("Chế độ: Chọn nhiều");
+    }
+    if (typeof m.item_count === "number") {
+      details.push(`Số mục: ${m.item_count}`);
+    }
+  } else if (log.action_type === "role_menu.update") {
+    const oldTitle = typeof m.old_title === "string" ? m.old_title.trim() : null;
+    const newTitle = typeof m.title === "string" ? m.title.trim() : null;
+    if (oldTitle && newTitle && oldTitle !== newTitle) {
+      details.push(`${oldTitle} → ${newTitle}`);
+    }
+    if (m.selection_mode === "single") {
+      details.push("Chế độ: Chọn 1");
+    } else if (m.selection_mode === "multiple") {
+      details.push("Chế độ: Chọn nhiều");
+    }
+    if (typeof m.item_count === "number") {
+      details.push(`Số mục: ${m.item_count}`);
+    }
+  } else if (log.action_type === "role_menu.delete") {
+    if (typeof m.title === "string" && m.title.trim()) {
+      details.push(`Tiêu đề: ${m.title.trim()}`);
     }
   } else if (log.action_type === "member.role_update") {
     const added = Array.isArray(m.added_roles)

@@ -750,6 +750,7 @@ export function EmojiGifPicker({
   const pickerNode = (
     <div
       ref={containerRef}
+      onClick={(e) => e.stopPropagation()}
       style={
         isPortal
           ? {

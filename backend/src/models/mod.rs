@@ -8,6 +8,7 @@ pub mod message;
 pub mod notification;
 pub mod poll;
 pub mod role;
+pub mod role_menu;
 pub mod server;
 pub mod sound;
 pub mod thread;
