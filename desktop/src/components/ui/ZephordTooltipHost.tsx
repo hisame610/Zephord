@@ -303,7 +303,7 @@ export function ZephordTooltipHost() {
           ? { top: coords.top, left: coords.left }
           : { top: -9999, left: -9999, visibility: "hidden" }
       }
-      className="pointer-events-none fixed z-[10100] max-w-[260px] rounded-lg border border-purple-400/35 bg-[#160f26] px-2.5 py-1.5 text-[12px] leading-snug font-medium text-[#f5eeff] shadow-lg shadow-black/60"
+      className="pointer-events-none fixed z-[10100] max-w-[260px] break-words rounded-lg border border-purple-400/35 bg-[#160f26] px-2.5 py-1.5 text-[12px] leading-snug font-medium text-[#f5eeff] shadow-lg shadow-black/60"
     >
       <div
         aria-hidden="true"
@@ -320,37 +320,7 @@ export function ZephordTooltipHost() {
           }
         />
       )}
-      <div className="flex items-start gap-1.5">
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 64 64"
-          aria-hidden="true"
-          className="mt-[1px] h-[14px] w-[14px] shrink-0 rounded-[3.5px] ring-1 ring-purple-300/40"
-        >
-          <defs>
-            <linearGradient id="zpTooltipBadge" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#8b3dff" />
-              <stop offset="100%" stopColor="#d946ef" />
-            </linearGradient>
-          </defs>
-          <rect width="64" height="64" rx="14" fill="url(#zpTooltipBadge)" />
-          <text
-            x="50%"
-            y="55%"
-            dominantBaseline="middle"
-            textAnchor="middle"
-            fill="#ffffff"
-            fontFamily="Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
-            fontSize="28"
-            fontWeight="800"
-            letterSpacing="1"
-          >
-            ZP
-          </text>
-        </svg>
-        <span className="break-words">{active.text}</span>
-      </div>
+      {active.text}
     </div>,
     document.body,
   );
